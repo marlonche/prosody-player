@@ -578,7 +578,7 @@ def create_app() -> web.Application:
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "8765"))
-    host = os.environ.get("HOST", "127.0.0.1")
+    port = int((os.environ.get("PORT") or "8765").strip())
+    host = (os.environ.get("HOST") or "127.0.0.1").strip() or "127.0.0.1"
     print(f"Prosody Player running at http://{host}:{port}")
     web.run_app(create_app(), host=host, port=port, print=None)

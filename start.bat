@@ -3,9 +3,12 @@ chcp 65001 >nul
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-if "%PORT%"=="" set PORT=8765
-if "%HOST%"=="" set HOST=127.0.0.1
-set URL=http://127.0.0.1:%PORT%
+if "%~1"=="--lan" set "HOST=0.0.0.0"
+set "PORT=%PORT: =%"
+set "HOST=%HOST: =%"
+if "%PORT%"=="" set "PORT=8765"
+if "%HOST%"=="" set "HOST=127.0.0.1"
+set "URL=http://127.0.0.1:%PORT%"
 
 set PYTHON_BIN=%~dp0.venv\Scripts\python.exe
 

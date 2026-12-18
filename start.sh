@@ -4,6 +4,9 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PORT="${PORT:-8765}"
 HOST="${HOST:-127.0.0.1}"
+if [ "${1:-}" = "--lan" ]; then
+  HOST="0.0.0.0"
+fi
 URL="http://127.0.0.1:${PORT}"
 
 check_deps() {
