@@ -183,6 +183,7 @@
     videoId: null,
     pendingVideoId: null,
     pendingStartSeconds: 0,
+    pendingAutoPlay: false,
     playerState: -1, // -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
     rawTime: 0,
     rawPerfMs: 0,
@@ -235,7 +236,7 @@
   }
 
   function isUsingYouTube() {
-    return isEpisodeYouTube() && !state.ytFallbackToAudio;
+    return isEpisodeYouTube() && !state.ytFallbackToAudio && state.ytSize !== "hide";
   }
 
   function isYtVocalsSynced() {
@@ -483,8 +484,64 @@
     }
   }
 
+  function ensureLocalAudioForEpisode(ep, startTime = 0, autoPlay = false) {
+    if (!ep) return;
+    const epId = ep.id;
+    const vocalsQs = ep.has_vocals && state.playVocalsOnly ? "?vocals=1" : "";
+    const desiredPath = `/api/episodes/${encodeURIComponent(epId)}/audio${vocalsQs}`;
+    const targetTime = Math.max(0, Number.isFinite(startTime) ? startTime : 0);
+    const rate = parseFloat(speedSelect.value) || state.preferredAudioRate || 1.0;
+
+    let currentPath = "";
+    try {
+      if (audioEl.src) {
+        const u = new URL(audioEl.src, window.location.origin);
+        currentPath = u.pathname + u.search;
+      }
+    } catch (_) {}
+
+    const applyReady = () => {
+      if (!state.episode || state.episode.id !== epId || isUsingYouTube()) return;
+      if (Math.abs((audioEl.currentTime || 0) - targetTime) > 0.05) {
+        try { audioEl.currentTime = targetTime; } catch (_) {}
+      }
+      applyPlaybackRate(rate);
+      applyPracticeAudioConfig();
+      syncWordHighlight(targetTime, true, true);
+      curTimeLabel.textContent = formatTime(targetTime);
+      drawTimeline(targetTime);
+      updatePlayIcons();
+      if (autoPlay) {
+        if (state.appMode === "speak") {
+          startSpeakingPlay();
+        } else {
+          audioEl.play().catch(() => {});
+        }
+      }
+    };
+
+    if (currentPath === desiredPath && audioEl.readyState >= 1) {
+      applyReady();
+      return;
+    }
+
+    audioEl.pause();
+    audioEl.preload = "auto";
+    audioEl.src = desiredPath;
+    audioEl.load();
+    applyPlaybackRate(rate);
+    applyPracticeAudioConfig();
+    audioEl.addEventListener("loadedmetadata", applyReady, { once: true });
+  }
+
   function setYouTubeSize(size, persist = true) {
     if (!["sm", "md", "lg", "hide"].includes(size)) size = "md";
+    const ep = state.episode;
+    const shouldSwitchMedia = persist && isEpisodeYouTube() && !state.ytFallbackToAudio;
+    const wasUsingYt = isUsingYouTube();
+    const wasPlaying = shouldSwitchMedia ? !isMediaPaused() : false;
+    const preservedTime = shouldSwitchMedia ? getMediaTime() : 0;
+
     state.ytSize = size;
     if (youtubeStageWrap) {
       youtubeStageWrap.classList.remove("size-sm", "size-md", "size-lg", "size-hide");
@@ -493,6 +550,40 @@
         btn.classList.toggle("active", btn.dataset.ytsize === size);
       });
     }
+
+    const nowUsingYt = isUsingYouTube();
+    if (shouldSwitchMedia && ep && wasUsingYt !== nowUsingYt) {
+      if (!nowUsingYt) {
+        // Switched to "隐藏画面": stop YouTube video stream (0 traffic!) & play local audio track
+        stopYouTubePlayer(true);
+        syncSpeedOptionsForMedia(false);
+        ensureLocalAudioForEpisode(ep, preservedTime, wasPlaying);
+        showToast("已隐藏画面，切换为本地音轨播放（0 流量）");
+      } else {
+        // Switched back to video window: pause local audio & sync YouTube player to exact position
+        audioEl.pause();
+        if (ep.has_vocals) {
+          const vocalsPath = `/api/episodes/${encodeURIComponent(ep.id)}/audio?vocals=1`;
+          let curPath = "";
+          try {
+            if (audioEl.src) {
+              const u = new URL(audioEl.src, window.location.origin);
+              curPath = u.pathname + u.search;
+            }
+          } catch (_) {}
+          if (curPath !== vocalsPath) {
+            audioEl.preload = "auto";
+            audioEl.src = vocalsPath;
+            audioEl.load();
+          }
+        }
+        syncSpeedOptionsForMedia(true);
+        applyPracticeAudioConfig();
+        loadYouTubePlayer(ep.youtube_id, preservedTime, wasPlaying);
+        updatePlayIcons();
+      }
+    }
+
     if (persist) saveSettings();
     scheduleRefit();
   }
@@ -542,14 +633,19 @@
     return yt.apiPromise;
   }
 
-  function stopYouTubePlayer() {
+  function stopYouTubePlayer(hardStop = false) {
     yt.playerState = 2;
+    yt.pendingAutoPlay = false;
     if (isYtVocalsSynced() && !audioEl.paused) {
       audioEl.pause();
     }
-    if (yt.player && yt.ready && typeof yt.player.pauseVideo === "function") {
+    if (yt.player && yt.ready) {
       try {
-        yt.player.pauseVideo();
+        if (hardStop && typeof yt.player.stopVideo === "function") {
+          yt.player.stopVideo();
+        } else if (typeof yt.player.pauseVideo === "function") {
+          yt.player.pauseVideo();
+        }
       } catch (_) {}
     }
   }
@@ -583,12 +679,13 @@
     showToast(reasonMsg || "YouTube 画面无法嵌入，已自动切换为本地音轨播放");
   }
 
-  async function loadYouTubePlayer(videoId, startSeconds = 0) {
-    if (!videoId) return;
+  async function loadYouTubePlayer(videoId, startSeconds = 0, autoPlay = false) {
+    if (!videoId || !isUsingYouTube()) return;
     const initSec = Math.max(0, Number.isFinite(startSeconds) ? startSeconds : 0);
     yt.videoId = videoId;
     yt.pendingVideoId = videoId;
     yt.pendingStartSeconds = initSec;
+    yt.pendingAutoPlay = Boolean(autoPlay);
     yt.rawTime = initSec;
     yt.rawPerfMs = 0;
     yt.lastKnownTime = initSec;
@@ -600,20 +697,25 @@
 
     try {
       const YT = await loadYouTubeIframeApi();
-      // Abort if user switched to another episode while API script was loading
+      // Abort if user switched to another episode or hid video while API script was loading
       if (!isUsingYouTube() || !state.episode || state.episode.youtube_id !== videoId) {
         return;
       }
 
-      if (yt.player && yt.ready && typeof yt.player.cueVideoById === "function") {
-        yt.player.cueVideoById({ videoId, startSeconds: initSec });
+      if (yt.player && yt.ready) {
+        if (yt.pendingAutoPlay && typeof yt.player.loadVideoById === "function") {
+          yt.pendingAutoPlay = false;
+          yt.player.loadVideoById({ videoId, startSeconds: initSec });
+        } else if (typeof yt.player.cueVideoById === "function") {
+          yt.player.cueVideoById({ videoId, startSeconds: initSec });
+        }
         syncSpeedOptionsForMedia(false);
         applyPracticeAudioConfig();
         return;
       }
 
       if (yt.player) {
-        // Player exists and is still initializing; onReady will cue yt.pendingVideoId
+        // Player exists and is still initializing; onReady will cue/load yt.pendingVideoId
         return;
       }
 
@@ -637,12 +739,16 @@
           onReady: () => {
             yt.ready = true;
             if (!isUsingYouTube()) {
-              stopYouTubePlayer();
+              stopYouTubePlayer(true);
               return;
             }
             const targetVid = yt.pendingVideoId || videoId;
             const targetSec = yt.pendingStartSeconds || 0;
-            if (
+            const shouldAutoPlay = yt.pendingAutoPlay;
+            yt.pendingAutoPlay = false;
+            if (shouldAutoPlay && typeof yt.player.loadVideoById === "function") {
+              yt.player.loadVideoById({ videoId: targetVid, startSeconds: targetSec });
+            } else if (
               typeof yt.player.cueVideoById === "function" &&
               (targetVid !== videoId || targetSec > 0.2)
             ) {
@@ -5189,7 +5295,7 @@
       resetPracticeSession(true);
       preloadWordClipAudio(epId);
       audioEl.pause();
-      stopYouTubePlayer();
+      stopYouTubePlayer(true);
 
       const isYt = Boolean(data.media_type === "youtube" || data.youtube_id);
 
@@ -5204,30 +5310,36 @@
           youtubeStageWrap.classList.remove("hidden");
           setYouTubeSize(state.ytSize, false);
         }
-        if (data.has_vocals) {
-          // Preload pre-separated pure vocals track so YouTube can play muted video + clean vocals seamlessly!
-          audioEl.preload = "auto";
-          audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio?vocals=1`;
-          audioEl.load();
-          if (resumeTime > 0.05) {
-            audioEl.addEventListener(
-              "loadedmetadata",
-              () => {
-                if (state.episode && state.episode.id === epId) {
-                  try { audioEl.currentTime = resumeTime; } catch (_) {}
-                }
-              },
-              { once: true }
-            );
-          }
+        if (state.ytSize === "hide") {
+          // Video hidden: use downloaded local audio directly (0 YouTube network traffic & full speed range!)
+          syncSpeedOptionsForMedia(false);
+          ensureLocalAudioForEpisode(data, resumeTime, false);
         } else {
-          audioEl.removeAttribute("src");
-          audioEl.load();
+          if (data.has_vocals) {
+            // Preload pre-separated pure vocals track so YouTube can play muted video + clean vocals seamlessly!
+            audioEl.preload = "auto";
+            audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio?vocals=1`;
+            audioEl.load();
+            if (resumeTime > 0.05) {
+              audioEl.addEventListener(
+                "loadedmetadata",
+                () => {
+                  if (state.episode && state.episode.id === epId) {
+                    try { audioEl.currentTime = resumeTime; } catch (_) {}
+                  }
+                },
+                { once: true }
+              );
+            }
+          } else {
+            audioEl.removeAttribute("src");
+            audioEl.load();
+          }
+          // Disable unsupported playback speeds for YouTube right away
+          syncSpeedOptionsForMedia(true);
+          applyPracticeAudioConfig();
+          loadYouTubePlayer(data.youtube_id, resumeTime);
         }
-        // Disable unsupported playback speeds for YouTube right away
-        syncSpeedOptionsForMedia(true);
-        applyPracticeAudioConfig();
-        loadYouTubePlayer(data.youtube_id, resumeTime);
       } else {
         if (youtubeStageWrap) {
           youtubeStageWrap.classList.add("hidden");
