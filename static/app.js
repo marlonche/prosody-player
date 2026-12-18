@@ -2018,6 +2018,22 @@
     }
   }
 
+  function syncDictationActionsBar(model = state.currentLineModel) {
+    if (!model || !model.isDictationMode || !model.actionsBarEl) return;
+    const isPlaying = state.isReplayingPractice
+      ? !replayAudioEl.paused && !replayAudioEl.ended
+      : !isMediaPaused();
+    const showReplay = !isPlaying && state.dictationFinished;
+    const showReset = !isPlaying;
+    if (model.replayActionBtn) {
+      model.replayActionBtn.classList.toggle("hidden", !showReplay);
+    }
+    if (model.resetActionBtn) {
+      model.resetActionBtn.classList.toggle("hidden", !showReset);
+    }
+    model.actionsBarEl.classList.toggle("hidden", !(showReplay || showReset));
+  }
+
   function handleDictationPlaybackEnded() {
     if (state.displayMode !== "dictation" || state.loopLine) return;
     state.dictationFinished = true;
@@ -2027,7 +2043,7 @@
       ensureDictationWordsMounted(model, ep.words.length, true);
       model.words.forEach((wm) => snapDictationWordRevealed(wm, model));
       if (model.caretEl) model.caretEl.style.display = "none";
-      if (model.actionsBarEl) model.actionsBarEl.classList.remove("hidden");
+      syncDictationActionsBar(model);
     }
   }
 
@@ -2327,13 +2343,15 @@
     scrollEl.appendChild(flowEl);
     block.appendChild(scrollEl);
 
-    // Floating Replay / Reset action bar shown after playback completes
+    // Floating Replay / Reset action bar (shows "清空重听" whenever paused, plus "从头重播" when finished)
     const actionsBarEl = document.createElement("div");
-    actionsBarEl.className = `dictation-actions-bar${state.dictationFinished ? "" : " hidden"}`;
+    actionsBarEl.className = "dictation-actions-bar hidden";
     actionsBarEl.innerHTML = `
-      <button type="button" class="dict-action-btn" data-dict-action="replay" title="从头播放并同步高亮全部已变形文字（字形保持不变）">↻ 从头重播（保持变形）</button>
-      <button type="button" class="dict-action-btn ghost" data-dict-action="reset" title="清空画布，从空白重新听写">清空重听</button>
+      <button type="button" class="dict-action-btn hidden" data-dict-action="replay" title="从头播放并同步高亮全部已变形文字（字形保持不变）">↻ 从头重播（保持变形）</button>
+      <button type="button" class="dict-action-btn ghost hidden" data-dict-action="reset" title="清空画布，从空白重新听写">清空重听</button>
     `;
+    const replayActionBtn = actionsBarEl.querySelector('[data-dict-action="replay"]');
+    const resetActionBtn = actionsBarEl.querySelector('[data-dict-action="reset"]');
     actionsBarEl.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-dict-action]");
       if (!btn) return;
@@ -2359,6 +2377,8 @@
       flowEl,
       caretEl,
       actionsBarEl,
+      replayActionBtn,
+      resetActionBtn,
       words: [],
       mountedCount: 0,
       pageScrollTarget: prevPageTarget,
@@ -2502,13 +2522,11 @@
       }
     }
 
-    // Caret & end-of-playback action bar visibility
+    // Caret & floating action bar visibility
     if (model.caretEl) {
       model.caretEl.style.display = (state.dictationReplayMode || state.dictationFinished) ? "none" : "";
     }
-    if (model.actionsBarEl) {
-      model.actionsBarEl.classList.toggle("hidden", !state.dictationFinished);
-    }
+    syncDictationActionsBar(model);
 
     // 3. Calm page-turn auto-scroll (flips a full page only when current screen fills up!)
     const scrollEl = model.scrollEl;
@@ -4782,6 +4800,7 @@
       : !isMediaPaused();
     playIcon.classList.toggle("hidden", playing);
     pauseIcon.classList.toggle("hidden", !playing);
+    syncDictationActionsBar();
   }
 
   // ------------------------------------------------------------------------
