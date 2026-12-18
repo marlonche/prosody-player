@@ -63,12 +63,13 @@ cd prosody-player
 让服务监听 `0.0.0.0` 即可供同一 Wi-Fi / 局域网下的其他设备访问：
 
 - **Windows（最简单：直接加 `--lan` 参数）**：
+  PowerShell or CMD
   ```cmd
-  start.bat --lan
+  .\start.bat --lan
   ```
 - **Windows（环境变量方式）**：
   - PowerShell：`$env:HOST="0.0.0.0"; .\start.bat`
-  - CMD：`set "HOST=0.0.0.0" && start.bat`（注意 CMD 里若不加双引号，`&&` 前不要留空格）
+  - CMD：`set "HOST=0.0.0.0" && .\start.bat`（注意 CMD 里若不加双引号，`&&` 前不要留空格）
   > 1. 在命令行运行 `ipconfig` 查看本机当前网络的 **IPv4 地址**（如 `192.168.1.100`），其他设备浏览器打开 `http://192.168.1.100:8765` 即可。
   > 2. 首次启动若弹出 **Windows 防火墙**提示，请勾选「专用网络」并点击 **允许访问**（若未弹窗且无法访问，请在 Windows 防火墙入站规则中放行 TCP `8765` 端口）。
 - **macOS / Ubuntu**：
