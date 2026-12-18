@@ -1554,30 +1554,35 @@
 
     const isSpeakMode = state.appMode === "speak";
     const activeOverlays = isSpeakMode ? getActivePracticeOverlays() : null;
+    const showHeader = !isEpisodeYouTube();
 
     // Pick a crisp, steady font size fitted to live stage height so sliding windows NEVER resize
     const stageH = stageCanvasWrap ? stageCanvasWrap.clientHeight : window.innerHeight * 0.52;
-    const fontSize = clamp(Math.round((Math.max(220, stageH) - 108) / 3.45), 36, 66);
+    const fontSize = clamp(Math.round((Math.max(180, stageH) - (showHeader ? 108 : 68)) / 3.45), 36, 66);
     const spacePx = Math.max(12, Math.round(fontSize * 0.42));
     const baseSy = state.flatCompare ? 1.0 : 1.45;
-    const padTop = Math.max(72, Math.ceil(fontSize * 0.84 * 2.1 + 26));
-    const padBottom = 22;
+    const padTop = Math.max(showHeader ? 72 : 58, Math.ceil(fontSize * 0.84 * 2.1 + 22));
+    const padBottom = showHeader ? 22 : 16;
     const baselineY = padTop + fontSize * 0.82;
     const totalH = padTop + fontSize + padBottom;
 
     const block = document.createElement("div");
     block.className = "prosody-line-block is-current";
 
-    // Header: dynamically tracks current speaker & line time as the tape scrolls
-    const header = document.createElement("div");
-    header.className = "line-header";
-    const headerSpeakerPill = document.createElement("span");
-    headerSpeakerPill.className = "speaker-pill";
-    const headerTimeTag = document.createElement("span");
-    headerTimeTag.className = "line-time-tag";
-    header.appendChild(headerSpeakerPill);
-    header.appendChild(headerTimeTag);
-    block.appendChild(header);
+    // Header: shown for NPR/local audio; omitted for YouTube to give subtitles maximum room
+    let headerSpeakerPill = null;
+    let headerTimeTag = null;
+    if (showHeader) {
+      const header = document.createElement("div");
+      header.className = "line-header";
+      headerSpeakerPill = document.createElement("span");
+      headerSpeakerPill.className = "speaker-pill";
+      headerTimeTag = document.createElement("span");
+      headerTimeTag.className = "line-time-tag";
+      header.appendChild(headerSpeakerPill);
+      header.appendChild(headerTimeTag);
+      block.appendChild(header);
+    }
 
     const viewport = document.createElement("div");
     viewport.className = "scroll-viewport";
@@ -1946,13 +1951,14 @@
     }
 
     // Balanced vertical auto-fit so neither top nor bottom card ever clips against HUD or edges!
+    const showHeader = isSingleHero && !isEpisodeYouTube();
     const stageH = stageCanvasWrap ? stageCanvasWrap.clientHeight : window.innerHeight * 0.5;
     if (stageH > 88) {
       const availCardH = isSingleHero
-        ? Math.max(76, stageH - 76)
+        ? Math.max(76, stageH - (showHeader ? 76 : 40))
         : Math.max(56, (stageH - 12) * 0.48 - 18);
       const estRise = Math.max(0.4, maxSyInLine - 0.92);
-      const estVerticalH = baseFontSize * fitScale * (1.0 + 0.84 * estRise) + (isSingleHero ? 44 : 24);
+      const estVerticalH = baseFontSize * fitScale * (1.0 + 0.84 * estRise) + (isSingleHero ? (showHeader ? 44 : 28) : 24);
       if (estVerticalH > availCardH && estVerticalH > 0) {
         fitScale *= clamp(availCardH / estVerticalH, 0.34, 1.0);
       }
@@ -1999,8 +2005,8 @@
       }
     });
 
-    // Show speaker/time header in 1-line mode only; omit in 2-line mode to maximize text space
-    if (isSingleHero) {
+    // Show speaker/time header in 1-line NPR/local mode only; omit for YouTube and 2-line mode
+    if (showHeader) {
       const header = document.createElement("div");
       header.className = "line-header";
       if (line.speaker) {
