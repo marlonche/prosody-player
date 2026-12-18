@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Prosody Stage — 语调韵律可视化播放器</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="sidebarToggleBtn" class="icon-btn sidebar-toggle active" title="展开 / 隐藏左侧 NPR 列表 (B)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <rect x="3" y="3" width="18" height="18" rx="3"/>
+            <line x1="9" y1="3" x2="9" y2="21"/>
+          </svg>
+          <span>节目列表</span>
+        </button>
+
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <span class="bm-1">P</span><span class="bm-2">r</span><span class="bm-3">o</span><span class="bm-4">s</span>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">Prosody Stage</span>
+            <span class="brand-sub">音节长短 · 音高升调可视化</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <div class="mode-switcher" role="group" aria-label="模式切换">
+          <button id="listenModeBtn" class="mode-tab active" data-mode="listen" title="听力模式：播放原声并动态呈现韵律">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6"/>
+              <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
+            </svg>
+            <span>听力模式</span>
+          </button>
+          <button id="speakModeBtn" class="mode-tab" data-mode="speak" title="口语练习：静音原声、麦克风收音并实时对比韵律">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" y1="19" x2="12" y2="23"/>
+              <line x1="8" y1="23" x2="16" y2="23"/>
+            </svg>
+            <span>口语练习</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="youtubeToggleBtn" class="icon-btn yt-btn" title="导入 YouTube 视频链接（内嵌视频 + 韵律字幕）">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/>
+          </svg>
+          <span>YouTube</span>
+        </button>
+        <button id="uploadToggleBtn" class="icon-btn" title="导入本地音频与文本">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <span>本地上传</span>
+        </button>
+        <button id="transcriptToggleBtn" class="icon-btn" title="全文导航 (T)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <line x1="4" y1="6" x2="20" y2="6"/>
+            <line x1="4" y1="12" x2="16" y2="12"/>
+            <line x1="4" y1="18" x2="18" y2="18"/>
+          </svg>
+          <span>全文</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Error / Toast Banner -->
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- Main Horizontal Workspace: Collapsible Left Sidebar + Player Column -->
+    <div class="workspace-body">
+      <!-- Collapsible Left Sidebar: NPR Transcript-Backed Audio List -->
+      <aside id="nprSidebar" class="npr-sidebar" aria-label="NPR 配文稿音频列表">
+        <div class="sidebar-header">
+          <div class="sidebar-title-wrap">
+            <h2>NPR 有稿音频</h2>
+            <span id="catalogCountBadge" class="count-badge">0</span>
+          </div>
+          <div class="sidebar-header-btns">
+            <button id="refreshCatalogBtn" class="mini-icon-btn" title="从 NPR 刷新最新节目列表">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="23 4 23 10 17 10"/>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+              </svg>
+            </button>
+            <button id="collapseSidebarBtn" class="mini-icon-btn" title="收起侧边栏 (B)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="sidebar-controls">
+          <div class="sidebar-search-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="catalogSearch" type="text" placeholder="搜索文章标题..." autocomplete="off" />
+          </div>
+
+          <div id="catalogFilterTabs" class="filter-chips">
+            <button class="filter-chip active" data-filter="latest">最新</button>
+            <button class="filter-chip" data-filter="cached">已下载</button>
+            <button class="filter-chip" data-filter="ATC">ATC</button>
+            <button class="filter-chip" data-filter="Morning">Morning</button>
+            <button class="filter-chip" data-filter="Weekend">Weekend</button>
+            <button class="filter-chip" data-filter="Fresh Air">Fresh Air</button>
+          </div>
+        </div>
+
+        <div id="catalogList" class="catalog-list">
+          <div class="catalog-loading">正在从 NPR 拉取有稿音频...</div>
+        </div>
+      </aside>
+
+      <!-- Right Workspace Column -->
+      <div class="workspace-main">
+        <!-- Live Job Progress Banner -->
+        <div id="jobBanner" class="job-banner hidden">
+          <div class="job-banner-inner">
+            <div class="job-spinner"></div>
+            <span id="jobMessage" class="job-message">正在准备...</span>
+            <span id="jobPercent" class="job-percent">0%</span>
+          </div>
+          <div class="job-track">
+            <div id="jobFill" class="job-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- Main Stage -->
+        <main class="stage-main">
+          <!-- Episode Meta Header -->
+          <div id="episodeMetaBar" class="episode-meta hidden">
+            <div class="episode-meta-left">
+              <span id="epDateBadge" class="meta-pill"></span>
+              <h1 id="epTitle" class="ep-title"></h1>
+            </div>
+            <div class="episode-meta-right">
+              <a id="downloadAudioLink" class="meta-link" download>下载 MP3</a>
+              <a id="downloadTextLink" class="meta-link" download>下载文本</a>
+              <a id="sourceNprLink" class="meta-link" target="_blank" rel="noopener">NPR 原页 ↗</a>
+            </div>
+          </div>
+
+          <!-- Empty State -->
+          <section id="emptyState" class="empty-state">
+            <div class="empty-visual" aria-hidden="true">
+              <div class="demo-phrase">
+                <span class="dp-ch" style="--sx:0.85;--sy:0.85">L</span><span class="dp-ch" style="--sx:0.9;--sy:0.95">i</span><span class="dp-ch" style="--sx:0.9;--sy:1.05">s</span><span class="dp-ch" style="--sx:0.95;--sy:1.2">t</span><span class="dp-ch" style="--sx:1.1;--sy:1.38">e</span><span class="dp-ch" style="--sx:1.15;--sy:1.52">n</span>
+                <span class="dp-gap"></span>
+                <span class="dp-ch dp-hi" style="--sx:1.25;--sy:1.05">r</span><span class="dp-ch dp-hi" style="--sx:1.55;--sy:1.3">i</span><span class="dp-ch dp-hi" style="--sx:1.65;--sy:1.6">s</span><span class="dp-ch dp-hi" style="--sx:1.9;--sy:1.9">e</span><span class="dp-ch dp-hi" style="--sx:1.1;--sy:1.95">?</span>
+              </div>
+            </div>
+            <h2>看见声音的节奏与音调</h2>
+            <p>在左侧列表点击任意一篇 NPR 有稿音频，自动下载并解析到本地，通过文字的<strong>宽度（音节长短）</strong>与<strong>高度（音高与升降调）</strong>实时呈现语音韵律。</p>
+          </section>
+
+          <!-- Active Prosody Stage -->
+          <section id="prosodyStage" class="prosody-stage hidden">
+            <!-- Speaking Practice HUD (visible in Speaking Practice mode) -->
+            <div id="practiceHud" class="practice-hud hidden">
+              <div class="practice-score-card" title="基于说话人归一化半音音高曲线相关性(F0 Pearson r)、音高形态保真度、相对音节时长节奏相似度与发声覆盖率综合评分">
+                <div class="score-main">
+                  <span class="score-label">本轮匹配度</span>
+                  <span id="scoreTotalVal" class="score-total">--</span>
+                </div>
+                <div class="score-breakdown">
+                  <div class="sub-metric">
+                    <span class="sm-name">语调起伏</span>
+                    <div class="sm-bar"><div id="scorePitchBar" class="sm-fill pitch" style="width: 0%"></div></div>
+                    <span id="scorePitchVal" class="sm-val">--</span>
+                  </div>
+                  <div class="sub-metric">
+                    <span class="sm-name">音节长短</span>
+                    <div class="sm-bar"><div id="scoreRhythmBar" class="sm-fill rhythm" style="width: 0%"></div></div>
+                    <span id="scoreRhythmVal" class="sm-val">--</span>
+                  </div>
+                  <div class="sub-metric">
+                    <span class="sm-name">跟读同步</span>
+                    <div class="sm-bar"><div id="scoreSyncBar" class="sm-fill sync" style="width: 0%"></div></div>
+                    <span id="scoreSyncVal" class="sm-val">--</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="practice-mic-card">
+                <div class="mic-status-row">
+                  <span id="micDot" class="mic-dot"></span>
+                  <span id="micStatusText" class="mic-status-text">按空格开始跟读</span>
+                  <span id="micPitchReadout" class="mic-pitch-readout"></span>
+                </div>
+                <div class="mic-meter-track">
+                  <div id="micLevelFill" class="mic-meter-fill" style="width: 0%"></div>
+                </div>
+              </div>
+
+              <div class="practice-actions">
+                <div id="practiceAudioSeg" class="seg-control" role="group" aria-label="练习声音模式">
+                  <button class="seg-btn active" data-pmode="record" title="静音原声并录制你的朗读以便回放对比">录制声音</button>
+                  <button class="seg-btn" data-pmode="mute" title="关闭原声、不录音">静音</button>
+                  <button class="seg-btn" data-pmode="original" title="小声播放原音频伴读">原声</button>
+                </div>
+                <button id="replayPracticeBtn" class="practice-btn" disabled title="回放刚才录制的练习声音并同步重演对比变形">
+                  ▶ 回放练习
+                </button>
+                <button id="resetPracticeBtn" class="practice-btn ghost" title="清空本轮得分与录音，重新开始">
+                  重置本轮
+                </button>
+              </div>
+            </div>
+
+            <!-- Embedded YouTube Video Stage (shown only for YouTube episodes) -->
+            <div id="youtubeStageWrap" class="youtube-stage-wrap size-md hidden">
+              <div class="yt-frame-shell">
+                <div id="ytPlayerMount"></div>
+              </div>
+              <div class="yt-size-bar" role="group" aria-label="视频窗口大小">
+                <button class="yt-size-btn" data-ytsize="sm" title="小窗视频">小窗</button>
+                <button class="yt-size-btn active" data-ytsize="md" title="中窗视频">中窗</button>
+                <button class="yt-size-btn" data-ytsize="lg" title="大窗视频">大窗</button>
+                <button class="yt-size-btn" data-ytsize="hide" title="仅隐藏视频画面，继续同步播放">隐藏画面</button>
+              </div>
+            </div>
+
+            <div id="stageCanvasWrap" class="stage-canvas-wrap">
+              <div id="linesContainer" class="lines-container mode-2">
+                <!-- Dynamically rendered 1 or 2 prosody lines -->
+              </div>
+            </div>
+
+            <!-- Tuning Controls -->
+            <div class="tuning-bar">
+              <div class="seg-control" role="group" aria-label="显示模式">
+                <button id="mode1Btn" class="seg-btn" data-mode="1">1 行</button>
+                <button id="mode2Btn" class="seg-btn active" data-mode="2">2 行</button>
+                <button id="modeScrollBtn" class="seg-btn" data-mode="scroll" title="连续向左滚动：当前词始终居中高亮变形，句首句尾无缝衔接">滚动</button>
+              </div>
+
+              <div class="slider-group">
+                <label for="widthGainSlider">宽度幅度 <strong id="widthGainVal">100%</strong></label>
+                <input id="widthGainSlider" type="range" min="0" max="240" step="5" value="100" />
+              </div>
+
+              <div class="slider-group">
+                <label for="heightGainSlider">高度幅度 <strong id="heightGainVal">100%</strong></label>
+                <input id="heightGainSlider" type="range" min="0" max="240" step="5" value="100" />
+              </div>
+
+              <div class="toggle-group">
+                <button id="ribbonToggleBtn" class="pill-toggle active" title="显示音高曲线">音高曲线</button>
+                <button id="sylToggleBtn" class="pill-toggle" title="区分音节着色">音节着色</button>
+                <button id="flatCompareBtn" class="pill-toggle" title="切换为普通等宽等高排版进行对比 (F)">原样对比</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Word Acoustic Hover Tooltip -->
+          <div id="wordTooltip" class="word-tooltip hidden"></div>
+        </main>
+
+        <!-- Bottom Transport Bar -->
+        <footer id="transportBar" class="transport-bar disabled">
+          <div class="timeline-wrap" id="timelineWrap">
+            <div class="progress-track">
+              <div id="progressLoopRange" class="progress-loop-range"></div>
+              <div id="progressFill" class="progress-fill"></div>
+              <div id="progressThumb" class="progress-thumb"></div>
+            </div>
+            <div id="timelineHoverTime" class="timeline-hover hidden">0:00</div>
+          </div>
+
+          <div class="transport-controls">
+            <div class="transport-left">
+              <span id="curTimeLabel" class="time-code">0:00</span>
+              <span class="time-sep">/</span>
+              <span id="durTimeLabel" class="time-code muted">0:00</span>
+              <span id="lineCounterLabel" class="line-counter"></span>
+            </div>
+
+            <div class="transport-center">
+              <button id="prevLineBtn" class="ctrl-btn" title="上一行 (↑)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="19 20 9 12 19 4 19 20"/>
+                  <line x1="5" y1="19" x2="5" y2="5"/>
+                </svg>
+              </button>
+              <button id="back5Btn" class="ctrl-btn text-ctrl" title="后退 5 秒 (←)">-5s</button>
+              <button id="playPauseBtn" class="play-btn" title="播放 / 暂停 (Space)">
+                <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor">
+                  <polygon points="6 4 20 12 6 20 6 4"/>
+                </svg>
+                <svg id="pauseIcon" class="hidden" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="6" y="4" width="4" height="16" rx="1"/>
+                  <rect x="14" y="4" width="4" height="16" rx="1"/>
+                </svg>
+              </button>
+              <button id="fwd5Btn" class="ctrl-btn text-ctrl" title="前进 5 秒 (→)">+5s</button>
+              <button id="nextLineBtn" class="ctrl-btn" title="下一行 (↓)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="5 4 15 12 5 20 5 4"/>
+                  <line x1="19" y1="5" x2="19" y2="19"/>
+                </svg>
+              </button>
+              <button id="loopLineBtn" class="ctrl-btn loop-btn" title="单行循环跟读 (L)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="17 1 21 5 17 9"/>
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+                  <polyline points="7 23 3 19 7 15"/>
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+                </svg>
+                <span>循环本行</span>
+              </button>
+            </div>
+
+            <div class="transport-right">
+              <select id="speedSelect" class="speed-select" title="播放倍速">
+                <option value="0.25">0.25x</option>
+                <option value="0.35">0.35x</option>
+                <option value="0.5">0.5x</option>
+                <option value="0.65">0.65x</option>
+                <option value="0.75">0.75x</option>
+                <option value="0.85">0.85x</option>
+                <option value="1" selected>1.0x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+              </select>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Full Transcript Drawer -->
+    <aside id="transcriptDrawer" class="drawer hidden">
+      <div class="drawer-header">
+        <h3>全文导航</h3>
+        <input id="transcriptSearch" class="drawer-search" type="text" placeholder="搜索单词或句子..." />
+        <button id="transcriptMarkedBtn" class="pill-toggle tr-marks-filter" title="仅显示包含绿色标记单词的句子">已标绿 0</button>
+        <button class="drawer-close" data-close="transcriptDrawer">✕</button>
+      </div>
+      <div id="transcriptList" class="drawer-body"></div>
+    </aside>
+
+    <!-- YouTube Import Modal -->
+    <div id="youtubeModal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>导入 YouTube 视频（内嵌播放 + 韵律字幕）</h3>
+          <button class="drawer-close" data-close="youtubeModal">✕</button>
+        </div>
+        <form id="youtubeForm" class="modal-form">
+          <label>
+            YouTube 视频链接（需包含英文字幕或自动英文字幕）
+            <input
+              id="youtubeUrlInput"
+              type="text"
+              placeholder="例如：https://www.youtube.com/watch?v=... 或 https://youtu.be/..."
+              spellcheck="false"
+              required
+            />
+          </label>
+          <p class="modal-hint">将仅下载轻量化音轨与英文字幕用于本地音节对齐与音高分析，视频画面直接通过内嵌 YouTube 播放器同步播放。</p>
+          <div class="modal-actions">
+            <button type="button" class="icon-btn" data-close="youtubeModal">取消</button>
+            <button type="submit" id="youtubeSubmitBtn" class="primary-btn">下载分析并播放</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Local Upload Modal -->
+    <div id="uploadModal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>导入本地音频与英文文本</h3>
+          <button class="drawer-close" data-close="uploadModal">✕</button>
+        </div>
+        <form id="uploadForm" class="modal-form">
+          <label>
+            标题（可选）
+            <input id="uploadTitle" type="text" placeholder="例如：TED Talk / Podcast 片段" />
+          </label>
+          <label>
+            音频文件 (MP3 / WAV / M4A)
+            <input id="uploadAudio" type="file" accept="audio/*" required />
+          </label>
+          <label>
+            对应英文文本（支持 <code>SPEAKER: text</code> 格式）
+            <textarea id="uploadTranscript" rows="7" placeholder="粘贴英文文本..." required></textarea>
+          </label>
+          <div class="modal-actions">
+            <button type="button" class="icon-btn" data-close="uploadModal">取消</button>
+            <button type="submit" class="primary-btn">上传并解析</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+    <audio id="audioEl" preload="auto"></audio>
+    <audio id="replayAudioEl" preload="auto"></audio>
+  </div>
+
+  <script src="/static/prosody_practice.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

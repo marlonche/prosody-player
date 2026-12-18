@@ -1,0 +1,75 @@
+# Prosody Stage — 英语语调与韵律可视化网页播放器
+
+通过**文字的宽度（音节时长）**与**文字的高度（音高与升降调）**实时呈现真实英语音频的语调、重音与节奏。支持 **NPR 有稿节目自动拉取**、**YouTube 视频内嵌播放 + 韵律字幕**、**本地音频导入**以及**口语跟读实时对比打分**。
+
+---
+
+## 快速开始（macOS / Ubuntu / Windows）
+
+前提：已安装 **Python 3.10 – 3.13**（无需手动安装 `ffmpeg`，脚本会自动通过 `imageio-ffmpeg` 准备对应平台的内置 `ffmpeg`）。
+
+```bash
+git clone https://github.com/marlonche/prosody-player.git
+cd prosody-player
+```
+
+- **macOS**：双击 `start.command`，或在终端运行：
+  ```bash
+  ./start.sh
+  ```
+- **Ubuntu / Linux**：
+  ```bash
+  bash start.sh
+  ```
+  > 若提示缺少虚拟环境模块，先执行一次：`sudo apt update && sudo apt install -y python3-venv`
+- **Windows**：双击 `start.bat`
+
+首次运行会自动创建 `.venv` 并安装 `requirements.txt` 依赖，然后自动打开浏览器访问 `http://127.0.0.1:8765`。首次分析新节目时，会自动从 Hugging Face 下载 `facebook/wav2vec2-base-960h` 对齐模型（约 360 MB）并缓存。
+
+> 局域网内供其他设备访问：`HOST=0.0.0.0 ./start.sh`，访问 `http://<本机IP>:8765`。
+
+---
+
+## 核心功能
+
+1. **多来源内容导入**
+   - **NPR 自动节目单**：左侧可折叠边栏自动抓取 NPR 五大栏目（All Things Considered、Morning Edition、Weekend Edition Sat/Sun、Fresh Air）最新一期有稿音频，支持搜索、筛选与本地缓存管理（悬停右上角红 `✕` 删除）。
+   - **YouTube 内嵌视频 + 韵律字幕**：粘贴带英文字幕（人工或自动）的 YouTube 链接，仅下载轻量化音轨做本地对齐与音高分析，画面通过 YouTube IFrame 播放器同步播放（支持小窗 / 中窗 / 大窗 / 隐藏画面，不支持的倍速自动置灰，遇禁止嵌入视频自动回退本地音轨）。
+   - **本地上传**：支持直接上传本地音频（MP3/WAV/M4A 等）与英文文本。
+
+2. **真实声学分析引擎**
+   - 使用 `wav2vec2-base-960h`（自动启用 Apple Silicon MPS / NVIDIA CUDA / CPU）执行两阶段全局锚点 + 字符级 Viterbi CTC 强制对齐，结合 `|` 词分隔符与 20ms 能量包络精准定位词边界。
+   - 使用 `praat-parselmouth` 提取 10ms 精度基频（F0），按说话人中位数做半音归一化。
+
+3. **三种韵律显示模式**
+   - **1 行模式**：超大视野突出重音与调型。
+   - **2 行模式**：3D 立体滚轴过渡，读到倒数第 4 个词时平滑向上滚转并提前呈现下一行。
+   - **连续滚动模式**：当前词居中高亮变形，文本连续向左平滑推进。
+   - 实时调节宽度/高度幅度，支持音高曲线、音节着色、原样对比（`F`），所有设置自动本地持久化。
+
+4. **精听与查词工具**
+   - **左键点击单词**：仅试听该单词的原音频片段，保持主进度不动（`Cmd/Shift + 点击` 可跳转主进度）。
+   - **简明双语悬浮词典**：内置 40 万词离线英汉词典（`models/ecdict.sqlite`），悬停显示音标、升调/降调标识及中英文简明释义；同时叠加透明连续文本层，支持 **macOS 三指取词** 与划选复制。
+   - **生词标绿（盲听友好）**：右键单词、`Option + 点击`，或闭眼盲听时直接按 **`M`** 键将当前词标绿（再次操作取消）；可在全文导航（`T`）中一键筛选「已标绿」句子集中复盘。
+   - **倍速与循环**：支持 `0.25x`–`1.5x` 多档倍速（含 `0.35x` 等精听慢速）与单行循环（`L`）。
+
+5. **口语跟读练习模式**
+   - 预先呈现原文韵律形态，麦克风实时采集你的语调与时长，以半透明青色波形和字母变形叠加对比，并按语调起伏、音节长短与跟读同步实时打分；支持「录制声音 / 静音 / 原声轻声伴读」切换及录音同步回放。
+
+---
+
+## 目录结构
+
+- `server.py` — 本地异步 Web 服务（`aiohttp`，支持 HTTP Range 与本地配置/标绿持久化）
+- `aligner.py` — `wav2vec2` CTC 强制对齐 + `Praat` 音高提取
+- `npr_fetcher.py` — NPR 栏目抓取与音频/文稿下载
+- `youtube_fetcher.py` — YouTube 轻量化音轨与英文字幕下载解析（`yt-dlp`）
+- `dictionary.py` — 离线英汉双语词典查询模块
+- `models/ecdict.sqlite` — 40 万词离线精简英汉词典（46 MB，源自开源 ECDICT）
+- `static/` — 前端播放器（HTML / CSS / JS）
+- `start.sh` / `start.command` / `start.bat` — 跨平台一键启动脚本
+
+## 致谢
+
+- 离线双语词典数据来源于开源项目 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT License）。
+- 语音强制对齐模型使用 Meta AI 的 `facebook/wav2vec2-base-960h`。

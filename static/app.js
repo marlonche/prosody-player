@@ -1,0 +1,4725 @@
+/* ==========================================================================
+   Prosody Stage — Kinetic Typography & Audio Synchronization Engine
+   ========================================================================== */
+
+(() => {
+  "use strict";
+
+  const SPEAKER_PALETTE = [
+    "#5ce1e6", // cyan
+    "#ff9868", // coral
+    "#b69bff", // violet
+    "#6be5a4", // mint
+    "#ff7b9c", // rose
+    "#7fb3ff", // sky
+    "#ffd166", // amber
+  ];
+
+  // ------------------------------------------------------------------------
+  // DOM References
+  // ------------------------------------------------------------------------
+  const $ = (id) => document.getElementById(id);
+
+  const sidebarToggleBtn = $("sidebarToggleBtn");
+  const nprSidebar = $("nprSidebar");
+  const collapseSidebarBtn = $("collapseSidebarBtn");
+  const refreshCatalogBtn = $("refreshCatalogBtn");
+  const catalogCountBadge = $("catalogCountBadge");
+  const catalogSearch = $("catalogSearch");
+  const catalogFilterTabs = $("catalogFilterTabs");
+  const catalogList = $("catalogList");
+
+  const jobBanner = $("jobBanner");
+  const jobMessage = $("jobMessage");
+  const jobPercent = $("jobPercent");
+  const jobFill = $("jobFill");
+  const toastEl = $("toast");
+
+  const episodeMetaBar = $("episodeMetaBar");
+  const epDateBadge = $("epDateBadge");
+  const epTitle = $("epTitle");
+  const downloadAudioLink = $("downloadAudioLink");
+  const downloadTextLink = $("downloadTextLink");
+  const sourceNprLink = $("sourceNprLink");
+
+  const emptyState = $("emptyState");
+  const prosodyStage = $("prosodyStage");
+  const youtubeStageWrap = $("youtubeStageWrap");
+  const ytPlayerMount = $("ytPlayerMount");
+  const stageCanvasWrap = $("stageCanvasWrap");
+  const linesContainer = $("linesContainer");
+  const wordTooltip = $("wordTooltip");
+
+  const mode1Btn = $("mode1Btn");
+  const mode2Btn = $("mode2Btn");
+  const modeScrollBtn = $("modeScrollBtn");
+  const widthGainSlider = $("widthGainSlider");
+  const widthGainVal = $("widthGainVal");
+  const heightGainSlider = $("heightGainSlider");
+  const heightGainVal = $("heightGainVal");
+  const ribbonToggleBtn = $("ribbonToggleBtn");
+  const sylToggleBtn = $("sylToggleBtn");
+  const flatCompareBtn = $("flatCompareBtn");
+
+  const transportBar = $("transportBar");
+  const timelineWrap = $("timelineWrap");
+  const progressLoopRange = $("progressLoopRange");
+  const progressFill = $("progressFill");
+  const progressThumb = $("progressThumb");
+  const timelineHoverTime = $("timelineHoverTime");
+  const curTimeLabel = $("curTimeLabel");
+  const durTimeLabel = $("durTimeLabel");
+  const lineCounterLabel = $("lineCounterLabel");
+  const prevLineBtn = $("prevLineBtn");
+  const nextLineBtn = $("nextLineBtn");
+  const back5Btn = $("back5Btn");
+  const fwd5Btn = $("fwd5Btn");
+  const playPauseBtn = $("playPauseBtn");
+  const playIcon = $("playIcon");
+  const pauseIcon = $("pauseIcon");
+  const loopLineBtn = $("loopLineBtn");
+  const speedSelect = $("speedSelect");
+
+  const transcriptToggleBtn = $("transcriptToggleBtn");
+  const transcriptDrawer = $("transcriptDrawer");
+  const transcriptSearch = $("transcriptSearch");
+  const transcriptMarkedBtn = $("transcriptMarkedBtn");
+  const transcriptList = $("transcriptList");
+
+  const youtubeToggleBtn = $("youtubeToggleBtn");
+  const youtubeModal = $("youtubeModal");
+  const youtubeForm = $("youtubeForm");
+  const youtubeUrlInput = $("youtubeUrlInput");
+  const youtubeSubmitBtn = $("youtubeSubmitBtn");
+
+  const uploadToggleBtn = $("uploadToggleBtn");
+  const uploadModal = $("uploadModal");
+  const uploadForm = $("uploadForm");
+  const uploadTitle = $("uploadTitle");
+  const uploadAudio = $("uploadAudio");
+  const uploadTranscript = $("uploadTranscript");
+
+  const listenModeBtn = $("listenModeBtn");
+  const speakModeBtn = $("speakModeBtn");
+  const practiceHud = $("practiceHud");
+  const scoreTotalVal = $("scoreTotalVal");
+  const scorePitchBar = $("scorePitchBar");
+  const scorePitchVal = $("scorePitchVal");
+  const scoreRhythmBar = $("scoreRhythmBar");
+  const scoreRhythmVal = $("scoreRhythmVal");
+  const scoreSyncBar = $("scoreSyncBar");
+  const scoreSyncVal = $("scoreSyncVal");
+  const micDot = $("micDot");
+  const micStatusText = $("micStatusText");
+  const micPitchReadout = $("micPitchReadout");
+  const micLevelFill = $("micLevelFill");
+  const practiceAudioSeg = $("practiceAudioSeg");
+  const replayPracticeBtn = $("replayPracticeBtn");
+  const resetPracticeBtn = $("resetPracticeBtn");
+
+  const drawerBackdrop = $("drawerBackdrop");
+  const audioEl = $("audioEl");
+  const replayAudioEl = $("replayAudioEl");
+
+  // ------------------------------------------------------------------------
+  // State
+  // ------------------------------------------------------------------------
+  const state = {
+    appMode: "listen", // "listen" | "speak"
+    practiceAudioMode: "record", // "record" | "mute" | "original"
+    isReplayingPractice: false,
+    catalog: [],
+    catalogFetching: false,
+    catalogFilter: "latest",
+    sidebarCollapsed: false,
+    loadingEpisodeId: null,
+    episode: null, // full prosody.json
+    speakerColors: new Map(),
+    displayMode: "2", // "1" | "2" | "scroll"
+    widthGain: 1.0,
+    heightGain: 1.0,
+    showRibbon: true,
+    showSyllables: false,
+    flatCompare: false,
+    loopLine: false,
+
+    activeLineIdx: 0,
+    renderedLineKey: "",
+    activeWordId: -1,
+    renderedWordEls: new Map(), // wordId -> { el, charEls: [{el, t0, t1}] }
+    currentLineModel: null,     // live progressive-morph & practice-overlay model
+    twoLine: null,              // { topIdx, bottomIdx, topSlot, bottomSlot, activeSlot, styleKey }
+    rafId: null,
+    isScrubbing: false,
+    activeJobId: null,
+    ytFallbackToAudio: false,
+    ytSize: "md",               // "sm" | "md" | "lg" | "hide"
+    preferredAudioRate: 1.0,
+    markedWords: new Set(),     // word IDs marked green in current episode
+    hoveredWord: null,
+    transcriptOnlyMarked: false,
+  };
+
+  // Embedded YouTube IFrame Player API runtime controller
+  const YT_DEFAULT_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5];
+  const yt = {
+    apiPromise: null,
+    player: null,
+    ready: false,
+    videoId: null,
+    pendingVideoId: null,
+    playerState: -1, // -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
+    rawTime: 0,
+    rawPerfMs: 0,
+    lastKnownTime: 0,
+    supportedRates: [...YT_DEFAULT_RATES],
+    activeRate: 1.0,
+  };
+
+  function isEpisodeYouTube() {
+    return Boolean(state.episode && (state.episode.media_type === "youtube" || state.episode.youtube_id));
+  }
+
+  function isUsingYouTube() {
+    return isEpisodeYouTube() && !state.ytFallbackToAudio;
+  }
+
+  function getCurrentPlaybackRate() {
+    if (isUsingYouTube()) {
+      return yt.activeRate || parseFloat(speedSelect.value) || 1.0;
+    }
+    return audioEl.playbackRate || parseFloat(speedSelect.value) || 1.0;
+  }
+
+  function getMediaTime() {
+    if (!isUsingYouTube()) {
+      return audioEl.currentTime || 0;
+    }
+    if (yt.player && yt.ready && typeof yt.player.getCurrentTime === "function") {
+      let raw = yt.lastKnownTime;
+      try {
+        const cur = yt.player.getCurrentTime();
+        if (Number.isFinite(cur) && cur >= 0) raw = cur;
+      } catch (_) {}
+
+      const now = performance.now();
+      if (yt.playerState === 1) {
+        if (Math.abs(raw - yt.rawTime) > 0.002 || yt.rawPerfMs === 0) {
+          yt.rawTime = raw;
+          yt.rawPerfMs = now;
+        }
+        const dt = clamp((now - yt.rawPerfMs) / 1000, 0, 0.35);
+        const rate = getCurrentPlaybackRate();
+        let est = yt.rawTime + dt * rate;
+        // Clamp extrapolation near YouTube's latest reported tick & avoid tiny backward jitters
+        const maxAhead = raw + 0.28 * rate + 0.05;
+        if (est > maxAhead) est = maxAhead;
+        if (raw >= yt.lastKnownTime - 0.35 && est < yt.lastKnownTime) {
+          est = yt.lastKnownTime;
+        }
+        yt.lastKnownTime = Math.max(0, est);
+      } else {
+        yt.rawTime = raw;
+        yt.rawPerfMs = now;
+        yt.lastKnownTime = Math.max(0, raw);
+      }
+    }
+    return yt.lastKnownTime || 0;
+  }
+
+  function getMediaDuration() {
+    if (state.episode && Number.isFinite(state.episode.duration) && state.episode.duration > 0) {
+      return state.episode.duration;
+    }
+    if (isUsingYouTube() && yt.player && yt.ready && typeof yt.player.getDuration === "function") {
+      try {
+        const d = yt.player.getDuration();
+        if (Number.isFinite(d) && d > 0) return d;
+      } catch (_) {}
+    }
+    return Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : 0;
+  }
+
+  function isMediaPaused() {
+    if (isUsingYouTube()) {
+      return yt.playerState !== 1;
+    }
+    return audioEl.paused;
+  }
+
+  function mediaPlay() {
+    stopWordClip();
+    if (isUsingYouTube()) {
+      if (yt.player && yt.ready && typeof yt.player.playVideo === "function") {
+        applyPlaybackRate(parseFloat(speedSelect.value) || 1.0);
+        applyPracticeAudioConfig();
+        try {
+          yt.player.playVideo();
+        } catch (_) {}
+        return Promise.resolve();
+      }
+      showToast("YouTube 播放器正在加载，请稍候片刻");
+      return Promise.resolve();
+    }
+    return audioEl.play();
+  }
+
+  function mediaPause() {
+    if (isUsingYouTube()) {
+      if (yt.player && yt.ready && typeof yt.player.pauseVideo === "function") {
+        try {
+          yt.player.pauseVideo();
+        } catch (_) {}
+      }
+      return;
+    }
+    audioEl.pause();
+  }
+
+  function mediaSeek(sec) {
+    const target = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    if (isUsingYouTube()) {
+      yt.rawTime = target;
+      yt.rawPerfMs = performance.now();
+      yt.lastKnownTime = target;
+      if (yt.player && yt.ready && typeof yt.player.seekTo === "function") {
+        try {
+          yt.player.seekTo(target, true);
+        } catch (_) {}
+      }
+      return;
+    }
+    audioEl.currentTime = target;
+  }
+
+  function isRateSupportedByYouTube(rate) {
+    const list = yt.supportedRates && yt.supportedRates.length ? yt.supportedRates : YT_DEFAULT_RATES;
+    return list.some((r) => Math.abs(r - rate) < 0.01);
+  }
+
+  function findNearestYouTubeRate(rate) {
+    const list = yt.supportedRates && yt.supportedRates.length ? yt.supportedRates : YT_DEFAULT_RATES;
+    let best = 1.0;
+    let bestDiff = Infinity;
+    for (const r of list) {
+      if (r < 0.25 || r > 1.5) continue;
+      const d = Math.abs(r - rate);
+      if (d < bestDiff) {
+        bestDiff = d;
+        best = r;
+      }
+    }
+    return best;
+  }
+
+  function selectSpeedOptionValue(rate) {
+    const opts = [...speedSelect.options];
+    const match = opts.find((o) => !o.disabled && Math.abs(parseFloat(o.value) - rate) < 0.01);
+    if (match) {
+      speedSelect.value = match.value;
+      return parseFloat(match.value);
+    }
+    const fallback = opts.find((o) => !o.disabled && Math.abs(parseFloat(o.value) - 1.0) < 0.01) || opts[0];
+    if (fallback) {
+      speedSelect.value = fallback.value;
+      return parseFloat(fallback.value);
+    }
+    return 1.0;
+  }
+
+  function syncSpeedOptionsForMedia(notifySnap = false) {
+    const usingYt = isUsingYouTube();
+    const opts = [...speedSelect.options];
+
+    if (usingYt) {
+      opts.forEach((opt) => {
+        const val = parseFloat(opt.value);
+        opt.disabled = !isRateSupportedByYouTube(val);
+      });
+      speedSelect.title = "播放倍速（YouTube 仅支持 0.25x / 0.5x / 0.75x / 1.0x / 1.25x / 1.5x，不支持的档位已禁用）";
+
+      const curVal = parseFloat(speedSelect.value) || state.preferredAudioRate || 1.0;
+      if (!isRateSupportedByYouTube(curVal)) {
+        const snapped = findNearestYouTubeRate(curVal);
+        const applied = selectSpeedOptionValue(snapped);
+        applyPlaybackRate(applied);
+        if (notifySnap) {
+          showToast(`YouTube 不支持 ${curVal}x 倍速，已自动切换为 ${applied}x`);
+        }
+      } else {
+        const applied = selectSpeedOptionValue(curVal);
+        applyPlaybackRate(applied);
+      }
+    } else {
+      opts.forEach((opt) => {
+        opt.disabled = false;
+      });
+      speedSelect.title = "播放倍速";
+      const restore = state.preferredAudioRate || parseFloat(speedSelect.value) || 1.0;
+      const applied = selectSpeedOptionValue(restore);
+      applyPlaybackRate(applied);
+    }
+  }
+
+  function setYouTubeSize(size, persist = true) {
+    if (!["sm", "md", "lg", "hide"].includes(size)) size = "md";
+    state.ytSize = size;
+    if (youtubeStageWrap) {
+      youtubeStageWrap.classList.remove("size-sm", "size-md", "size-lg", "size-hide");
+      youtubeStageWrap.classList.add(`size-${size}`);
+      youtubeStageWrap.querySelectorAll(".yt-size-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.ytsize === size);
+      });
+    }
+    if (persist) saveSettings();
+    scheduleRefit();
+  }
+
+  function loadYouTubeIframeApi() {
+    if (window.YT && window.YT.Player) {
+      return Promise.resolve(window.YT);
+    }
+    if (yt.apiPromise) return yt.apiPromise;
+
+    yt.apiPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          yt.apiPromise = null;
+          reject(new Error("YouTube IFrame API 加载超时"));
+        }
+      }, 12000);
+
+      const prevReady = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        if (typeof prevReady === "function") {
+          try { prevReady(); } catch (_) {}
+        }
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(window.YT);
+        }
+      };
+
+      const script = document.createElement("script");
+      script.src = "https://www.youtube.com/iframe_api";
+      script.async = true;
+      script.onerror = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          yt.apiPromise = null;
+          reject(new Error("无法连接 YouTube 播放器脚本"));
+        }
+      };
+      document.head.appendChild(script);
+    });
+
+    return yt.apiPromise;
+  }
+
+  function stopYouTubePlayer() {
+    yt.playerState = 2;
+    if (yt.player && yt.ready && typeof yt.player.pauseVideo === "function") {
+      try {
+        yt.player.pauseVideo();
+      } catch (_) {}
+    }
+  }
+
+  function fallbackYouTubeToLocalAudio(reasonMsg) {
+    if (!state.episode || state.ytFallbackToAudio) return;
+    const epId = state.episode.id;
+    const preservedTime = yt.lastKnownTime || 0;
+    stopYouTubePlayer();
+    state.ytFallbackToAudio = true;
+    if (youtubeStageWrap) youtubeStageWrap.classList.add("hidden");
+
+    syncSpeedOptionsForMedia(false);
+    const rate = parseFloat(speedSelect.value) || state.preferredAudioRate || 1.0;
+    audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio`;
+    audioEl.load();
+    applyPlaybackRate(rate);
+    applyPracticeAudioConfig();
+    if (preservedTime > 0.1) {
+      audioEl.addEventListener(
+        "loadedmetadata",
+        () => {
+          audioEl.currentTime = preservedTime;
+        },
+        { once: true }
+      );
+    }
+    updatePlayIcons();
+    scheduleRefit();
+    showToast(reasonMsg || "YouTube 画面无法嵌入，已自动切换为本地音轨播放");
+  }
+
+  async function loadYouTubePlayer(videoId) {
+    if (!videoId) return;
+    yt.videoId = videoId;
+    yt.pendingVideoId = videoId;
+    yt.rawTime = 0;
+    yt.rawPerfMs = 0;
+    yt.lastKnownTime = 0;
+    yt.playerState = -1;
+    yt.supportedRates = [...YT_DEFAULT_RATES];
+
+    try {
+      const YT = await loadYouTubeIframeApi();
+      // Abort if user switched to another episode while API script was loading
+      if (!isUsingYouTube() || !state.episode || state.episode.youtube_id !== videoId) {
+        return;
+      }
+
+      if (yt.player && yt.ready && typeof yt.player.cueVideoById === "function") {
+        yt.player.cueVideoById({ videoId, startSeconds: 0 });
+        syncSpeedOptionsForMedia(false);
+        applyPracticeAudioConfig();
+        return;
+      }
+
+      if (yt.player) {
+        // Player exists and is still initializing; onReady will cue yt.pendingVideoId
+        return;
+      }
+
+      yt.player = new YT.Player(ytPlayerMount, {
+        videoId,
+        width: "100%",
+        height: "100%",
+        playerVars: {
+          autoplay: 0,
+          controls: 1,
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          iv_load_policy: 3,
+          cc_load_policy: 0,
+          enablejsapi: 1,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: () => {
+            yt.ready = true;
+            if (!isUsingYouTube()) {
+              stopYouTubePlayer();
+              return;
+            }
+            if (yt.pendingVideoId && yt.pendingVideoId !== videoId && typeof yt.player.cueVideoById === "function") {
+              yt.player.cueVideoById({ videoId: yt.pendingVideoId, startSeconds: 0 });
+            }
+            try {
+              const avail = yt.player.getAvailablePlaybackRates();
+              if (Array.isArray(avail) && avail.length) {
+                yt.supportedRates = avail;
+              }
+            } catch (_) {}
+            syncSpeedOptionsForMedia(false);
+            applyPracticeAudioConfig();
+          },
+          onStateChange: (evt) => {
+            if (!isUsingYouTube()) return;
+            const st = evt.data;
+            yt.playerState = st;
+
+            if (st === 1) {
+              // PLAYING
+              try {
+                const avail = yt.player.getAvailablePlaybackRates();
+                if (Array.isArray(avail) && avail.length) {
+                  yt.supportedRates = avail;
+                }
+              } catch (_) {}
+              syncSpeedOptionsForMedia(false);
+              applyPracticeAudioConfig();
+              try {
+                const cur = yt.player.getCurrentTime();
+                if (Number.isFinite(cur)) {
+                  yt.rawTime = cur;
+                  yt.rawPerfMs = performance.now();
+                  yt.lastKnownTime = cur;
+                }
+              } catch (_) {}
+
+              // If user clicked Play directly inside YouTube iframe while in Speaking Practice mode
+              if (state.appMode === "speak") {
+                if (!practice.micStream) {
+                  ensureMicReady().then((ok) => {
+                    if (ok && !isMediaPaused() && state.appMode === "speak") {
+                      practice.lastTickPerfMs = performance.now();
+                      if (state.practiceAudioMode === "record" && !practice.isRecordingActive) {
+                        startPracticeTakeRecorder();
+                      }
+                    }
+                  });
+                } else {
+                  practice.lastTickPerfMs = performance.now();
+                  if (state.practiceAudioMode === "record" && !practice.isRecordingActive) {
+                    startPracticeTakeRecorder();
+                  }
+                }
+              }
+              updatePlayIcons();
+              startTicker();
+            } else if (st === 2) {
+              // PAUSED
+              try {
+                const cur = yt.player.getCurrentTime();
+                if (Number.isFinite(cur)) {
+                  yt.rawTime = cur;
+                  yt.rawPerfMs = performance.now();
+                  yt.lastKnownTime = cur;
+                }
+              } catch (_) {}
+              if (state.appMode === "speak") {
+                practice.lastTickPerfMs = 0;
+                stopPracticeTakeRecorder(true);
+                updateMicHudIdle();
+              }
+              updatePlayIcons();
+              tick();
+            } else if (st === 0) {
+              // ENDED
+              if (state.appMode === "speak") {
+                practice.lastTickPerfMs = 0;
+                stopPracticeTakeRecorder(true);
+                updateMicHudIdle();
+              }
+              updatePlayIcons();
+              if (state.loopLine && state.episode) {
+                const curLine = state.episode.lines[state.activeLineIdx];
+                if (curLine) seekToTime(curLine.start, true);
+              }
+            } else if (st === 5) {
+              // CUED
+              try {
+                const avail = yt.player.getAvailablePlaybackRates();
+                if (Array.isArray(avail) && avail.length) {
+                  yt.supportedRates = avail;
+                }
+              } catch (_) {}
+              syncSpeedOptionsForMedia(false);
+              applyPracticeAudioConfig();
+              updatePlayIcons();
+            }
+          },
+          onPlaybackRateChange: (evt) => {
+            if (!isUsingYouTube()) return;
+            const r = Number(evt.data);
+            if (Number.isFinite(r) && r > 0) {
+              yt.activeRate = r;
+              selectSpeedOptionValue(r);
+            }
+          },
+          onError: (evt) => {
+            if (!isUsingYouTube()) return;
+            const code = evt.data;
+            const msg =
+              code === 101 || code === 150
+                ? "该 YouTube 视频禁止外部嵌入播放，已自动切换为本地音轨"
+                : `YouTube 嵌入式播放器出错 (代码 ${code})，已自动切换为本地音轨`;
+            fallbackYouTubeToLocalAudio(msg);
+          },
+        },
+      });
+    } catch (err) {
+      if (isUsingYouTube()) {
+        fallbackYouTubeToLocalAudio("无法加载 YouTube 播放器（请检查网络），已自动切换为本地音轨播放");
+      }
+    }
+  }
+
+  // Real-time Speaking Practice runtime state
+  const PP = window.ProsodyPractice || {};
+  const practice = {
+    tracker: PP.PitchTracker ? new PP.PitchTracker() : null,
+    scorer: PP.ProsodyScorer ? new PP.ProsodyScorer() : null,
+    overlays: new Map(), // `${wordId}:${charIdx}` -> { voiced, hasSpeech, userSx, userSy, userSt, activeRatio }
+    micStream: null,
+    audioCtx: null,
+    analyser: null,
+    timeBuf: null,
+    lastTickPerfMs: 0,
+    recorder: null,
+    isRecordingActive: false,
+    take: {
+      chunks: [],
+      blobUrl: null,
+      frames: [], // { recTime, mediaTime, lineIdx, key, overlay, score, level, f0, st, voiced }
+      recElapsed: 0,
+      segStartPerfMs: 0,
+    },
+    replay: {
+      rafId: null,
+      overlays: new Map(),
+      frameCursor: 0,
+      savedLineIdx: 0,
+      savedMediaTime: 0,
+    },
+  };
+
+  function getActivePracticeOverlays() {
+    return state.isReplayingPractice ? practice.replay.overlays : practice.overlays;
+  }
+
+  // Offscreen canvas for exact glyph advance width measurements
+  const measureCanvas = document.createElement("canvas");
+  const measureCtx = measureCanvas.getContext("2d");
+  const widthCache = new Map();
+  const STAGE_FONT_FAMILY =
+    '"SF Pro Display", "Helvetica Neue", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+
+  function measureCharWidth(ch, fontSize) {
+    const key = `${fontSize}|${ch}`;
+    const hit = widthCache.get(key);
+    if (hit !== undefined) return hit;
+    measureCtx.font = `600 ${fontSize}px ${STAGE_FONT_FAMILY}`;
+    const w = measureCtx.measureText(ch).width;
+    widthCache.set(key, w);
+    return w;
+  }
+
+  // ------------------------------------------------------------------------
+  // Utilities
+  // ------------------------------------------------------------------------
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function formatTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    const total = Math.floor(sec);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${s < 10 ? "0" : ""}${s}`;
+  }
+
+  let toastTimer = null;
+  function showToast(msg, isError = false) {
+    toastEl.textContent = msg;
+    toastEl.classList.toggle("error", isError);
+    toastEl.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.add("hidden"), isError ? 4600 : 2800);
+  }
+
+  function getSpeakerColor(canonSpeaker) {
+    if (!canonSpeaker) return SPEAKER_PALETTE[0];
+    if (!state.speakerColors.has(canonSpeaker)) {
+      const idx = state.speakerColors.size % SPEAKER_PALETTE.length;
+      state.speakerColors.set(canonSpeaker, SPEAKER_PALETTE[idx]);
+    }
+    return state.speakerColors.get(canonSpeaker);
+  }
+
+  // ------------------------------------------------------------------------
+  // Single-Word Audio Clip Preview (Play ONLY the clicked word, keep main progress!)
+  // ------------------------------------------------------------------------
+  const wordClipAudio = new Audio();
+  wordClipAudio.preload = "none";
+  const wordClip = {
+    epId: null,
+    seq: 0,
+    intervalId: null,
+    timerId: null,
+    wordId: null,
+  };
+
+  function preloadWordClipAudio(epId) {
+    stopWordClip();
+    if (!epId) {
+      wordClip.epId = null;
+      wordClipAudio.removeAttribute("src");
+      wordClipAudio.load();
+      return;
+    }
+    if (wordClip.epId !== epId) {
+      // Reset lazily so we never contend with audioEl's HTTP cache entry during page boot;
+      // actual audio stream loads on first word click via ?clip=1.
+      wordClip.epId = null;
+      wordClipAudio.removeAttribute("src");
+    }
+  }
+
+  function clearAuditioningWordClass() {
+    if (wordClip.wordId !== null) {
+      document.querySelectorAll(`.p-word[data-word-id="${wordClip.wordId}"]`).forEach((el) => {
+        el.classList.remove("is-auditioning");
+      });
+      wordClip.wordId = null;
+    }
+  }
+
+  function stopWordClip() {
+    wordClip.seq++;
+    if (wordClip.intervalId) {
+      clearInterval(wordClip.intervalId);
+      wordClip.intervalId = null;
+    }
+    if (wordClip.timerId) {
+      clearTimeout(wordClip.timerId);
+      wordClip.timerId = null;
+    }
+    try {
+      wordClipAudio.muted = true;
+      wordClipAudio.pause();
+    } catch (_) {}
+    clearAuditioningWordClass();
+  }
+
+  function playWordSnippet(w) {
+    const ep = state.episode;
+    if (!ep || !w || !Number.isFinite(w.start) || !Number.isFinite(w.end)) return;
+
+    // Pause main playback at its exact current position if running so the snippet is crystal clear
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(false);
+    }
+    if (!isMediaPaused()) {
+      mediaPause();
+    }
+
+    stopWordClip();
+    const mySeq = ++wordClip.seq;
+
+    if (wordClip.epId !== ep.id) {
+      wordClip.epId = ep.id;
+      wordClipAudio.src = `/api/episodes/${encodeURIComponent(ep.id)}/audio?clip=1`;
+      wordClipAudio.load();
+    }
+
+    const rate = clamp(getCurrentPlaybackRate() || 1.0, 0.25, 1.5);
+    const prevW = w.id > 0 ? ep.words[w.id - 1] : null;
+    const nextW = ep.words[w.id + 1] || null;
+
+    // Keep a gentle lead-in without grabbing the previous word's ending
+    const rawStart = Math.max(0, w.start - 0.015);
+    const clipStart = prevW && prevW.end <= w.start
+      ? Math.max(rawStart, prevW.end)
+      : rawStart;
+
+    // Stop cleanly at the aligned word boundary, compensating gently (~18ms) for HTMLAudio pause latency
+    const wordDur = Math.max(0.06, w.end - w.start);
+    const pauseLead = Math.min(wordDur * 0.16, 0.018 * rate);
+    let clipEnd = w.end - pauseLead;
+    if (nextW && nextW.start >= w.end) {
+      const gap = nextW.start - w.end;
+      if (gap < 0.04) {
+        clipEnd = Math.min(clipEnd, nextW.start - 0.015 * rate);
+      } else {
+        clipEnd = Math.min(w.end + 0.012, nextW.start - 0.025) - pauseLead;
+      }
+    }
+    clipEnd = Math.max(clipStart + Math.min(wordDur * 0.78, 0.065), clipEnd);
+
+    wordClipAudio.defaultPlaybackRate = rate;
+    wordClipAudio.playbackRate = rate;
+    wordClipAudio.volume = 1.0;
+    wordClipAudio.muted = false;
+
+    wordClip.wordId = w.id;
+    document.querySelectorAll(`.p-word[data-word-id="${w.id}"]`).forEach((el) => {
+      el.classList.add("is-auditioning");
+    });
+
+    const beginPlay = () => {
+      if (wordClip.seq !== mySeq) return;
+      try {
+        wordClipAudio.currentTime = clipStart;
+      } catch (_) {}
+
+      const startWatcher = () => {
+        if (wordClip.seq !== mySeq) return;
+        const expectedWallMs = Math.max(70, Math.round(((clipEnd - clipStart) / rate) * 1000));
+        wordClip.timerId = setTimeout(() => {
+          if (wordClip.seq === mySeq) stopWordClip();
+        }, expectedWallMs + 35);
+
+        wordClip.intervalId = setInterval(() => {
+          if (wordClip.seq !== mySeq) return;
+          if (wordClipAudio.paused || wordClipAudio.ended || wordClipAudio.currentTime >= clipEnd) {
+            stopWordClip();
+          }
+        }, 8);
+      };
+
+      const p = wordClipAudio.play();
+      if (p && typeof p.then === "function") {
+        p.then(startWatcher).catch(() => {
+          if (wordClip.seq === mySeq) stopWordClip();
+        });
+      } else {
+        startWatcher();
+      }
+    };
+
+    if (wordClipAudio.readyState >= 1) {
+      beginPlay();
+    } else {
+      wordClipAudio.addEventListener("loadedmetadata", beginPlay, { once: true });
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Green Word Marking (Local + Server Persistent Vocabulary Bookmarks)
+  // ------------------------------------------------------------------------
+  let marksSyncTimer = null;
+
+  function marksStorageKey(epId) {
+    return `prosody_marks_v1_${epId}`;
+  }
+
+  function updateMarkedCountUi() {
+    if (transcriptMarkedBtn) {
+      transcriptMarkedBtn.textContent = `已标绿 ${state.markedWords.size}`;
+      transcriptMarkedBtn.classList.toggle("active", state.transcriptOnlyMarked);
+    }
+  }
+
+  function applyMarkedClassesInDom() {
+    document.querySelectorAll(".p-word[data-word-id]").forEach((el) => {
+      const wid = Number(el.dataset.wordId);
+      el.classList.toggle("is-marked", state.markedWords.has(wid));
+    });
+  }
+
+  function loadEpisodeMarks(epId) {
+    state.markedWords = new Set();
+    let localUpdatedAt = 0;
+    try {
+      const raw = localStorage.getItem(marksStorageKey(epId));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const ids = Array.isArray(parsed) ? parsed : (parsed && parsed.word_ids) || [];
+        ids.forEach((id) => state.markedWords.add(Number(id)));
+        localUpdatedAt = Number((parsed && parsed.updatedAt) || 0);
+      }
+    } catch (_) {}
+    updateMarkedCountUi();
+
+    // Sync from portable episode marks.json on disk (if newer)
+    fetch(`/api/episodes/${encodeURIComponent(epId)}/marks`)
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((srv) => {
+        if (!srv || !state.episode || state.episode.id !== epId) return;
+        const srvTime = Number(srv.updatedAt || 0);
+        const srvIds = Array.isArray(srv.word_ids) ? srv.word_ids : [];
+        if (srvTime > localUpdatedAt || (localUpdatedAt === 0 && srvIds.length > 0)) {
+          state.markedWords = new Set(srvIds.map((x) => Number(x)));
+          try {
+            localStorage.setItem(marksStorageKey(epId), JSON.stringify({ word_ids: srvIds, updatedAt: srvTime }));
+          } catch (_) {}
+          updateMarkedCountUi();
+          applyMarkedClassesInDom();
+          renderTranscriptDrawer();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function saveEpisodeMarks() {
+    const ep = state.episode;
+    if (!ep) return;
+    const epId = ep.id;
+    const payload = {
+      word_ids: [...state.markedWords].sort((a, b) => a - b),
+      updatedAt: Date.now(),
+    };
+    try {
+      localStorage.setItem(marksStorageKey(epId), JSON.stringify(payload));
+    } catch (_) {}
+
+    clearTimeout(marksSyncTimer);
+    marksSyncTimer = setTimeout(() => {
+      fetch(`/api/episodes/${encodeURIComponent(epId)}/marks`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }, 220);
+  }
+
+  function toggleWordMark(w) {
+    if (!w || typeof w.id !== "number") return;
+    const wasMarked = state.markedWords.has(w.id);
+    if (wasMarked) {
+      state.markedWords.delete(w.id);
+    } else {
+      state.markedWords.add(w.id);
+    }
+    const isNowMarked = !wasMarked;
+
+    // Update all matching word elements currently on stage (1-line / 2-line / scroll)
+    document.querySelectorAll(`.p-word[data-word-id="${w.id}"]`).forEach((el) => {
+      el.classList.toggle("is-marked", isNowMarked);
+    });
+
+    updateMarkedCountUi();
+    saveEpisodeMarks();
+    renderTranscriptDrawer();
+
+    // Refresh hover tooltip badge if currently open on this word
+    if (state.hoveredWord && state.hoveredWord.id === w.id && !wordTooltip.classList.contains("hidden")) {
+      const key = cleanDictKey(w.text);
+      const entry = key ? dictCache.get(key) : null;
+      wordTooltip.innerHTML = renderWordTooltipHtml(w, entry || null, false);
+    }
+
+    const cleanLabel = String(w.text || "").replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, "") || w.text;
+    showToast(isNowMarked ? `已标绿「${cleanLabel}」` : `已取消标绿「${cleanLabel}」`);
+  }
+
+  // ------------------------------------------------------------------------
+  // Prosody Visual Mapping Math (Width = Duration, Height = Pitch)
+  // ------------------------------------------------------------------------
+  function computeCharScales(chObj, baseSy = 1.0, dramaticSingle = false) {
+    if (state.flatCompare) {
+      return { sx: 1.0, sy: 1.0 };
+    }
+    const isAlnum = /[A-Za-z0-9]/.test(chObj.c);
+
+    // Single-line mode gets a much bolder, more memorable dynamic range
+    const wPower = dramaticSingle ? 1.08 : 0.84;
+    const sxMin = dramaticSingle ? 0.42 : 0.54;
+    const sxMax = dramaticSingle ? 4.35 : 3.35;
+
+    // 1. Horizontal scale (sx): syllable/character relative duration
+    let sx = 1.0;
+    if (isAlnum && state.widthGain > 0) {
+      const dr = Math.max(0.32, chObj.dr || 1.0);
+      sx = Math.pow(dr, wPower * state.widthGain);
+      sx = clamp(sx, sxMin, sxMax);
+    }
+
+    // 2. Vertical scale (sy): centered around speaker's median pitch (st = 0 -> baseSy).
+    //    - Words near average pitch stay calm at baseSy (no unnecessary bounce).
+    //    - Higher-than-average pitch scales proportionally taller above baseSy.
+    //    - Lower-than-average pitch scales proportionally shorter below baseSy,
+    //      while elevated baseSy keeps compressed low-pitch letters crisp and legible!
+    let relSy = 1.0;
+    if (state.heightGain > 0) {
+      const st = Number.isFinite(chObj.st) ? chObj.st : 0;
+      const deadZone = 0.75; // semitones around speaker median that stay visually calm
+      let effSt = 0;
+      if (Math.abs(st) <= deadZone) {
+        effSt = st * 0.2;
+      } else if (st > 0) {
+        effSt = deadZone * 0.2 + (st - deadZone);
+      } else {
+        effSt = -deadZone * 0.2 + (st + deadZone);
+      }
+
+      const norm = Math.tanh(effSt / 5.5);
+      const posGain = dramaticSingle ? 1.15 : 0.90;
+      const negGain = dramaticSingle ? 0.52 : 0.46;
+      const relMin = dramaticSingle ? 0.48 : 0.54;
+      const relMax = dramaticSingle ? 2.45 : 2.15;
+
+      if (norm >= 0) {
+        relSy = 1.0 + norm * posGain * state.heightGain;
+      } else {
+        relSy = 1.0 + norm * negGain * state.heightGain;
+      }
+      relSy = clamp(relSy, relMin, relMax);
+
+      if (!isAlnum) {
+        relSy = 1.0 + (relSy - 1.0) * 0.85;
+      }
+    }
+
+    const sy = baseSy * relSy;
+    return { sx, sy };
+  }
+
+  // ------------------------------------------------------------------------
+  // Stage Rendering (1-Line or 2-Line Kinetic Typography + Pitch Ribbon)
+  // ------------------------------------------------------------------------
+  function findLineIndexAtTime(t) {
+    const ep = state.episode;
+    if (!ep || !ep.lines.length) return 0;
+    const lines = ep.lines;
+
+    // Binary search for the last line whose start <= t + 0.04
+    let lo = 0;
+    let hi = lines.length - 1;
+    let ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lines[mid].start <= t + 0.04) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  }
+
+  function findActiveWordIdInLine(line, t) {
+    const words = state.episode.words;
+    let bestId = -1;
+    for (let id = line.word_start; id <= line.word_end; id++) {
+      const w = words[id];
+      if (!w) continue;
+      if (t >= w.start - 0.03 && t <= w.end + 0.04) {
+        return id;
+      }
+      if (t >= w.start) {
+        bestId = id;
+      }
+    }
+    // Keep highlighting the most recently spoken word briefly during tiny micro-pauses inside the line
+    if (bestId !== -1 && t <= words[bestId].end + 0.16) {
+      return bestId;
+    }
+    return -1;
+  }
+
+  function findGlobalWordIndexAtTime(t) {
+    const ep = state.episode;
+    if (!ep || !ep.words || !ep.words.length) return 0;
+    const words = ep.words;
+    let lo = 0;
+    let hi = words.length - 1;
+    let ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (words[mid].start <= t + 0.03) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  }
+
+  function findActiveWordIdGlobal(t) {
+    const ep = state.episode;
+    if (!ep || !ep.words || !ep.words.length) return -1;
+    const idx = findGlobalWordIndexAtTime(t);
+    const w = ep.words[idx];
+    if (!w) return -1;
+    if (t >= w.start - 0.03 && t <= w.end + 0.14) return w.id;
+    return -1;
+  }
+
+  function setDisplayModeButtons(mode) {
+    mode1Btn.classList.toggle("active", mode === "1");
+    mode2Btn.classList.toggle("active", mode === "2");
+    modeScrollBtn.classList.toggle("active", mode === "scroll");
+  }
+
+  function getLinePromoteTime(line) {
+    const ep = state.episode;
+    if (!ep || !line) return Infinity;
+    const count = line.word_end - line.word_start + 1;
+    if (count <= 4) {
+      return line.start + (line.end - line.start) * 0.25;
+    }
+    // Start rolling on the 4th-to-last word so the 3D drum transition has plenty of time
+    const triggerWord = ep.words[Math.max(line.word_start, line.word_end - 3)];
+    const cand = triggerWord ? triggerWord.start : line.end - 1.5;
+    return Math.max(line.start + 0.15, Math.min(cand, line.end - 0.8));
+  }
+
+  function computeTwoLinePair(t) {
+    const ep = state.episode;
+    const idx = clamp(state.activeLineIdx, 0, ep.lines.length - 1);
+    const isPlaying = state.isReplayingPractice
+      ? !replayAudioEl.paused && !replayAudioEl.ended
+      : !isMediaPaused();
+    const canPromote =
+      isPlaying &&
+      !state.loopLine &&
+      idx + 1 < ep.lines.length &&
+      t >= getLinePromoteTime(ep.lines[idx]);
+
+    if (canPromote) {
+      return { topIdx: idx, bottomIdx: idx + 1, activeSlot: "top" };
+    }
+    return {
+      topIdx: idx > 0 ? idx - 1 : null,
+      bottomIdx: idx,
+      activeSlot: "bottom",
+    };
+  }
+
+  function syncTwoLineWordRegistry(tl) {
+    state.renderedWordEls.clear();
+    if (tl.topSlot) {
+      tl.topSlot.wordEls.forEach((v, k) => state.renderedWordEls.set(k, v));
+    }
+    if (tl.bottomSlot) {
+      tl.bottomSlot.wordEls.forEach((v, k) => state.renderedWordEls.set(k, v));
+    }
+  }
+
+  function applySlotRoleClasses(slot, role, position = null) {
+    if (!slot || !slot.block) return;
+    slot.block.classList.toggle("is-current", role === "current");
+    slot.block.classList.toggle("is-prev", role === "prev");
+    slot.block.classList.toggle("is-upcoming", role === "upcoming");
+    if (position) {
+      slot.block.classList.toggle("slot-top", position === "top");
+      slot.block.classList.toggle("slot-bottom", position === "bottom");
+    }
+  }
+
+  function cancelSlotAnimation(slot) {
+    if (slot && slot.anim) {
+      try {
+        slot.anim.cancel();
+      } catch (_) {}
+      slot.anim = null;
+    }
+  }
+
+  function renderTwoLineStage(t, force = false) {
+    const ep = state.episode;
+    if (!ep || !ep.lines.length) return;
+
+    const styleKey = [
+      ep.id,
+      state.appMode,
+      state.isReplayingPractice ? "rep" : "live",
+      state.widthGain.toFixed(2),
+      state.heightGain.toFixed(2),
+      state.showRibbon ? 1 : 0,
+      state.showSyllables ? 1 : 0,
+      state.flatCompare ? 1 : 0,
+      Math.round(linesContainer.clientWidth / 20),
+      Math.round((stageCanvasWrap ? stageCanvasWrap.clientHeight : 0) / 20),
+    ].join("|");
+
+    const { topIdx, bottomIdx, activeSlot } = computeTwoLinePair(t);
+    const prev = state.twoLine;
+
+    // Case 1: Exact same pair already mounted -> zero DOM rebuild, just flip active classes!
+    if (
+      !force &&
+      prev &&
+      prev.styleKey === styleKey &&
+      prev.topIdx === topIdx &&
+      prev.bottomIdx === bottomIdx
+    ) {
+      if (prev.activeSlot !== activeSlot) {
+        prev.activeSlot = activeSlot;
+        applySlotRoleClasses(prev.topSlot, activeSlot === "top" ? "current" : "prev");
+        applySlotRoleClasses(prev.bottomSlot, activeSlot === "bottom" ? "current" : "upcoming");
+        state.currentLineModel = activeSlot === "top" ? prev.topSlot.model : prev.bottomSlot.model;
+        // Finish any trailing morph frames on the top line when bottom becomes active
+        if (activeSlot === "bottom" && prev.topSlot && prev.topSlot.model) {
+          updateSingleLineModel(prev.topSlot.model, t, false);
+        }
+      }
+      lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
+      updateTranscriptActiveLine(state.activeLineIdx);
+      return;
+    }
+
+    const maxStageWidth = Math.max(320, Math.round(linesContainer.clientWidth * 0.92) - 48);
+
+    // Case 2: 3D Cylindrical Drum Roll forward promotion!
+    //  - Old top line rolls upward & inward away over the upper curve of the drum.
+    //  - Old bottom line rolls UP from bottom -> swells LARGER & pops OUT toward the screen
+    //    at the center apex -> gently shrinks & tilts INWARD into the upper slot (while STILL morphing!).
+    //  - New next line emerges from below, growing larger & forward into the bottom slot!
+    if (
+      !force &&
+      prev &&
+      prev.styleKey === styleKey &&
+      prev.bottomSlot &&
+      topIdx === prev.bottomIdx &&
+      bottomIdx === prev.bottomIdx + 1
+    ) {
+      const promotedSlot = prev.bottomSlot;
+      cancelSlotAnimation(promotedSlot);
+      const containerRect = linesContainer.getBoundingClientRect();
+      const oldBottomRect = promotedSlot.block.getBoundingClientRect();
+
+      // Scale 3D roll duration gracefully to the remaining lead time (typically ~1.6s–2.6s)
+      const rate = getCurrentPlaybackRate() || 1.0;
+      const curTopLine = ep.lines[topIdx];
+      const nextBotLine = ep.lines[bottomIdx];
+      const targetHandoverT = nextBotLine ? nextBotLine.start : (curTopLine ? curTopLine.end : t + 1.6);
+      const remWallSec = Math.max(0.9, (targetHandoverT - t) / rate);
+      const rollMs = Math.round(clamp(remWallSec * 1000 * 1.08, 1500, 2600));
+      const leaveMs = Math.round(rollMs * 0.72);
+
+      // Animate old top line rolling backward over the upper edge of the cylinder
+      if (prev.topSlot && prev.topSlot.block && prev.topSlot.block.parentNode) {
+        const leavingEl = prev.topSlot.block;
+        cancelSlotAnimation(prev.topSlot);
+        const leaveRect = leavingEl.getBoundingClientRect();
+        leavingEl.classList.add("is-leaving");
+        leavingEl.style.top = `${(leaveRect.top - containerRect.top).toFixed(1)}px`;
+        leavingEl.style.left = `${(leaveRect.left - containerRect.left).toFixed(1)}px`;
+        leavingEl.style.width = `${leaveRect.width.toFixed(1)}px`;
+        if (leavingEl.animate) {
+          const outAnim = leavingEl.animate(
+            [
+              {
+                transform: "translate3d(0, 0, -64px) rotateX(-18deg) scale(0.88)",
+                opacity: 0.5,
+              },
+              {
+                transform: "translate3d(0, -78px, -160px) rotateX(-40deg) scale(0.68)",
+                opacity: 0,
+              },
+            ],
+            {
+              duration: leaveMs,
+              easing: "cubic-bezier(0.32, 0.08, 0.24, 1)",
+              fill: "forwards",
+            }
+          );
+          outAnim.onfinish = () => {
+            if (leavingEl.parentNode) leavingEl.parentNode.removeChild(leavingEl);
+          };
+        } else {
+          leavingEl.parentNode.removeChild(leavingEl);
+        }
+      }
+
+      const newBottomSlot = buildLineBlock(ep.lines[bottomIdx], "upcoming", maxStageWidth);
+      applySlotRoleClasses(promotedSlot, activeSlot === "top" ? "current" : "prev", "top");
+      applySlotRoleClasses(newBottomSlot, activeSlot === "bottom" ? "current" : "upcoming", "bottom");
+      linesContainer.appendChild(newBottomSlot.block);
+
+      const newTopRect = promotedSlot.block.getBoundingClientRect();
+      const dy =
+        (oldBottomRect.top + oldBottomRect.height * 0.5) -
+        (newTopRect.top + newTopRect.height * 0.5);
+
+      // 3D drum arc for promoted line:
+      // Bottom (normal) -> Middle Apex (pops OUT toward screen + scales UP!) -> Top (shrinks & rolls INWARD!)
+      if (promotedSlot.block.animate && Math.abs(dy) > 1) {
+        const midY = dy * 0.48;
+        const lateY = dy * 0.14;
+        const drumAnim = promotedSlot.block.animate(
+          [
+            {
+              offset: 0.0,
+              transform: `translate3d(0, ${dy.toFixed(1)}px, 16px) rotateX(4deg) scale(1.00)`,
+              boxShadow: "0 20px 54px rgba(0, 0, 0, 0.36)",
+            },
+            {
+              offset: 0.44,
+              transform: `translate3d(0, ${midY.toFixed(1)}px, 76px) rotateX(0deg) scale(1.09)`,
+              boxShadow: "0 34px 76px rgba(0, 0, 0, 0.52)",
+            },
+            {
+              offset: 0.76,
+              transform: `translate3d(0, ${lateY.toFixed(1)}px, 6px) rotateX(-11deg) scale(0.96)`,
+              boxShadow: "0 22px 50px rgba(0, 0, 0, 0.34)",
+            },
+            {
+              offset: 1.0,
+              transform: "translate3d(0, 0px, -64px) rotateX(-18deg) scale(0.88)",
+              boxShadow: "0 12px 30px rgba(0, 0, 0, 0.24)",
+            },
+          ],
+          {
+            duration: rollMs,
+            easing: "cubic-bezier(0.32, 0.08, 0.24, 1)",
+            fill: "none",
+          }
+        );
+        promotedSlot.anim = drumAnim;
+        drumAnim.onfinish = () => {
+          if (promotedSlot.anim === drumAnim) promotedSlot.anim = null;
+        };
+      }
+
+      // 3D drum arc for incoming bottom line:
+      // Emerges from lower recessed curve -> grows larger & forward into the bottom reading slot!
+      if (newBottomSlot.block.animate) {
+        const inAnim = newBottomSlot.block.animate(
+          [
+            {
+              offset: 0.0,
+              transform: "translate3d(0, 96px, -135px) rotateX(36deg) scale(0.74)",
+              opacity: 0,
+            },
+            {
+              offset: 0.56,
+              transform: "translate3d(0, 26px, -18px) rotateX(15deg) scale(0.93)",
+              opacity: 0.62,
+            },
+            {
+              offset: 1.0,
+              transform: "translate3d(0, 0px, 16px) rotateX(4deg) scale(1.00)",
+              opacity: 0.76,
+            },
+          ],
+          {
+            duration: rollMs,
+            easing: "cubic-bezier(0.25, 0.85, 0.35, 1)",
+            fill: "none",
+          }
+        );
+        newBottomSlot.anim = inAnim;
+        inAnim.onfinish = () => {
+          if (newBottomSlot.anim === inAnim) newBottomSlot.anim = null;
+        };
+      }
+
+      const nextTl = {
+        topIdx,
+        bottomIdx,
+        topSlot: promotedSlot,
+        bottomSlot: newBottomSlot,
+        activeSlot,
+        styleKey,
+      };
+      state.twoLine = nextTl;
+      syncTwoLineWordRegistry(nextTl);
+      state.currentLineModel = activeSlot === "top" ? nextTl.topSlot.model : nextTl.bottomSlot.model;
+
+      // Initialize the newly added bottom slot's visual state (normal in Listen, pre-deformed in Speak)
+      updateSingleLineModel(newBottomSlot.model, t, true);
+
+      lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
+      updateTranscriptActiveLine(state.activeLineIdx);
+      return;
+    }
+
+    // Case 3: Full clean mount (initial render, seek, mode switch, slider change, resize)
+    if (prev) {
+      cancelSlotAnimation(prev.topSlot);
+      cancelSlotAnimation(prev.bottomSlot);
+    }
+    state.renderedLineKey = `${styleKey}|${topIdx}|${bottomIdx}|${activeSlot}`;
+    linesContainer.className = `lines-container mode-2${
+      state.appMode === "speak" ? " mode-speak" : ""
+    }${state.showSyllables ? " show-syllables" : ""}`;
+    linesContainer.innerHTML = "";
+    state.renderedWordEls.clear();
+    state.currentLineModel = null;
+
+    let topSlot = null;
+    if (topIdx !== null) {
+      topSlot = buildLineBlock(
+        ep.lines[topIdx],
+        activeSlot === "top" ? "current" : "prev",
+        maxStageWidth
+      );
+      applySlotRoleClasses(topSlot, activeSlot === "top" ? "current" : "prev", "top");
+      linesContainer.appendChild(topSlot.block);
+    }
+
+    const bottomSlot = buildLineBlock(
+      ep.lines[bottomIdx],
+      activeSlot === "bottom" ? "current" : "upcoming",
+      maxStageWidth
+    );
+    applySlotRoleClasses(bottomSlot, activeSlot === "bottom" ? "current" : "upcoming", "bottom");
+    linesContainer.appendChild(bottomSlot.block);
+
+    const tl = { topIdx, bottomIdx, topSlot, bottomSlot, activeSlot, styleKey };
+    state.twoLine = tl;
+    syncTwoLineWordRegistry(tl);
+    state.currentLineModel = activeSlot === "top" && topSlot ? topSlot.model : bottomSlot.model;
+
+    if (topSlot && topSlot.model) {
+      updateSingleLineModel(topSlot.model, t, true);
+    }
+    updateSingleLineModel(bottomSlot.model, t, true);
+
+    lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
+    updateTranscriptActiveLine(state.activeLineIdx);
+    syncWordHighlight(t, true);
+  }
+
+  function renderStageLines(force = false) {
+    const ep = state.episode;
+    if (!ep || !ep.lines.length) return;
+
+    if (state.displayMode === "scroll") {
+      state.twoLine = null;
+      renderScrollStage(getMediaTime(), force);
+      return;
+    }
+
+    if (state.displayMode === "2") {
+      renderTwoLineStage(getMediaTime(), force);
+      return;
+    }
+
+    // 1-Line Mode
+    state.twoLine = null;
+    const idx = clamp(state.activeLineIdx, 0, ep.lines.length - 1);
+    const key = [
+      ep.id,
+      idx,
+      state.appMode,
+      state.isReplayingPractice ? "rep" : "live",
+      state.displayMode,
+      state.widthGain.toFixed(2),
+      state.heightGain.toFixed(2),
+      state.showRibbon ? 1 : 0,
+      state.showSyllables ? 1 : 0,
+      state.flatCompare ? 1 : 0,
+      Math.round(linesContainer.clientWidth / 20),
+    ].join("|");
+
+    if (!force && key === state.renderedLineKey) return;
+    state.renderedLineKey = key;
+
+    linesContainer.className = `lines-container mode-1${
+      state.appMode === "speak" ? " mode-speak" : ""
+    }${state.showSyllables ? " show-syllables" : ""}`;
+    linesContainer.innerHTML = "";
+    state.renderedWordEls.clear();
+    state.currentLineModel = null;
+
+    const maxStageWidth = Math.max(320, linesContainer.clientWidth - 44);
+    const curLine = ep.lines[idx];
+    const curSlot = buildLineBlock(curLine, "current", maxStageWidth);
+    linesContainer.appendChild(curSlot.block);
+    curSlot.wordEls.forEach((v, k) => state.renderedWordEls.set(k, v));
+    state.currentLineModel = curSlot.model;
+
+    lineCounterLabel.textContent = `Line ${idx + 1} / ${ep.lines.length}`;
+    updateTranscriptActiveLine(idx);
+    syncWordHighlight(getMediaTime(), true);
+  }
+
+  // ------------------------------------------------------------------------
+  // Continuous Horizontal Scroll Mode (Virtualized Sliding Tape)
+  // ------------------------------------------------------------------------
+  function renderScrollStage(t, force = false) {
+    const ep = state.episode;
+    if (!ep || !ep.words || !ep.words.length) return;
+
+    const totalWords = ep.words.length;
+    const centerIdx = findGlobalWordIndexAtTime(t);
+    const curModel = state.currentLineModel;
+
+    // Reuse existing virtualized window if centerIdx is comfortably inside it
+    const isContinuousShift =
+      !force &&
+      curModel &&
+      curModel.isScrollMode &&
+      curModel.epId === ep.id &&
+      curModel.appMode === state.appMode &&
+      curModel.isReplaying === state.isReplayingPractice;
+
+    if (
+      isContinuousShift &&
+      (centerIdx >= curModel.winStart + 10 || curModel.winStart === 0) &&
+      (centerIdx <= curModel.winEnd - 12 || curModel.winEnd === totalWords - 1)
+    ) {
+      lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
+      updateTranscriptActiveLine(state.activeLineIdx);
+      return;
+    }
+
+    // Preserve exact camera lag offset across seamless virtualized window shifts (0.00px jump!)
+    const preservedLag =
+      isContinuousShift &&
+      curModel.displayScrollX !== null &&
+      curModel.lastTargetX !== null
+        ? curModel.displayScrollX - curModel.lastTargetX
+        : null;
+    const preservedPerfMs = isContinuousShift ? curModel.lastScrollPerfMs : 0;
+
+    const winStart = Math.max(0, centerIdx - 22);
+    const winEnd = Math.min(totalWords - 1, centerIdx + 34);
+
+    state.renderedLineKey = [
+      "scroll",
+      ep.id,
+      winStart,
+      winEnd,
+      state.appMode,
+      state.isReplayingPractice ? "rep" : "live",
+      state.widthGain.toFixed(2),
+      state.heightGain.toFixed(2),
+      state.showRibbon ? 1 : 0,
+      state.showSyllables ? 1 : 0,
+      state.flatCompare ? 1 : 0,
+    ].join("|");
+
+    linesContainer.className = `lines-container mode-scroll${
+      state.appMode === "speak" ? " mode-speak" : ""
+    }${state.showSyllables ? " show-syllables" : ""}`;
+    linesContainer.innerHTML = "";
+    state.renderedWordEls.clear();
+    state.currentLineModel = null;
+
+    const isSpeakMode = state.appMode === "speak";
+    const activeOverlays = isSpeakMode ? getActivePracticeOverlays() : null;
+
+    // Pick a crisp, steady font size fitted to live stage height so sliding windows NEVER resize
+    const stageH = stageCanvasWrap ? stageCanvasWrap.clientHeight : window.innerHeight * 0.52;
+    const fontSize = clamp(Math.round((Math.max(220, stageH) - 108) / 3.45), 36, 66);
+    const spacePx = Math.max(12, Math.round(fontSize * 0.42));
+    const baseSy = state.flatCompare ? 1.0 : 1.45;
+    const padTop = Math.max(72, Math.ceil(fontSize * 0.84 * 2.1 + 26));
+    const padBottom = 22;
+    const baselineY = padTop + fontSize * 0.82;
+    const totalH = padTop + fontSize + padBottom;
+
+    const block = document.createElement("div");
+    block.className = "prosody-line-block is-current";
+
+    // Header: dynamically tracks current speaker & line time as the tape scrolls
+    const header = document.createElement("div");
+    header.className = "line-header";
+    const headerSpeakerPill = document.createElement("span");
+    headerSpeakerPill.className = "speaker-pill";
+    const headerTimeTag = document.createElement("span");
+    headerTimeTag.className = "line-time-tag";
+    header.appendChild(headerSpeakerPill);
+    header.appendChild(headerTimeTag);
+    block.appendChild(header);
+
+    const viewport = document.createElement("div");
+    viewport.className = "scroll-viewport";
+
+    const playhead = document.createElement("div");
+    playhead.className = "scroll-playhead";
+    viewport.appendChild(playhead);
+
+    const track = document.createElement("div");
+    track.className = "scroll-track";
+
+    const rowWrap = document.createElement("div");
+    rowWrap.className = "prosody-row-wrap";
+    rowWrap.style.paddingTop = `${padTop}px`;
+    rowWrap.style.paddingBottom = `${padBottom}px`;
+
+    const baselineRule = document.createElement("div");
+    baselineRule.className = "baseline-rule";
+    baselineRule.style.bottom = `${Math.round(padBottom + fontSize * 0.18)}px`;
+    rowWrap.appendChild(baselineRule);
+
+    const wordsRow = document.createElement("div");
+    wordsRow.className = "prosody-words";
+    wordsRow.style.fontSize = `${fontSize}px`;
+
+    const liveWords = [];
+    let prevSpeaker = winStart > 0 ? ep.words[winStart - 1].speaker : "";
+
+    for (let wid = winStart; wid <= winEnd; wid++) {
+      const w = ep.words[wid];
+      if (!w) continue;
+
+      let leadTagEl = null;
+      if (wid > winStart && w.speaker && w.speaker !== prevSpeaker) {
+        // Use a slim 3px colored divider bar instead of a wide text pill so tight 0.00s
+        // speaker transitions never create a horizontal velocity jump!
+        const sep = document.createElement("span");
+        sep.className = "scroll-speaker-sep";
+        const spColor = getSpeakerColor(w.canon_speaker || w.speaker);
+        sep.style.setProperty("--sp-color", spColor);
+        sep.title = w.speaker;
+        wordsRow.appendChild(sep);
+        leadTagEl = sep;
+
+        const spAfterTag = document.createElement("span");
+        spAfterTag.className = "p-space";
+        spAfterTag.style.width = `${Math.round(spacePx * 0.5)}px`;
+        wordsRow.appendChild(spAfterTag);
+      }
+      prevSpeaker = w.speaker;
+
+      const wordEl = document.createElement("span");
+      wordEl.className = `p-word${state.markedWords.has(w.id) ? " is-marked" : ""}`;
+      wordEl.dataset.wordId = w.id;
+      wordEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (e.altKey) {
+          toggleWordMark(w);
+          return;
+        }
+        const sel = window.getSelection ? window.getSelection() : null;
+        if (sel && sel.toString().trim().length > 0) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey) {
+          if (state.isReplayingPractice) stopPracticeReplay();
+          seekToTime(w.start, state.appMode === "listen");
+          return;
+        }
+        playWordSnippet(w);
+      });
+      wordEl.addEventListener("contextmenu", (e) => {
+        const sel = window.getSelection ? window.getSelection() : null;
+        if (sel && sel.toString().trim().length > 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggleWordMark(w);
+      });
+      wordEl.addEventListener("mouseenter", (e) => {
+        state.hoveredWord = w;
+        showWordTooltip(w, e);
+      });
+      wordEl.addEventListener("mousemove", (e) => moveWordTooltip(e));
+      wordEl.addEventListener("mouseleave", () => {
+        if (state.hoveredWord && state.hoveredWord.id === w.id) state.hoveredWord = null;
+        hideWordTooltip();
+      });
+
+      const charEls = [];
+      const liveChars = [];
+      let wordNatW = 0;
+      let initWordW = 0;
+      let initMaxSy = baseSy;
+
+      w.chars.forEach((ch, ci) => {
+        const isSylBoundary = ci > 0 && ch.syl !== w.chars[ci - 1].syl;
+        const isAlnum = /[A-Za-z0-9]/.test(ch.c);
+        const { sx: targetSx, sy: targetSy } = computeCharScales(ch, baseSy, true);
+        const natW = measureCharWidth(ch.c, fontSize);
+        const initSx = isSpeakMode ? targetSx : 1.0;
+        const initSy = isSpeakMode ? targetSy : baseSy;
+        const scaledAdv = natW * initSx;
+        wordNatW += natW;
+        initWordW += scaledAdv;
+        if (initSy > initMaxSy) initMaxSy = initSy;
+
+        const box = document.createElement("span");
+        box.className = "ch-box";
+        box.setAttribute("aria-hidden", "true");
+        if (isSylBoundary) box.classList.add("syl-boundary");
+        box.style.width = `${scaledAdv.toFixed(2)}px`;
+
+        const glyph = document.createElement("span");
+        glyph.className = `ch-glyph ${ch.syl % 2 === 1 ? "syl-odd" : "syl-even"}`;
+        glyph.textContent = ch.c;
+        glyph.style.transform = `scale(${initSx.toFixed(3)}, ${initSy.toFixed(3)})`;
+        box.appendChild(glyph);
+
+        let userGlyph = null;
+        if (isSpeakMode) {
+          userGlyph = document.createElement("span");
+          userGlyph.className = "ch-user-glyph";
+          userGlyph.textContent = ch.c;
+          const ov = activeOverlays && activeOverlays.get(`${w.id}:${ci}`);
+          if (ov) {
+            if (ov.hasSpeech) {
+              userGlyph.classList.add("is-visible");
+              userGlyph.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+            } else {
+              userGlyph.classList.add("is-unvoiced");
+              userGlyph.style.transform = `scale(1, ${(baseSy * 0.72).toFixed(3)})`;
+            }
+          }
+          box.appendChild(userGlyph);
+        }
+
+        wordEl.appendChild(box);
+        charEls.push({ el: glyph, t0: ch.t0, t1: ch.t1 });
+
+        const rawDur = Math.max(0.02, ch.t1 - ch.t0);
+        liveChars.push({
+          boxEl: box,
+          glyphEl: glyph,
+          userGlyphEl: userGlyph,
+          chObj: ch,
+          charIdx: ci,
+          isAlnum,
+          isSylBoundary,
+          natW,
+          targetSx,
+          targetSy,
+          t0: ch.t0,
+          t1: ch.t1,
+          morphDur: Math.max(0.15, rawDur * 1.15),
+          lastP: -1,
+        });
+      });
+
+      const initOvSx = wordNatW > 0 ? clamp(initWordW / wordNatW, 0.5, 4.5) : 1.0;
+      const initOvSy = clamp(initMaxSy, 1.0, 2.6);
+      const textOverlayEl = document.createElement("span");
+      textOverlayEl.className = "p-word-text";
+      textOverlayEl.textContent = w.text;
+      textOverlayEl.style.transform = `scale(${initOvSx.toFixed(3)}, ${initOvSy.toFixed(3)})`;
+      wordEl.appendChild(textOverlayEl);
+
+      wordsRow.appendChild(wordEl);
+      state.renderedWordEls.set(w.id, { el: wordEl, charEls, word: w });
+      liveWords.push({
+        id: w.id,
+        el: wordEl,
+        word: w,
+        chars: liveChars,
+        textOverlayEl,
+        wordNatW,
+        lastOvSx: initOvSx,
+        lastOvSy: initOvSy,
+        leadTagEl,
+        leadGapPx: leadTagEl ? Math.round(spacePx * 0.5) : 0,
+      });
+
+      if (wid < winEnd) {
+        const sp = document.createElement("span");
+        sp.className = "p-space";
+        sp.textContent = " ";
+        sp.style.width = `${spacePx}px`;
+        wordsRow.appendChild(sp);
+      }
+    }
+
+    let ribbon = null;
+    let userRibbon = null;
+    let svgEl = null;
+
+    if (state.showRibbon && !state.flatCompare) {
+      const svgNS = "http://www.w3.org/2000/svg";
+      svgEl = document.createElementNS(svgNS, "svg");
+      svgEl.setAttribute("class", "pitch-svg");
+      svgEl.setAttribute("preserveAspectRatio", "none");
+      svgEl.style.height = `${totalH.toFixed(1)}px`;
+
+      const defs = document.createElementNS(svgNS, "defs");
+      const grad = document.createElementNS(svgNS, "linearGradient");
+      const gradId = `pgrad-scroll-${winStart}`;
+      grad.setAttribute("id", gradId);
+      grad.setAttribute("x1", "0%");
+      grad.setAttribute("y1", "100%");
+      grad.setAttribute("x2", "0%");
+      grad.setAttribute("y2", "0%");
+      grad.innerHTML = `
+        <stop offset="0%" stop-color="#5ce1e6" stop-opacity="0.38"/>
+        <stop offset="55%" stop-color="#ffbe4d" stop-opacity="0.68"/>
+        <stop offset="100%" stop-color="#ffe08a" stop-opacity="0.92"/>
+      `;
+      defs.appendChild(grad);
+      svgEl.appendChild(defs);
+
+      const bgPath = document.createElementNS(svgNS, "path");
+      bgPath.setAttribute("fill", "none");
+      bgPath.setAttribute("stroke", "rgba(255, 200, 100, 0.16)");
+      bgPath.setAttribute("stroke-width", "1.4");
+      bgPath.setAttribute("stroke-dasharray", "3 4");
+      svgEl.appendChild(bgPath);
+
+      const wordSvgEls = liveWords.map(() => {
+        const path = document.createElementNS(svgNS, "path");
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", `url(#${gradId})`);
+        path.setAttribute("stroke-width", "2.3");
+        path.setAttribute("stroke-linecap", "round");
+        path.setAttribute("opacity", isSpeakMode ? "0.52" : "0.8");
+        svgEl.appendChild(path);
+
+        const dot = document.createElementNS(svgNS, "circle");
+        dot.setAttribute("r", "2.6");
+        dot.setAttribute("fill", `url(#${gradId})`);
+        dot.setAttribute("opacity", "0");
+        svgEl.appendChild(dot);
+        return { path, dot };
+      });
+      ribbon = { bgPath, wordSvgEls };
+
+      if (isSpeakMode) {
+        const userBgPath = document.createElementNS(svgNS, "path");
+        userBgPath.setAttribute("fill", "none");
+        userBgPath.setAttribute("stroke", "rgba(69, 232, 255, 0.25)");
+        userBgPath.setAttribute("stroke-width", "1.4");
+        userBgPath.setAttribute("stroke-dasharray", "3 3");
+        svgEl.appendChild(userBgPath);
+
+        const userWordSvgEls = liveWords.map(() => {
+          const path = document.createElementNS(svgNS, "path");
+          path.setAttribute("fill", "none");
+          path.setAttribute("stroke", "#45e8ff");
+          path.setAttribute("stroke-width", "2.6");
+          path.setAttribute("stroke-linecap", "round");
+          path.setAttribute("opacity", "0.88");
+          svgEl.appendChild(path);
+
+          const dot = document.createElementNS(svgNS, "circle");
+          dot.setAttribute("r", "2.8");
+          dot.setAttribute("fill", "#45e8ff");
+          dot.setAttribute("opacity", "0");
+          svgEl.appendChild(dot);
+          return { path, dot };
+        });
+        userRibbon = { bgPath: userBgPath, wordSvgEls: userWordSvgEls };
+      }
+
+      rowWrap.appendChild(svgEl);
+    }
+
+    rowWrap.appendChild(wordsRow);
+    track.appendChild(rowWrap);
+    viewport.appendChild(track);
+    block.appendChild(viewport);
+    linesContainer.appendChild(block);
+
+    // Measure inline speaker dividers once after DOM insertion
+    liveWords.forEach((wm) => {
+      wm.leadTagWidth = wm.leadTagEl ? 3 : 0;
+    });
+
+    state.currentLineModel = {
+      isScrollMode: true,
+      epId: ep.id,
+      appMode: state.appMode,
+      isReplaying: state.isReplayingPractice,
+      winStart,
+      winEnd,
+      fontSize,
+      spacePx,
+      baselineY,
+      totalH,
+      baseSy,
+      isSingleHero: true,
+      isSpeakMode,
+      words: liveWords,
+      ribbon,
+      userRibbon,
+      svgEl,
+      viewportEl: viewport,
+      trackEl: track,
+      headerSpeakerPill,
+      headerTimeTag,
+      lastHeaderSpeaker: "",
+      displayScrollX: null,
+      lastTargetX: null,
+      preservedLag,
+      lastScrollPerfMs: preservedPerfMs,
+    };
+
+    lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
+    updateTranscriptActiveLine(state.activeLineIdx);
+    // On a continuous window shift, pass forceDom=true & snapCamera=false so preservedLag prevents any jump!
+    syncWordHighlight(t, true, !isContinuousShift);
+  }
+
+  function buildLineBlock(line, role, maxStageWidth) {
+    // role: "current" | "prev" | "upcoming"
+    const ep = state.episode;
+    const words = [];
+    for (let id = line.word_start; id <= line.word_end; id++) {
+      if (ep.words[id]) words.push(ep.words[id]);
+    }
+
+    const isPrev = role === "prev";
+    const isSingleHero = state.displayMode === "1";
+    // In 2-line mode, give BOTH top and bottom slots a harmonious equal base size so when the
+    // bottom line glides smoothly up into the top slot via FLIP, there is zero font-size jump!
+    const baseFontSize = isSingleHero ? 84 : 42;
+    const baseSy = state.flatCompare
+      ? 1.0
+      : isSingleHero
+        ? 1.45
+        : 1.20;
+
+    // Precompute target scale ratios and peak intermediate width during progressive morphing.
+    let maxSyInLine = baseSy;
+    const wordLayoutData = words.map((w) => {
+      const charData = w.chars.map((c) => {
+        const { sx, sy } = computeCharScales(c, baseSy, isSingleHero);
+        if (sy > maxSyInLine) maxSyInLine = sy;
+        const natW = measureCharWidth(c.c, baseFontSize);
+        return { c, sx, sy, natW };
+      });
+      return { w, charData };
+    });
+
+    const baseSpacePx = Math.round(baseFontSize * 0.38);
+    let peakBasePx = 0;
+    wordLayoutData.forEach((wl, wi) => {
+      wl.charData.forEach((cd, ci) => {
+        const extraSyl = state.showSyllables && ci > 0 && cd.c.syl !== wl.charData[ci - 1].c.syl ? 2 : 0;
+        const peakMult = Math.max(1.0, cd.sx);
+        peakBasePx += cd.natW * peakMult + extraSyl;
+      });
+      peakBasePx += 4;
+      if (wi < wordLayoutData.length - 1) {
+        peakBasePx += baseSpacePx;
+      }
+    });
+
+    const safePeakBasePx = peakBasePx * 1.035;
+    let fitScale = 1.0;
+    if (safePeakBasePx > maxStageWidth && safePeakBasePx > 0) {
+      fitScale = clamp(maxStageWidth / safePeakBasePx, 0.36, 1.0);
+    }
+
+    // Balanced vertical auto-fit so neither top nor bottom card ever clips against HUD or edges!
+    const stageH = stageCanvasWrap ? stageCanvasWrap.clientHeight : window.innerHeight * 0.5;
+    if (stageH > 88) {
+      const availCardH = isSingleHero
+        ? Math.max(76, stageH - 76)
+        : Math.max(56, (stageH - 12) * 0.48 - 18);
+      const estRise = Math.max(0.4, maxSyInLine - 0.92);
+      const estVerticalH = baseFontSize * fitScale * (1.0 + 0.84 * estRise) + (isSingleHero ? 44 : 24);
+      if (estVerticalH > availCardH && estVerticalH > 0) {
+        fitScale *= clamp(availCardH / estVerticalH, 0.34, 1.0);
+      }
+    }
+
+    const fontSize = Math.round(baseFontSize * fitScale * 10) / 10;
+    const spacePx = Math.max(8, Math.round(fontSize * 0.38));
+
+    let peakFittedPx = 0;
+    wordLayoutData.forEach((wl, wi) => {
+      wl.charData.forEach((cd, ci) => {
+        const natW = measureCharWidth(cd.c.c, fontSize);
+        cd.fittedNatW = natW;
+        const extraSyl = state.showSyllables && ci > 0 && cd.c.syl !== wl.charData[ci - 1].c.syl ? 2 : 0;
+        const peakMult = Math.max(1.0, cd.sx);
+        peakFittedPx += natW * peakMult + extraSyl;
+      });
+      peakFittedPx += 4;
+      if (wi < wordLayoutData.length - 1) {
+        peakFittedPx += spacePx;
+      }
+    });
+
+    const rowBoxWidth = Math.min(maxStageWidth, peakFittedPx);
+
+    const extraRise = Math.max(0.4, maxSyInLine - 0.92);
+    const padTop = Math.max(
+      isSingleHero ? Math.min(48, Math.round(fontSize * 0.65)) : Math.min(24, Math.round(fontSize * 0.52)),
+      Math.ceil(fontSize * 0.84 * extraRise + (isSingleHero ? 22 : 14))
+    );
+    const padBottom = isSingleHero
+      ? Math.min(18, Math.max(10, Math.round(fontSize * 0.28)))
+      : Math.min(10, Math.max(6, Math.round(fontSize * 0.22)));
+    const baselineY = padTop + fontSize * 0.82;
+    const totalH = padTop + fontSize + padBottom;
+
+    const block = document.createElement("div");
+    block.className = `prosody-line-block is-${role}`;
+    block.addEventListener("click", (e) => {
+      if (e.target.closest(".p-word")) return;
+      if (!block.classList.contains("is-current")) {
+        if (state.isReplayingPractice) stopPracticeReplay();
+        seekToTime(line.start, state.appMode === "listen");
+      }
+    });
+
+    // Show speaker/time header in 1-line mode only; omit in 2-line mode to maximize text space
+    if (isSingleHero) {
+      const header = document.createElement("div");
+      header.className = "line-header";
+      if (line.speaker) {
+        const spColor = getSpeakerColor(line.canon_speaker || line.speaker);
+        const pill = document.createElement("span");
+        pill.className = "speaker-pill";
+        pill.style.setProperty("--sp-color", spColor);
+        pill.innerHTML = `<span class="speaker-dot"></span>${escapeHtml(line.speaker)}`;
+        header.appendChild(pill);
+      }
+      const timeTag = document.createElement("span");
+      timeTag.className = "line-time-tag";
+      timeTag.textContent = `${formatTime(line.start)} – ${formatTime(line.end)}`;
+      header.appendChild(timeTag);
+      block.appendChild(header);
+    }
+
+    const rowWrap = document.createElement("div");
+    rowWrap.className = "prosody-row-wrap";
+    rowWrap.style.width = `${rowBoxWidth.toFixed(1)}px`;
+    rowWrap.style.paddingTop = `${padTop}px`;
+    rowWrap.style.paddingBottom = `${padBottom}px`;
+
+    const baselineRule = document.createElement("div");
+    baselineRule.className = "baseline-rule";
+    baselineRule.style.bottom = `${Math.round(padBottom + fontSize * 0.18)}px`;
+    rowWrap.appendChild(baselineRule);
+
+    const wordsRow = document.createElement("div");
+    wordsRow.className = "prosody-words";
+    wordsRow.style.fontSize = `${fontSize}px`;
+
+    const isSpeakMode = state.appMode === "speak";
+    const revealAll = isPrev || isSpeakMode;
+    const activeOverlays = isSpeakMode ? getActivePracticeOverlays() : null;
+    const liveWords = [];
+    const wordElsMap = new Map();
+
+    wordLayoutData.forEach((wl, wi) => {
+      const w = wl.w;
+      const wordEl = document.createElement("span");
+      wordEl.className = `${isPrev ? "p-word is-past" : "p-word"}${state.markedWords.has(w.id) ? " is-marked" : ""}`;
+      wordEl.dataset.wordId = w.id;
+
+      wordEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (e.altKey) {
+          toggleWordMark(w);
+          return;
+        }
+        const sel = window.getSelection ? window.getSelection() : null;
+        if (sel && sel.toString().trim().length > 0) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey) {
+          if (state.isReplayingPractice) stopPracticeReplay();
+          seekToTime(w.start, state.appMode === "listen");
+          return;
+        }
+        playWordSnippet(w);
+      });
+      wordEl.addEventListener("contextmenu", (e) => {
+        const sel = window.getSelection ? window.getSelection() : null;
+        if (sel && sel.toString().trim().length > 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggleWordMark(w);
+      });
+      wordEl.addEventListener("mouseenter", (e) => {
+        state.hoveredWord = w;
+        showWordTooltip(w, e);
+      });
+      wordEl.addEventListener("mousemove", (e) => moveWordTooltip(e));
+      wordEl.addEventListener("mouseleave", () => {
+        if (state.hoveredWord && state.hoveredWord.id === w.id) state.hoveredWord = null;
+        hideWordTooltip();
+      });
+
+      const charEls = [];
+      const liveChars = [];
+      let wordNatW = 0;
+      let initWordW = 0;
+      let initMaxSy = baseSy;
+
+      wl.charData.forEach((cd, ci) => {
+        const ch = cd.c;
+        const isSylBoundary = ci > 0 && ch.syl !== wl.charData[ci - 1].c.syl;
+        const isAlnum = /[A-Za-z0-9]/.test(ch.c);
+        const natW = cd.fittedNatW;
+        const initSx = revealAll ? cd.sx : 1.0;
+        const initSy = revealAll ? cd.sy : baseSy;
+        const scaledAdv = natW * initSx;
+        wordNatW += natW;
+        initWordW += scaledAdv;
+        if (initSy > initMaxSy) initMaxSy = initSy;
+
+        const box = document.createElement("span");
+        box.className = "ch-box";
+        box.setAttribute("aria-hidden", "true");
+        if (isSylBoundary) box.classList.add("syl-boundary");
+        box.style.width = `${scaledAdv.toFixed(2)}px`;
+
+        const glyph = document.createElement("span");
+        glyph.className = `ch-glyph ${ch.syl % 2 === 1 ? "syl-odd" : "syl-even"}`;
+        glyph.textContent = ch.c;
+        glyph.style.transform = `scale(${initSx.toFixed(3)}, ${initSy.toFixed(3)})`;
+        box.appendChild(glyph);
+
+        let userGlyph = null;
+        if (isSpeakMode) {
+          userGlyph = document.createElement("span");
+          userGlyph.className = "ch-user-glyph";
+          userGlyph.textContent = ch.c;
+          const ov = activeOverlays && activeOverlays.get(`${w.id}:${ci}`);
+          if (ov) {
+            if (ov.hasSpeech) {
+              userGlyph.classList.add("is-visible");
+              userGlyph.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+            } else {
+              userGlyph.classList.add("is-unvoiced");
+              userGlyph.style.transform = `scale(1, ${(baseSy * 0.72).toFixed(3)})`;
+            }
+          }
+          box.appendChild(userGlyph);
+        }
+
+        wordEl.appendChild(box);
+        charEls.push({ el: glyph, t0: ch.t0, t1: ch.t1 });
+
+        const rawDur = Math.max(0.02, ch.t1 - ch.t0);
+        liveChars.push({
+          boxEl: box,
+          glyphEl: glyph,
+          userGlyphEl: userGlyph,
+          chObj: ch,
+          charIdx: ci,
+          isAlnum,
+          isSylBoundary,
+          natW,
+          targetSx: cd.sx,
+          targetSy: cd.sy,
+          t0: ch.t0,
+          t1: ch.t1,
+          morphDur: Math.max(0.15, rawDur * 1.15),
+          lastP: -1,
+        });
+      });
+
+      const initOvSx = wordNatW > 0 ? clamp(initWordW / wordNatW, 0.5, 4.5) : 1.0;
+      const initOvSy = clamp(initMaxSy, 1.0, 2.6);
+      const textOverlayEl = document.createElement("span");
+      textOverlayEl.className = "p-word-text";
+      textOverlayEl.textContent = w.text;
+      textOverlayEl.style.transform = `scale(${initOvSx.toFixed(3)}, ${initOvSy.toFixed(3)})`;
+      wordEl.appendChild(textOverlayEl);
+
+      wordsRow.appendChild(wordEl);
+      wordElsMap.set(w.id, { el: wordEl, charEls, word: w });
+      liveWords.push({
+        id: w.id,
+        el: wordEl,
+        word: w,
+        chars: liveChars,
+        textOverlayEl,
+        wordNatW,
+        lastOvSx: initOvSx,
+        lastOvSy: initOvSy,
+      });
+
+      if (wi < wordLayoutData.length - 1) {
+        const sp = document.createElement("span");
+        sp.className = "p-space";
+        sp.textContent = " ";
+        sp.style.width = `${spacePx}px`;
+        wordsRow.appendChild(sp);
+      }
+    });
+
+    // Always build reusable dynamic SVG ribbon nodes on every slot so a bottom slot promoted
+    // into the top slot seamlessly preserves its live pitch curve & cyan learner overlay!
+    let ribbon = null;
+    let userRibbon = null;
+
+    if (state.showRibbon && !state.flatCompare) {
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("class", "pitch-svg");
+      const svgW = Math.max(10, rowBoxWidth);
+      svg.setAttribute("viewBox", `0 0 ${svgW.toFixed(1)} ${totalH.toFixed(1)}`);
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.style.width = `${svgW.toFixed(1)}px`;
+      svg.style.height = `${totalH.toFixed(1)}px`;
+
+      const defs = document.createElementNS(svgNS, "defs");
+      const grad = document.createElementNS(svgNS, "linearGradient");
+      const gradId = `pgrad-ln-${line.id}-${Math.random().toString(36).slice(2, 6)}`;
+      grad.setAttribute("id", gradId);
+      grad.setAttribute("x1", "0%");
+      grad.setAttribute("y1", "100%");
+      grad.setAttribute("x2", "0%");
+      grad.setAttribute("y2", "0%");
+      grad.innerHTML = `
+        <stop offset="0%" stop-color="#5ce1e6" stop-opacity="0.38"/>
+        <stop offset="55%" stop-color="#ffbe4d" stop-opacity="0.68"/>
+        <stop offset="100%" stop-color="#ffe08a" stop-opacity="0.92"/>
+      `;
+      defs.appendChild(grad);
+      svg.appendChild(defs);
+
+      const bgPath = document.createElementNS(svgNS, "path");
+      bgPath.setAttribute("fill", "none");
+      bgPath.setAttribute("stroke", "rgba(255, 200, 100, 0.16)");
+      bgPath.setAttribute("stroke-width", "1.4");
+      bgPath.setAttribute("stroke-dasharray", "3 4");
+      svg.appendChild(bgPath);
+
+      const wordSvgEls = liveWords.map(() => {
+        const path = document.createElementNS(svgNS, "path");
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", `url(#${gradId})`);
+        path.setAttribute("stroke-width", "2.1");
+        path.setAttribute("stroke-linecap", "round");
+        path.setAttribute("opacity", isSpeakMode ? "0.52" : "0.78");
+        svg.appendChild(path);
+
+        const dot = document.createElementNS(svgNS, "circle");
+        dot.setAttribute("r", "2.5");
+        dot.setAttribute("fill", `url(#${gradId})`);
+        dot.setAttribute("opacity", "0");
+        svg.appendChild(dot);
+        return { path, dot };
+      });
+      ribbon = { bgPath, wordSvgEls };
+
+      if (isSpeakMode) {
+        const userBgPath = document.createElementNS(svgNS, "path");
+        userBgPath.setAttribute("fill", "none");
+        userBgPath.setAttribute("stroke", "rgba(69, 232, 255, 0.25)");
+        userBgPath.setAttribute("stroke-width", "1.4");
+        userBgPath.setAttribute("stroke-dasharray", "3 3");
+        svg.appendChild(userBgPath);
+
+        const userWordSvgEls = liveWords.map(() => {
+          const path = document.createElementNS(svgNS, "path");
+          path.setAttribute("fill", "none");
+          path.setAttribute("stroke", "#45e8ff");
+          path.setAttribute("stroke-width", "2.5");
+          path.setAttribute("stroke-linecap", "round");
+          path.setAttribute("opacity", "0.86");
+          svg.appendChild(path);
+
+          const dot = document.createElementNS(svgNS, "circle");
+          dot.setAttribute("r", "2.7");
+          dot.setAttribute("fill", "#45e8ff");
+          dot.setAttribute("opacity", "0");
+          svg.appendChild(dot);
+          return { path, dot };
+        });
+        userRibbon = { bgPath: userBgPath, wordSvgEls: userWordSvgEls };
+      }
+
+      rowWrap.appendChild(svg);
+    }
+
+    const model = {
+      lineId: line.id,
+      fontSize,
+      spacePx,
+      baselineY,
+      baseSy,
+      isSingleHero,
+      isSpeakMode,
+      words: liveWords,
+      ribbon,
+      userRibbon,
+    };
+
+    rowWrap.appendChild(wordsRow);
+    block.appendChild(rowWrap);
+    return { lineIdx: line.id, block, model, wordEls: wordElsMap };
+  }
+
+  function catmullRomPath(pts) {
+    if (pts.length === 0) return "";
+    if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    if (pts.length === 2) {
+      return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
+    }
+    let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[Math.max(0, i - 1)];
+      const p1 = pts[i];
+      const p2 = pts[i + 1];
+      const p3 = pts[Math.min(pts.length - 1, i + 2)];
+      const cp1x = p1.x + (p2.x - p0.x) / 6;
+      const cp1y = p1.y + (p2.y - p0.y) / 6;
+      const cp2x = p2.x - (p3.x - p1.x) / 6;
+      const cp2y = p2.y - (p3.y - p1.y) / 6;
+      d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    }
+    return d;
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // ------------------------------------------------------------------------
+  // 60fps Progressive Morphing (Listen) & Live Learner Overlay (Speak)
+  // ------------------------------------------------------------------------
+  function updateSingleLineModel(model, t, force = false) {
+    if (!model) return;
+    if (model.isSpeakMode) {
+      updateSpeakModeVisuals(model, force);
+      return;
+    }
+
+    let anyChanged = force;
+    let cursorX = 0;
+    const allPts = [];
+    const wordPtsList = [];
+
+    for (let wi = 0; wi < model.words.length; wi++) {
+      const wModel = model.words[wi];
+      const wPts = [];
+      cursorX += 2; // left padding of .p-word
+      let wordCurW = 0;
+      let wordMaxSy = model.baseSy;
+
+      for (let ci = 0; ci < wModel.chars.length; ci++) {
+        const c = wModel.chars[ci];
+        let p = 0;
+        if (t >= c.t0) {
+          const u = clamp((t - c.t0) / c.morphDur, 0, 1);
+          p = u >= 1 ? 1 : 1 - Math.pow(1 - u, 3);
+        }
+
+        const curSx = 1.0 + (c.targetSx - 1.0) * p;
+        const curSy = model.baseSy + (c.targetSy - model.baseSy) * p;
+        const scaledAdv = c.natW * curSx;
+        wordCurW += scaledAdv;
+        if (curSy > wordMaxSy) wordMaxSy = curSy;
+
+        if (force || Math.abs(p - c.lastP) > 0.0005) {
+          c.boxEl.style.width = `${scaledAdv.toFixed(2)}px`;
+          c.glyphEl.style.transform = `scale(${curSx.toFixed(3)}, ${curSy.toFixed(3)})`;
+          c.lastP = p;
+          anyChanged = true;
+        }
+
+        if (state.showSyllables && c.isSylBoundary) {
+          cursorX += 2;
+        }
+
+        if (c.isAlnum && p > 0.02) {
+          const cx = cursorX + scaledAdv * 0.5;
+          const capHeight = model.fontSize * 0.68 * curSy;
+          const cy = model.baselineY - capHeight - 7;
+          wPts.push({ x: cx, y: cy });
+        }
+        cursorX += scaledAdv;
+      }
+
+      if (wModel.textOverlayEl && wModel.wordNatW > 0) {
+        const ovSx = clamp(wordCurW / wModel.wordNatW, 0.5, 4.5);
+        const ovSy = clamp(wordMaxSy, 1.0, 2.6);
+        if (force || Math.abs(ovSx - wModel.lastOvSx) > 0.01 || Math.abs(ovSy - wModel.lastOvSy) > 0.01) {
+          wModel.textOverlayEl.style.transform = `scale(${ovSx.toFixed(3)}, ${ovSy.toFixed(3)})`;
+          wModel.lastOvSx = ovSx;
+          wModel.lastOvSy = ovSy;
+        }
+      }
+
+      cursorX += 2; // right padding of .p-word
+      wordPtsList.push(wPts);
+      for (let k = 0; k < wPts.length; k++) allPts.push(wPts[k]);
+
+      if (wi < model.words.length - 1) {
+        cursorX += model.spacePx;
+      }
+    }
+
+    if (model.ribbon && anyChanged) {
+      updateRibbonSvg(model.ribbon, wordPtsList, allPts, 0.75);
+    }
+  }
+
+  function updateCurrentLineMorph(t, force = false, snapCamera = force) {
+    const model = state.currentLineModel;
+    if (!model) return;
+
+    if (model.isScrollMode) {
+      updateScrollFrame(model, t, force, snapCamera);
+      return;
+    }
+
+    // In 2-line mode, update BOTH top and bottom slots if needed (so a line promoted early
+    // into the top slot smoothly finishes morphing while bottom stands ready!)
+    if (state.displayMode === "2" && state.twoLine) {
+      if (state.twoLine.topSlot && state.twoLine.topSlot.model) {
+        updateSingleLineModel(state.twoLine.topSlot.model, t, force);
+      }
+      if (state.twoLine.bottomSlot && state.twoLine.bottomSlot.model) {
+        updateSingleLineModel(state.twoLine.bottomSlot.model, t, force);
+      }
+      return;
+    }
+
+    updateSingleLineModel(model, t, force);
+  }
+
+  function updateRibbonSvg(ribbon, wordPtsList, allPts, dotOpacity = 0.75) {
+    const { bgPath, wordSvgEls } = ribbon;
+    for (let wi = 0; wi < wordSvgEls.length; wi++) {
+      const pts = wordPtsList[wi];
+      const { path, dot } = wordSvgEls[wi];
+      if (!pts || pts.length === 0) {
+        path.setAttribute("d", "");
+        dot.setAttribute("opacity", "0");
+      } else if (pts.length === 1) {
+        path.setAttribute("d", "");
+        dot.setAttribute("cx", pts[0].x.toFixed(1));
+        dot.setAttribute("cy", pts[0].y.toFixed(1));
+        dot.setAttribute("opacity", String(dotOpacity));
+      } else {
+        dot.setAttribute("opacity", "0");
+        path.setAttribute("d", catmullRomPath(pts));
+      }
+    }
+    bgPath.setAttribute("d", allPts.length >= 2 ? catmullRomPath(allPts) : "");
+  }
+
+  function updateSpeakModeVisuals(model, drawNativeRibbon = false) {
+    const activeOverlays = getActivePracticeOverlays();
+    let cursorX = 0;
+    const allNativePts = [];
+    const nativeWordPts = [];
+    const allUserPts = [];
+    const userWordPts = [];
+
+    for (let wi = 0; wi < model.words.length; wi++) {
+      const wModel = model.words[wi];
+      const nPts = [];
+      const uPts = [];
+      cursorX += 2;
+
+      for (let ci = 0; ci < wModel.chars.length; ci++) {
+        const c = wModel.chars[ci];
+        const scaledAdv = c.natW * c.targetSx;
+
+        if (state.showSyllables && c.isSylBoundary) {
+          cursorX += 2;
+        }
+
+        const cx = cursorX + scaledAdv * 0.5;
+        if (c.isAlnum && drawNativeRibbon) {
+          const capHeight = model.fontSize * 0.68 * c.targetSy;
+          nPts.push({ x: cx, y: model.baselineY - capHeight - 7 });
+        }
+
+        const ov = activeOverlays.get(`${wModel.id}:${ci}`);
+        if (c.userGlyphEl) {
+          if (ov) {
+            if (ov.hasSpeech) {
+              c.userGlyphEl.classList.add("is-visible");
+              c.userGlyphEl.classList.remove("is-unvoiced");
+              c.userGlyphEl.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+              if (c.isAlnum) {
+                const uCap = model.fontSize * 0.68 * ov.userSy;
+                uPts.push({ x: cx, y: model.baselineY - uCap - 7 });
+              }
+            } else {
+              c.userGlyphEl.classList.remove("is-visible");
+              c.userGlyphEl.classList.add("is-unvoiced");
+              c.userGlyphEl.style.transform = `scale(1, ${(model.baseSy * 0.72).toFixed(3)})`;
+            }
+          } else {
+            c.userGlyphEl.classList.remove("is-visible", "is-unvoiced");
+          }
+        }
+
+        cursorX += scaledAdv;
+      }
+
+      cursorX += 2;
+      nativeWordPts.push(nPts);
+      userWordPts.push(uPts);
+      for (let k = 0; k < nPts.length; k++) allNativePts.push(nPts[k]);
+      for (let k = 0; k < uPts.length; k++) allUserPts.push(uPts[k]);
+
+      if (wi < model.words.length - 1) {
+        cursorX += model.spacePx;
+      }
+    }
+
+    if (model.ribbon && drawNativeRibbon) {
+      updateRibbonSvg(model.ribbon, nativeWordPts, allNativePts, 0.55);
+    }
+    if (model.userRibbon) {
+      updateRibbonSvg(model.userRibbon, userWordPts, allUserPts, 0.85);
+    }
+  }
+
+  function updateScrollFrame(model, t, force = false, snapCamera = force) {
+    const isSpeakMode = model.isSpeakMode;
+    const activeOverlays = isSpeakMode ? getActivePracticeOverlays() : null;
+
+    let anyChanged = force;
+    let cursorX = 0;
+    const allNativePts = [];
+    const nativeWordPts = [];
+    const allUserPts = [];
+    const userWordPts = [];
+
+    const wordMetrics = [];
+    let currentSpeaker = "";
+    let currentSpeakerCanon = "";
+
+    for (let wi = 0; wi < model.words.length; wi++) {
+      const wModel = model.words[wi];
+      if (wModel.leadTagWidth) {
+        cursorX += wModel.leadTagWidth + wModel.leadGapPx;
+      }
+
+      const wordStartX = cursorX;
+      cursorX += 2; // left padding of .p-word
+      let wordCurW = 0;
+      let wordMaxSy = model.baseSy;
+
+      const nPts = [];
+      const uPts = [];
+      const charMetrics = [];
+
+      for (let ci = 0; ci < wModel.chars.length; ci++) {
+        const c = wModel.chars[ci];
+        let curSx;
+        let curSy;
+        let p = 1.0;
+
+        if (isSpeakMode) {
+          curSx = c.targetSx;
+          curSy = c.targetSy;
+        } else {
+          p = 0;
+          if (t >= c.t0) {
+            const u = clamp((t - c.t0) / c.morphDur, 0, 1);
+            p = u >= 1 ? 1 : 1 - Math.pow(1 - u, 3);
+          }
+          curSx = 1.0 + (c.targetSx - 1.0) * p;
+          curSy = model.baseSy + (c.targetSy - model.baseSy) * p;
+
+          if (force || Math.abs(p - c.lastP) > 0.0005) {
+            c.boxEl.style.width = `${(c.natW * curSx).toFixed(2)}px`;
+            c.glyphEl.style.transform = `scale(${curSx.toFixed(3)}, ${curSy.toFixed(3)})`;
+            c.lastP = p;
+            anyChanged = true;
+          }
+        }
+
+        const scaledAdv = c.natW * curSx;
+        wordCurW += scaledAdv;
+        if (curSy > wordMaxSy) wordMaxSy = curSy;
+        if (state.showSyllables && c.isSylBoundary) {
+          cursorX += 2;
+        }
+
+        const charStartX = cursorX;
+        const cx = cursorX + scaledAdv * 0.5;
+        const charEndX = cursorX + scaledAdv;
+        charMetrics.push({ t0: c.t0, t1: c.t1, startX: charStartX, endX: charEndX });
+
+        if (c.isAlnum && (isSpeakMode || p > 0.02)) {
+          const capHeight = model.fontSize * 0.68 * curSy;
+          nPts.push({ x: cx, y: model.baselineY - capHeight - 7 });
+        }
+
+        if (isSpeakMode && c.userGlyphEl) {
+          const ov = activeOverlays.get(`${wModel.id}:${ci}`);
+          if (ov) {
+            if (ov.hasSpeech) {
+              c.userGlyphEl.classList.add("is-visible");
+              c.userGlyphEl.classList.remove("is-unvoiced");
+              c.userGlyphEl.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+              if (c.isAlnum) {
+                const uCap = model.fontSize * 0.68 * ov.userSy;
+                uPts.push({ x: cx, y: model.baselineY - uCap - 7 });
+              }
+            } else {
+              c.userGlyphEl.classList.remove("is-visible");
+              c.userGlyphEl.classList.add("is-unvoiced");
+              c.userGlyphEl.style.transform = `scale(1, ${(model.baseSy * 0.72).toFixed(3)})`;
+            }
+          } else {
+            c.userGlyphEl.classList.remove("is-visible", "is-unvoiced");
+          }
+        }
+
+        cursorX = charEndX;
+      }
+
+      if (wModel.textOverlayEl && wModel.wordNatW > 0) {
+        const ovSx = clamp(wordCurW / wModel.wordNatW, 0.5, 4.5);
+        const ovSy = clamp(wordMaxSy, 1.0, 2.6);
+        if (force || Math.abs(ovSx - wModel.lastOvSx) > 0.01 || Math.abs(ovSy - wModel.lastOvSy) > 0.01) {
+          wModel.textOverlayEl.style.transform = `scale(${ovSx.toFixed(3)}, ${ovSy.toFixed(3)})`;
+          wModel.lastOvSx = ovSx;
+          wModel.lastOvSy = ovSy;
+        }
+      }
+
+      cursorX += 2; // right padding of .p-word
+      const wordEndX = cursorX;
+      const prevMidT = wordMetrics.length ? wordMetrics[wordMetrics.length - 1].midT : -1;
+      const rawMidT = 0.5 * (wModel.word.start + wModel.word.end);
+      wordMetrics.push({
+        word: wModel.word,
+        startX: wordStartX,
+        endX: wordEndX,
+        midX: 0.5 * (wordStartX + wordEndX),
+        midT: Math.max(rawMidT, prevMidT + 0.04),
+        chars: charMetrics,
+      });
+
+      if (t >= wModel.word.start - 0.05) {
+        currentSpeaker = wModel.word.speaker || currentSpeaker;
+        currentSpeakerCanon = wModel.word.canon_speaker || currentSpeaker;
+      }
+
+      nativeWordPts.push(nPts);
+      userWordPts.push(uPts);
+      for (let k = 0; k < nPts.length; k++) allNativePts.push(nPts[k]);
+      for (let k = 0; k < uPts.length; k++) allUserPts.push(uPts[k]);
+
+      if (wi < model.words.length - 1) {
+        cursorX += model.spacePx;
+      }
+    }
+
+    // Update SVG width & pitch curves cleanly
+    if (model.svgEl && (anyChanged || isSpeakMode)) {
+      const svgW = Math.max(10, cursorX);
+      model.svgEl.setAttribute("viewBox", `0 0 ${svgW.toFixed(1)} ${model.totalH.toFixed(1)}`);
+      model.svgEl.style.width = `${svgW.toFixed(1)}px`;
+      if (model.ribbon) {
+        updateRibbonSvg(model.ribbon, nativeWordPts, allNativePts, isSpeakMode ? 0.55 : 0.75);
+      }
+      if (model.userRibbon) {
+        updateRibbonSvg(model.userRibbon, userWordPts, allUserPts, 0.85);
+      }
+    }
+
+    // Smooth midpoint-anchored trajectory + symmetric 5-point Gaussian temporal smoothing:
+    // Merges inter-word gaps with adjacent half-words so scroll velocity stays calm, steady,
+    // and eye-friendly instead of surging inside words and braking/whooshing across gaps!
+    function sampleMidpointTrackX(sampleT) {
+      const n = wordMetrics.length;
+      if (n === 0) return 0;
+      if (n === 1) return wordMetrics[0].midX;
+      const first = wordMetrics[0];
+      if (sampleT <= first.midT) {
+        const span = Math.max(0.05, first.midT - first.word.start);
+        const f = clamp((sampleT - first.word.start) / span, 0, 1);
+        return first.startX + (first.midX - first.startX) * f;
+      }
+      const last = wordMetrics[n - 1];
+      if (sampleT >= last.midT) {
+        const span = Math.max(0.05, last.word.end - last.midT);
+        const f = clamp((sampleT - last.midT) / span, 0, 1);
+        return last.midX + (last.endX - last.midX) * f;
+      }
+      for (let i = 0; i < n - 1; i++) {
+        const a = wordMetrics[i];
+        const b = wordMetrics[i + 1];
+        if (sampleT >= a.midT && sampleT <= b.midT) {
+          const f = (sampleT - a.midT) / Math.max(0.02, b.midT - a.midT);
+          return a.midX + (b.midX - a.midX) * f;
+        }
+      }
+      return last.midX;
+    }
+
+    let targetX = 0;
+    if (wordMetrics.length > 0) {
+      const rate = getCurrentPlaybackRate();
+      const halfWin = 0.36 * rate; // ~0.36s wall-clock symmetric smoothing window (zero phase lag)
+      targetX =
+        0.12 * sampleMidpointTrackX(t - halfWin) +
+        0.22 * sampleMidpointTrackX(t - halfWin * 0.5) +
+        0.32 * sampleMidpointTrackX(t) +
+        0.22 * sampleMidpointTrackX(t + halfWin * 0.5) +
+        0.12 * sampleMidpointTrackX(t + halfWin);
+    }
+
+    const viewportW = model.viewportEl ? model.viewportEl.clientWidth : window.innerWidth;
+    const isPlaying = state.isReplayingPractice
+      ? !replayAudioEl.paused
+      : !isMediaPaused();
+    const nowPerf = performance.now();
+    const dtSec = model.lastScrollPerfMs > 0
+      ? clamp((nowPerf - model.lastScrollPerfMs) / 1000, 0.004, 0.08)
+      : 1 / 60;
+    model.lastScrollPerfMs = nowPerf;
+    model.lastTargetX = targetX;
+
+    if (model.preservedLag !== null && model.preservedLag !== undefined) {
+      // Seamless virtual window shift: keep exact sub-pixel visual continuity!
+      model.displayScrollX = targetX + model.preservedLag;
+      model.preservedLag = null;
+    } else if (snapCamera || model.displayScrollX === null || !isPlaying) {
+      model.displayScrollX = targetX;
+    } else {
+      // Frame-rate-independent gentle exponential follow for silky, low-fatigue motion
+      const alpha = 1 - Math.exp(-dtSec * 5.8);
+      model.displayScrollX += (targetX - model.displayScrollX) * alpha;
+    }
+
+    const tx = viewportW * 0.5 - model.displayScrollX;
+    model.trackEl.style.transform = `translate3d(${tx.toFixed(2)}px, 0, 0)`;
+
+    // Update top header speaker badge & current line timestamp
+    if (!currentSpeaker && wordMetrics.length) {
+      currentSpeaker = wordMetrics[0].word.speaker || "";
+      currentSpeakerCanon = wordMetrics[0].word.canon_speaker || currentSpeaker;
+    }
+    if (model.headerSpeakerPill && currentSpeaker !== model.lastHeaderSpeaker) {
+      model.lastHeaderSpeaker = currentSpeaker;
+      if (currentSpeaker) {
+        const spColor = getSpeakerColor(currentSpeakerCanon);
+        model.headerSpeakerPill.style.setProperty("--sp-color", spColor);
+        model.headerSpeakerPill.innerHTML = `<span class="speaker-dot"></span>${escapeHtml(currentSpeaker)}`;
+        model.headerSpeakerPill.classList.remove("hidden");
+      } else {
+        model.headerSpeakerPill.classList.add("hidden");
+      }
+    }
+    if (model.headerTimeTag && state.episode && state.episode.lines[state.activeLineIdx]) {
+      const ln = state.episode.lines[state.activeLineIdx];
+      model.headerTimeTag.textContent = `${formatTime(ln.start)} – ${formatTime(ln.end)}`;
+    }
+  }
+
+  function syncWordHighlight(t, forceMorph = false, snapCamera = forceMorph) {
+    const ep = state.episode;
+    if (!ep) return;
+    const line = ep.lines[state.activeLineIdx];
+    if (!line) return;
+
+    // 1. Dynamically morph characters (and slide tape in Scroll Mode)
+    updateCurrentLineMorph(t, forceMorph, snapCamera);
+
+    // 2. Highlight currently spoken word + per-character reading sweep
+    const activeId = state.displayMode === "scroll"
+      ? findActiveWordIdGlobal(t)
+      : findActiveWordIdInLine(line, t);
+    state.activeWordId = activeId;
+
+    state.renderedWordEls.forEach(({ el, charEls, word }, wordId) => {
+      const isAct = wordId === activeId;
+      const isPast = activeId !== -1 ? wordId < activeId : t > word.end;
+
+      el.classList.toggle("is-active", isAct);
+      el.classList.toggle("is-past", isPast);
+
+      if (isAct) {
+        for (let i = 0; i < charEls.length; i++) {
+          const ce = charEls[i];
+          const lit = t >= ce.t0 - 0.015;
+          ce.el.classList.toggle("is-lit", lit);
+          ce.el.classList.toggle("is-unlit", !lit);
+        }
+      } else {
+        for (let i = 0; i < charEls.length; i++) {
+          charEls[i].el.classList.remove("is-lit", "is-unlit");
+        }
+      }
+    });
+  }
+
+  function tick() {
+    if (state.episode && !state.isReplayingPractice) {
+      let t = getMediaTime();
+      curTimeLabel.textContent = formatTime(t);
+
+      // Single-line loop for shadowing practice
+      if (state.loopLine && !isMediaPaused()) {
+        const curLine = state.episode.lines[state.activeLineIdx];
+        if (curLine && t >= curLine.end + 0.08) {
+          const loopStart = Math.max(0, curLine.start - 0.02);
+          mediaSeek(loopStart);
+          t = loopStart;
+          if (state.appMode === "speak") {
+            // Clear current line's cyan overlays on loop restart for a clean second attempt
+            for (let wid = curLine.word_start; wid <= curLine.word_end; wid++) {
+              const w = state.episode.words[wid];
+              if (!w) continue;
+              for (let ci = 0; ci < w.chars.length; ci++) {
+                practice.overlays.delete(`${wid}:${ci}`);
+              }
+            }
+          }
+        }
+      }
+
+      if (!state.loopLine) {
+        const newIdx = findLineIndexAtTime(t);
+        if (newIdx !== state.activeLineIdx) {
+          state.activeLineIdx = newIdx;
+          if (state.displayMode !== "scroll") {
+            renderStageLines();
+          } else {
+            lineCounterLabel.textContent = `Line ${newIdx + 1} / ${state.episode.lines.length}`;
+            updateTranscriptActiveLine(newIdx);
+          }
+        }
+      }
+
+      const curT = t;
+      if (state.displayMode === "scroll") {
+        renderScrollStage(curT, false);
+      } else if (state.displayMode === "2") {
+        renderTwoLineStage(curT, false);
+      }
+      if (state.appMode === "speak" && !isMediaPaused()) {
+        processPracticeMicFrame(curT, performance.now());
+      }
+
+      syncWordHighlight(curT);
+      drawTimeline(curT);
+    }
+
+    if (!isMediaPaused() && !state.isReplayingPractice) {
+      state.rafId = requestAnimationFrame(tick);
+    } else {
+      state.rafId = null;
+    }
+  }
+
+  function startTicker() {
+    if (!state.rafId) {
+      state.rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Sleek Progress Bar Timeline
+  // ------------------------------------------------------------------------
+  function drawTimeline(curTime) {
+    const ep = state.episode;
+    if (!ep) return;
+
+    const dur = getMediaDuration() || 1;
+    const pct = clamp(curTime / dur, 0, 1) * 100;
+
+    if (progressFill) {
+      progressFill.style.width = `${pct.toFixed(3)}%`;
+    }
+    if (progressThumb) {
+      progressThumb.style.left = `${pct.toFixed(3)}%`;
+    }
+
+    // Highlight active line region (stronger when loop is enabled)
+    if (progressLoopRange) {
+      const curLine = ep.lines[state.activeLineIdx];
+      if (curLine) {
+        const p0 = clamp(curLine.start / dur, 0, 1) * 100;
+        const p1 = clamp(curLine.end / dur, 0, 1) * 100;
+        progressLoopRange.style.left = `${p0.toFixed(3)}%`;
+        progressLoopRange.style.width = `${Math.max(0.35, p1 - p0).toFixed(3)}%`;
+        progressLoopRange.classList.toggle("is-looping", state.loopLine);
+      } else {
+        progressLoopRange.style.width = "0%";
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Word Acoustic Hover Tooltip
+  // ------------------------------------------------------------------------
+  const CONTOUR_LABEL = {
+    rising: "升调 ↗",
+    falling: "降调 ↘",
+    "rise-fall": "升降调 ⌒",
+    level: "平调 →",
+  };
+
+  const dictCache = new Map();
+  let tooltipReqSeq = 0;
+  let lastTooltipPos = { clientX: 0, clientY: 0 };
+
+  function cleanDictKey(rawText) {
+    return String(rawText || "")
+      .replace(/[\u2018\u2019`]/g, "'")
+      .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "")
+      .toLowerCase();
+  }
+
+  function formatDictLineHtml(line) {
+    const m = String(line || "").match(/^([a-z]{1,5}\.)\s+(.+)$/i);
+    if (m) {
+      return `<span class="wt-pos">${escapeHtml(m[1])}</span>${escapeHtml(m[2])}`;
+    }
+    return escapeHtml(line);
+  }
+
+  function renderWordTooltipHtml(w, entry, loading = false) {
+    const contourText = CONTOUR_LABEL[w.contour] || "平调 →";
+    const displayWord = (entry && entry.word) || String(w.text || "").replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, "") || w.text;
+    const ipaHtml = entry && entry.phonetic
+      ? `<span class="wt-phonetic">/${escapeHtml(entry.phonetic)}/</span>`
+      : "";
+
+    let bodyHtml = "";
+    if (loading) {
+      bodyHtml = `<div class="wt-empty">查词中…</div>`;
+    } else if (entry && entry.found) {
+      const lemmaHtml = entry.lemma
+        ? `<div class="wt-lemma">原型 <b>${escapeHtml(entry.lemma)}</b>${entry.form ? ` · ${escapeHtml(entry.form)}` : ""}</div>`
+        : "";
+      const zhHtml = entry.zh && entry.zh.length
+        ? `<div class="wt-dict-zh">${entry.zh.map((ln) => `<div class="wt-sense">${formatDictLineHtml(ln)}</div>`).join("")}</div>`
+        : "";
+      const enHtml = entry.en && entry.en.length
+        ? `<div class="wt-dict-en">${entry.en.map((ln) => `<div class="wt-sense">${formatDictLineHtml(ln)}</div>`).join("")}</div>`
+        : "";
+      const dividerHtml = zhHtml && enHtml ? `<div class="wt-divider"></div>` : "";
+      bodyHtml = `${lemmaHtml}${zhHtml}${dividerHtml}${enHtml}`;
+    } else {
+      bodyHtml = `<div class="wt-empty">暂无该词释义</div>`;
+    }
+
+    const isMarked = state.markedWords.has(w.id);
+    const markHintHtml = isMarked
+      ? `<div class="wt-mark-hint"><span class="wt-mark-badge">● 已标绿</span><span>左键试听 · 右键/M 取消</span></div>`
+      : `<div class="wt-mark-hint"><span>左键试听该词 · 右键/M 标绿</span></div>`;
+
+    return `
+      <div class="wt-head">
+        <div class="wt-head-left">
+          <span class="wt-word">${escapeHtml(displayWord)}</span>
+          ${ipaHtml}
+        </div>
+        <span class="wt-contour ${w.contour}">${contourText}</span>
+      </div>
+      ${bodyHtml}
+      ${markHintHtml}
+    `;
+  }
+
+  function showWordTooltip(w, evt) {
+    const reqId = ++tooltipReqSeq;
+    lastTooltipPos = { clientX: evt.clientX, clientY: evt.clientY };
+    const key = cleanDictKey(w.text);
+
+    if (!key) {
+      wordTooltip.innerHTML = renderWordTooltipHtml(w, null, false);
+      wordTooltip.classList.remove("hidden");
+      moveWordTooltip(evt);
+      return;
+    }
+
+    if (dictCache.has(key)) {
+      wordTooltip.innerHTML = renderWordTooltipHtml(w, dictCache.get(key), false);
+      wordTooltip.classList.remove("hidden");
+      moveWordTooltip(evt);
+      return;
+    }
+
+    wordTooltip.innerHTML = renderWordTooltipHtml(w, null, true);
+    wordTooltip.classList.remove("hidden");
+    moveWordTooltip(evt);
+
+    fetch(`/api/dict?w=${encodeURIComponent(key)}`)
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((entry) => {
+        if (entry) {
+          dictCache.set(key, entry);
+        }
+        if (reqId !== tooltipReqSeq || wordTooltip.classList.contains("hidden")) return;
+        wordTooltip.innerHTML = renderWordTooltipHtml(w, entry, false);
+        moveWordTooltip(lastTooltipPos);
+      })
+      .catch(() => {
+        if (reqId !== tooltipReqSeq || wordTooltip.classList.contains("hidden")) return;
+        wordTooltip.innerHTML = renderWordTooltipHtml(w, null, false);
+      });
+  }
+
+  function moveWordTooltip(evt) {
+    lastTooltipPos = { clientX: evt.clientX, clientY: evt.clientY };
+    const pad = 14;
+    const tw = wordTooltip.offsetWidth || 260;
+    const th = wordTooltip.offsetHeight || 110;
+    let x = evt.clientX + 14;
+    let y = evt.clientY - th - 14;
+    if (x + tw + pad > window.innerWidth) x = evt.clientX - tw - 14;
+    if (x < pad) x = pad;
+    if (y < pad) y = evt.clientY + 18;
+    if (y + th + pad > window.innerHeight) y = Math.max(pad, window.innerHeight - th - pad);
+    wordTooltip.style.left = `${x}px`;
+    wordTooltip.style.top = `${y}px`;
+  }
+
+  function hideWordTooltip() {
+    tooltipReqSeq++;
+    wordTooltip.classList.add("hidden");
+  }
+
+  // ------------------------------------------------------------------------
+  // Speaking Practice Controller (Mic Capture, Live Comparison, Recording & Replay)
+  // ------------------------------------------------------------------------
+  const SOFT_ORIGINAL_VOLUME = 0.22;
+
+  function applyPracticeAudioConfig() {
+    const mode = state.practiceAudioMode;
+    if (practiceAudioSeg) {
+      practiceAudioSeg.querySelectorAll(".seg-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.pmode === mode);
+      });
+    }
+
+    const wantMuted = state.appMode === "speak" && mode !== "original";
+    const wantVol = state.appMode === "speak" && mode === "original" ? SOFT_ORIGINAL_VOLUME : 1.0;
+
+    if (isUsingYouTube()) {
+      audioEl.muted = true;
+      if (yt.player && yt.ready) {
+        try {
+          if (wantMuted) {
+            if (typeof yt.player.mute === "function") yt.player.mute();
+          } else {
+            if (typeof yt.player.unMute === "function") yt.player.unMute();
+            if (typeof yt.player.setVolume === "function") {
+              yt.player.setVolume(Math.round(wantVol * 100));
+            }
+          }
+        } catch (_) {}
+      }
+    } else {
+      audioEl.muted = wantMuted;
+      audioEl.volume = wantVol;
+    }
+  }
+
+  function setAppMode(mode) {
+    if (mode !== "listen" && mode !== "speak") return;
+    if (state.appMode === mode) return;
+
+    // Preserve exact playback position across mode switches!
+    const preservedTime = state.isReplayingPractice
+      ? practice.replay.savedMediaTime
+      : getMediaTime();
+
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(false);
+    }
+
+    if (!isMediaPaused()) {
+      mediaPause();
+    }
+
+    state.appMode = mode;
+    listenModeBtn.classList.toggle("active", mode === "listen");
+    speakModeBtn.classList.toggle("active", mode === "speak");
+    practiceHud.classList.toggle("hidden", mode !== "speak");
+
+    if (mode === "speak") {
+      applyPracticeAudioConfig();
+      mediaSeek(preservedTime);
+      state.activeLineIdx = findLineIndexAtTime(preservedTime);
+      renderPracticeScoreHud(practice.scorer ? practice.scorer.lastScore : null);
+      updateMicHudIdle();
+      const modeHint = state.practiceAudioMode === "original"
+        ? "已切换到口语练习模式（原声轻声伴读），按空格开始跟读"
+        : "已切换到口语练习模式（原声已静音），按空格开始朗读";
+      showToast(modeHint);
+    } else {
+      // Release hardware microphone and restore full speaker output in Listen mode
+      teardownMic();
+      applyPracticeAudioConfig();
+      mediaSeek(preservedTime);
+      state.activeLineIdx = findLineIndexAtTime(preservedTime);
+    }
+
+    renderStageLines(true);
+    syncWordHighlight(preservedTime, true);
+    curTimeLabel.textContent = formatTime(preservedTime);
+    drawTimeline(preservedTime);
+    updatePlayIcons();
+    // Re-measure after #practiceHud layout settles so vertical auto-fit uses exact height
+    requestAnimationFrame(() => renderStageLines(true));
+  }
+
+  function updateMicHudIdle() {
+    micDot.className = "mic-dot";
+    micLevelFill.style.width = "0%";
+    micPitchReadout.textContent = "";
+    micStatusText.textContent = practice.take.blobUrl
+      ? "已暂停（可点击回放练习或继续跟读）"
+      : "按空格开始跟读";
+  }
+
+  function renderPracticeScoreHud(score) {
+    if (!score) {
+      scoreTotalVal.textContent = "--";
+      scoreTotalVal.className = "score-total";
+      scorePitchVal.textContent = "--";
+      scoreRhythmVal.textContent = "--";
+      scoreSyncVal.textContent = "--";
+      scorePitchBar.style.width = "0%";
+      scoreRhythmBar.style.width = "0%";
+      scoreSyncBar.style.width = "0%";
+      return;
+    }
+
+    scoreTotalVal.textContent = `${score.total}%`;
+    scoreTotalVal.className = `score-total ${
+      score.total >= 78 ? "grade-high" : score.total >= 52 ? "grade-mid" : "grade-low"
+    }`;
+    scorePitchVal.textContent = `${score.pitch}%`;
+    scoreRhythmVal.textContent = `${score.rhythm}%`;
+    scoreSyncVal.textContent = `${score.sync}%`;
+    scorePitchBar.style.width = `${score.pitch}%`;
+    scoreRhythmBar.style.width = `${score.rhythm}%`;
+    scoreSyncBar.style.width = `${score.sync}%`;
+  }
+
+  async function ensureMicReady() {
+    if (practice.micStream && practice.analyser && practice.audioCtx) {
+      if (practice.audioCtx.state === "suspended") {
+        await practice.audioCtx.resume();
+      }
+      return true;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("当前浏览器不支持麦克风采集，请使用 Chrome / Safari / Edge", true);
+      return false;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: false,
+        },
+      });
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0;
+      src.connect(analyser);
+
+      practice.micStream = stream;
+      practice.audioCtx = ctx;
+      practice.analyser = analyser;
+      practice.timeBuf = new Float32Array(analyser.fftSize);
+      return true;
+    } catch (err) {
+      showToast("无法开启麦克风，请在浏览器允许麦克风权限 (" + err.message + ")", true);
+      return false;
+    }
+  }
+
+  function teardownMic() {
+    stopPracticeTakeRecorder(false);
+    if (practice.micStream) {
+      practice.micStream.getTracks().forEach((tr) => tr.stop());
+      practice.micStream = null;
+    }
+    if (practice.audioCtx) {
+      practice.audioCtx.close().catch(() => {});
+      practice.audioCtx = null;
+    }
+    practice.analyser = null;
+    practice.timeBuf = null;
+  }
+
+  function startPracticeTakeRecorder() {
+    if (state.practiceAudioMode !== "record" || !practice.micStream) return;
+    if (typeof MediaRecorder === "undefined") return;
+
+    // Start a fresh playable recording take for this run
+    if (practice.take.blobUrl) {
+      URL.revokeObjectURL(practice.take.blobUrl);
+      practice.take.blobUrl = null;
+    }
+    practice.take.chunks = [];
+    practice.take.frames = [];
+    practice.take.recElapsed = 0;
+    practice.take.segStartPerfMs = performance.now();
+    replayPracticeBtn.disabled = true;
+
+    const mimeCandidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+      "audio/ogg;codecs=opus",
+    ];
+    let mimeType = "";
+    for (const cand of mimeCandidates) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(cand)) {
+        mimeType = cand;
+        break;
+      }
+    }
+
+    try {
+      const rec = mimeType
+        ? new MediaRecorder(practice.micStream, { mimeType })
+        : new MediaRecorder(practice.micStream);
+      rec.ondataavailable = (evt) => {
+        if (evt.data && evt.data.size > 0) {
+          practice.take.chunks.push(evt.data);
+        }
+      };
+      rec.onstop = () => {
+        practice.isRecordingActive = false;
+        if (practice.take.chunks.length > 0 && practice.take.frames.length > 0) {
+          const blob = new Blob(practice.take.chunks, {
+            type: rec.mimeType || mimeType || "audio/webm",
+          });
+          if (practice.take.blobUrl) URL.revokeObjectURL(practice.take.blobUrl);
+          practice.take.blobUrl = URL.createObjectURL(blob);
+          replayPracticeBtn.disabled = false;
+          if (state.appMode === "speak" && isMediaPaused() && !state.isReplayingPractice) {
+            updateMicHudIdle();
+          }
+        }
+      };
+      rec.start(100);
+      practice.recorder = rec;
+      practice.isRecordingActive = true;
+    } catch (err) {
+      console.warn("MediaRecorder init failed:", err);
+      practice.isRecordingActive = false;
+    }
+  }
+
+  function stopPracticeTakeRecorder(keepPlayable = true) {
+    if (practice.recorder && practice.recorder.state !== "inactive") {
+      try {
+        if (!keepPlayable) {
+          practice.recorder.onstop = null;
+        }
+        practice.recorder.stop();
+      } catch (_) {}
+    }
+    practice.recorder = null;
+    practice.isRecordingActive = false;
+  }
+
+  function resetPracticeSession(silent = false) {
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(false);
+    }
+    if (state.appMode === "speak" && !isMediaPaused()) {
+      mediaPause();
+    }
+    stopPracticeTakeRecorder(false);
+    if (practice.take.blobUrl) {
+      URL.revokeObjectURL(practice.take.blobUrl);
+      practice.take.blobUrl = null;
+    }
+    practice.take.chunks = [];
+    practice.take.frames = [];
+    practice.take.recElapsed = 0;
+
+    if (practice.tracker) practice.tracker.reset();
+    if (practice.scorer) practice.scorer.reset();
+    practice.overlays.clear();
+    practice.replay.overlays.clear();
+    practice.lastTickPerfMs = 0;
+
+    replayPracticeBtn.disabled = true;
+    renderPracticeScoreHud(null);
+    updateMicHudIdle();
+
+    if (state.episode && state.appMode === "speak") {
+      renderStageLines(true);
+    }
+    if (!silent) {
+      showToast("已重置本轮口语练习与匹配度");
+    }
+  }
+
+  function processPracticeMicFrame(t, nowPerfMs) {
+    if (!practice.analyser || !practice.timeBuf || !practice.tracker || !practice.scorer) return;
+    const model = state.currentLineModel;
+    if (!model || !model.isSpeakMode) return;
+
+    const dtMs = practice.lastTickPerfMs > 0
+      ? clamp(nowPerfMs - practice.lastTickPerfMs, 4, 80)
+      : 16;
+    practice.lastTickPerfMs = nowPerfMs;
+
+    practice.analyser.getFloatTimeDomainData(practice.timeBuf);
+    const res = practice.tracker.process(
+      practice.timeBuf,
+      practice.audioCtx.sampleRate,
+      nowPerfMs
+    );
+
+    // Update live mic HUD meter & pitch readout
+    micLevelFill.style.width = `${Math.round(res.level * 100)}%`;
+    micDot.className = `mic-dot ${res.voiced ? "voiced" : "live"}`;
+    micStatusText.textContent = practice.isRecordingActive ? "收音录制中…" : "麦克风收音中…";
+    if (res.voiced && res.f0 > 0) {
+      const sign = res.st >= 0 ? "+" : "";
+      micPitchReadout.textContent = `${Math.round(res.f0)} Hz · ${sign}${res.st.toFixed(1)} st`;
+    } else {
+      micPitchReadout.textContent = res.isSpeech ? "辅音/气声" : "";
+    }
+
+    // Find current word & character under playback cursor
+    const line = state.episode.lines[state.activeLineIdx];
+    if (!line) return;
+    const activeId = state.displayMode === "scroll"
+      ? findActiveWordIdGlobal(t)
+      : findActiveWordIdInLine(line, t);
+    let recordedKey = null;
+    let recordedOverlay = null;
+
+    if (activeId !== -1) {
+      const wModel = model.words.find((w) => w.id === activeId);
+      if (wModel) {
+        let charIdx = -1;
+        let activeChar = null;
+        for (let ci = 0; ci < wModel.chars.length; ci++) {
+          const c = wModel.chars[ci];
+          if (t >= c.t0 - 0.025 && t <= c.t1 + 0.025) {
+            charIdx = ci;
+            activeChar = c;
+            break;
+          }
+          if (t >= c.t0) {
+            charIdx = ci;
+            activeChar = c;
+          }
+        }
+        if (charIdx === -1 && wModel.chars.length) {
+          charIdx = 0;
+          activeChar = wModel.chars[0];
+        }
+
+        if (activeChar) {
+          practice.scorer.recordSample({
+            word: wModel.word,
+            charIdx,
+            chObj: activeChar.chObj,
+            dtMs,
+            isSpeech: res.isSpeech,
+            voiced: res.voiced,
+            userSt: res.st,
+          });
+
+          const wordRatio = practice.scorer.getWordSpeechRatio(wModel.id);
+          const est = practice.scorer.getCharEstimate(wModel.id, charIdx, wordRatio);
+          if (est) {
+            // Compute learner's deformation using the EXACT SAME height & width formulas as native!
+            const userDr = Math.max(
+              0.32,
+              (activeChar.chObj.dr || 1.0) * clamp(est.activeRatio / 0.82, 0.42, 1.32)
+            );
+            const userScales = computeCharScales(
+              { c: activeChar.chObj.c, dr: userDr, st: est.st },
+              model.baseSy,
+              model.isSingleHero
+            );
+
+            recordedKey = `${wModel.id}:${charIdx}`;
+            recordedOverlay = {
+              voiced: est.voiced,
+              hasSpeech: est.hasSpeech,
+              userSx: userScales.sx,
+              userSy: userScales.sy,
+              userSt: est.st,
+              activeRatio: est.activeRatio,
+            };
+            practice.overlays.set(recordedKey, recordedOverlay);
+          }
+        }
+      }
+    }
+
+    const score = practice.scorer.computeScore();
+    renderPracticeScoreHud(score);
+
+    // Record frame snapshot synchronized to MediaRecorder timeline for Replay!
+    if (practice.isRecordingActive) {
+      const recTime = (nowPerfMs - practice.take.segStartPerfMs) / 1000;
+      practice.take.frames.push({
+        recTime,
+        mediaTime: t,
+        lineIdx: state.activeLineIdx,
+        key: recordedKey,
+        overlay: recordedOverlay ? { ...recordedOverlay } : null,
+        score: score ? { ...score } : null,
+        level: res.level,
+        f0: res.voiced ? Math.round(res.f0) : 0,
+        st: res.voiced ? Math.round(res.st * 10) / 10 : 0,
+        voiced: res.voiced,
+      });
+    }
+  }
+
+  function startPracticeReplay() {
+    if (!practice.take.blobUrl || !practice.take.frames.length) {
+      showToast("暂无可回放的练习录音，请先开启「录制声音」并朗读一段");
+      return;
+    }
+
+    if (!isMediaPaused()) {
+      mediaPause();
+    }
+
+    practice.replay.savedLineIdx = state.activeLineIdx;
+    practice.replay.savedMediaTime = getMediaTime();
+    practice.replay.overlays.clear();
+    practice.replay.frameCursor = 0;
+
+    state.isReplayingPractice = true;
+    replayPracticeBtn.textContent = "■ 停止回放";
+    replayPracticeBtn.classList.add("is-replaying");
+    micDot.className = "mic-dot replaying";
+    micStatusText.textContent = "正在回放你的练习对比…";
+
+    const firstFrame = practice.take.frames[0];
+    state.activeLineIdx = firstFrame.lineIdx;
+    renderStageLines(true);
+
+    replayAudioEl.src = practice.take.blobUrl;
+    replayAudioEl.currentTime = 0;
+    replayAudioEl.play()
+      .then(() => {
+        updatePlayIcons();
+        replayTick();
+      })
+      .catch((err) => {
+        stopPracticeReplay(true);
+        showToast("无法回放练习录音: " + err.message, true);
+      });
+  }
+
+  function stopPracticeReplay(restorePosition = true) {
+    if (!state.isReplayingPractice) return;
+    if (practice.replay.rafId) {
+      cancelAnimationFrame(practice.replay.rafId);
+      practice.replay.rafId = null;
+    }
+    replayAudioEl.pause();
+    state.isReplayingPractice = false;
+
+    replayPracticeBtn.textContent = "▶ 回放练习";
+    replayPracticeBtn.classList.remove("is-replaying");
+    updateMicHudIdle();
+    renderPracticeScoreHud(practice.scorer ? practice.scorer.lastScore : null);
+
+    if (restorePosition && state.episode) {
+      state.activeLineIdx = practice.replay.savedLineIdx;
+      mediaSeek(practice.replay.savedMediaTime);
+      renderStageLines(true);
+      syncWordHighlight(practice.replay.savedMediaTime, true);
+      curTimeLabel.textContent = formatTime(practice.replay.savedMediaTime);
+      drawTimeline(practice.replay.savedMediaTime);
+    }
+    updatePlayIcons();
+  }
+
+  function replayTick() {
+    if (!state.isReplayingPractice) return;
+    const frames = practice.take.frames;
+    const rt = replayAudioEl.currentTime || 0;
+
+    let latestFrame = null;
+    while (
+      practice.replay.frameCursor < frames.length &&
+      frames[practice.replay.frameCursor].recTime <= rt + 0.02
+    ) {
+      const f = frames[practice.replay.frameCursor];
+      if (f.key && f.overlay) {
+        practice.replay.overlays.set(f.key, f.overlay);
+      }
+      latestFrame = f;
+      practice.replay.frameCursor++;
+    }
+
+    if (latestFrame) {
+      if (latestFrame.lineIdx !== state.activeLineIdx) {
+        state.activeLineIdx = latestFrame.lineIdx;
+        if (state.displayMode !== "scroll") {
+          renderStageLines(true);
+        } else {
+          lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${state.episode.lines.length}`;
+          updateTranscriptActiveLine(state.activeLineIdx);
+        }
+      }
+      if (state.displayMode === "scroll") {
+        renderScrollStage(latestFrame.mediaTime, false);
+      } else if (state.displayMode === "2") {
+        renderTwoLineStage(latestFrame.mediaTime, false);
+      }
+      syncWordHighlight(latestFrame.mediaTime, false);
+      curTimeLabel.textContent = formatTime(latestFrame.mediaTime);
+      drawTimeline(latestFrame.mediaTime);
+      renderPracticeScoreHud(latestFrame.score);
+      micLevelFill.style.width = `${Math.round((latestFrame.level || 0) * 100)}%`;
+      if (latestFrame.voiced && latestFrame.f0 > 0) {
+        const sign = latestFrame.st >= 0 ? "+" : "";
+        micPitchReadout.textContent = `${latestFrame.f0} Hz · ${sign}${latestFrame.st.toFixed(1)} st`;
+      } else {
+        micPitchReadout.textContent = "";
+      }
+    }
+
+    if (!replayAudioEl.paused && !replayAudioEl.ended) {
+      practice.replay.rafId = requestAnimationFrame(replayTick);
+    } else {
+      practice.replay.rafId = null;
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Playback Helpers
+  // ------------------------------------------------------------------------
+  function seekToTime(sec, autoPlay = false) {
+    if (!state.episode) return;
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(false);
+    }
+    const clamped = clamp(sec, 0, Math.max(0, getMediaDuration() - 0.05));
+    mediaSeek(clamped);
+    state.activeLineIdx = findLineIndexAtTime(clamped);
+    renderStageLines();
+    syncWordHighlight(clamped, true);
+    curTimeLabel.textContent = formatTime(clamped);
+    drawTimeline(clamped);
+    if (autoPlay) {
+      if (state.appMode === "speak") {
+        startSpeakingPlay();
+      } else {
+        mediaPlay().catch(() => {});
+      }
+    }
+  }
+
+  async function startSpeakingPlay() {
+    if (!state.episode) return;
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(false);
+    }
+    const micOk = await ensureMicReady();
+    if (!micOk) return;
+    applyPracticeAudioConfig();
+    practice.lastTickPerfMs = performance.now();
+    startPracticeTakeRecorder();
+    mediaPlay().catch((err) => {
+      stopPracticeTakeRecorder(false);
+      showToast("无法启动练习时钟: " + err.message, true);
+    });
+  }
+
+  function togglePlay() {
+    if (!state.episode) return;
+    if (state.isReplayingPractice) {
+      if (replayAudioEl.paused) {
+        replayAudioEl.play().then(() => {
+          updatePlayIcons();
+          replayTick();
+        }).catch(() => {});
+      } else {
+        replayAudioEl.pause();
+        updatePlayIcons();
+      }
+      return;
+    }
+
+    if (isMediaPaused()) {
+      if (state.appMode === "speak") {
+        startSpeakingPlay();
+      } else {
+        applyPracticeAudioConfig();
+        mediaPlay().catch((err) => showToast("无法播放音频: " + err.message, true));
+      }
+    } else {
+      mediaPause();
+    }
+  }
+
+  function jumpLine(delta) {
+    if (!state.episode || !state.episode.lines.length) return;
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(false);
+    }
+    const targetIdx = clamp(state.activeLineIdx + delta, 0, state.episode.lines.length - 1);
+    const line = state.episode.lines[targetIdx];
+    state.activeLineIdx = targetIdx;
+    const targetTime = Math.max(0, line.start);
+    mediaSeek(targetTime);
+    renderStageLines();
+    syncWordHighlight(targetTime, true);
+    curTimeLabel.textContent = formatTime(targetTime);
+    drawTimeline(targetTime);
+  }
+
+  function updatePlayIcons() {
+    const playing = state.isReplayingPractice
+      ? !replayAudioEl.paused && !replayAudioEl.ended
+      : !isMediaPaused();
+    playIcon.classList.toggle("hidden", playing);
+    pauseIcon.classList.toggle("hidden", !playing);
+  }
+
+  // ------------------------------------------------------------------------
+  // NPR Catalog Sidebar, Episode Loading & Background Job Polling
+  // ------------------------------------------------------------------------
+  function setSidebarCollapsed(collapsed) {
+    state.sidebarCollapsed = collapsed;
+    nprSidebar.classList.toggle("collapsed", collapsed);
+    sidebarToggleBtn.classList.toggle("active", !collapsed);
+    saveSettings();
+    // Refit stage after sidebar CSS width transition settles
+    setTimeout(() => {
+      renderStageLines(true);
+      drawTimeline(getMediaTime());
+    }, 260);
+  }
+
+  async function loadLocalCachedEpisodes() {
+    try {
+      const resp = await fetch("/api/episodes");
+      if (!resp.ok) return [];
+      const data = await resp.json();
+      const localEps = (data.episodes || []).filter((e) => e.ready);
+      const mapped = localEps.map((ep) => {
+        const isYt = ep.media_type === "youtube" || ep.id.startsWith("yt-");
+        return {
+          id: ep.id,
+          media_type: isYt ? "youtube" : "audio",
+          youtube_id: ep.youtube_id || "",
+          title: ep.title || ep.id,
+          program: ep.show || (isYt ? "YouTube" : "已下载"),
+          program_tag: isYt ? "YouTube" : ep.id.startsWith("local-") ? "Local" : "已缓存",
+          program_slug: "cached",
+          date: ep.date || "",
+          duration: Math.round(ep.duration || 0),
+          transcript_url: ep.source_url || `https://www.npr.org/transcripts/${ep.id}`,
+          story_url: "",
+          cached: true,
+          is_latest: false,
+        };
+      });
+
+      // Seed state.catalog immediately if NPR catalog hasn't arrived yet
+      if (!state.catalog.length && mapped.length) {
+        state.catalog = mapped;
+        renderCatalogSidebar();
+      }
+      return mapped;
+    } catch (err) {
+      console.error("Failed to list local episodes:", err);
+      return [];
+    }
+  }
+
+  async function refreshCatalog(forceRefresh = false) {
+    state.catalogFetching = true;
+    refreshCatalogBtn.classList.add("spinning");
+    renderCatalogSidebar();
+    try {
+      const qs = forceRefresh ? "?refresh=1" : "";
+      const resp = await fetch(`/api/npr/catalog${qs}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      state.catalog = data.items || [];
+      state.catalogFetching = false;
+      renderCatalogSidebar();
+      if (forceRefresh) {
+        const latestCount = state.catalog.filter(
+          (x) => x.is_latest !== false && x.program_slug !== "cached"
+        ).length;
+        showToast(`已刷新 ${latestCount} 篇 NPR 最新一期有稿音频`);
+      }
+      return state.catalog;
+    } catch (err) {
+      console.error("Failed to fetch NPR catalog:", err);
+      state.catalogFetching = false;
+      renderCatalogSidebar();
+      showToast("拉取 NPR 列表失败: " + err.message, true);
+      return state.catalog;
+    } finally {
+      state.catalogFetching = false;
+      refreshCatalogBtn.classList.remove("spinning");
+    }
+  }
+
+  function renderCatalogSidebar() {
+    const query = (catalogSearch.value || "").trim().toLowerCase();
+    const filter = state.catalogFilter;
+
+    const filtered = state.catalog.filter((it) => {
+      const isLatest = it.is_latest !== false && it.program_slug !== "cached";
+      if (filter === "latest" && !isLatest) return false;
+      if (filter === "cached" && !it.cached) return false;
+      if (filter !== "latest" && filter !== "cached" && (!isLatest || it.program_tag !== filter)) {
+        return false;
+      }
+      if (query) {
+        const hay = `${it.title || ""} ${it.program || ""} ${it.date || ""}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+    catalogCountBadge.textContent = String(filtered.length);
+
+    if (!filtered.length) {
+      if (state.catalogFetching && filter !== "cached") {
+        catalogList.innerHTML = `<div class="catalog-loading">正在从 NPR 拉取最新一期有稿音频…</div>`;
+      } else if (filter === "cached") {
+        catalogList.innerHTML = `<div class="catalog-loading">暂无已下载的节目</div>`;
+      } else {
+        catalogList.innerHTML = `<div class="catalog-loading">没有匹配的 NPR 有稿音频</div>`;
+      }
+      return;
+    }
+
+    catalogList.innerHTML = "";
+    const frag = document.createDocumentFragment();
+
+    filtered.forEach((it) => {
+      const isPlaying = state.episode && state.episode.id === it.id;
+      const isLoading = state.loadingEpisodeId === it.id;
+
+      const card = document.createElement("div");
+      card.className = `catalog-item${isPlaying ? " is-active" : ""}${isLoading ? " is-loading" : ""}`;
+      card.dataset.epId = it.id;
+
+      let badgeHtml = "";
+      if (isLoading) {
+        badgeHtml = `<span class="cat-badge loading">解析中…</span>`;
+      } else if (isPlaying) {
+        badgeHtml = `<span class="cat-badge playing">当前</span>`;
+      } else if (it.cached) {
+        badgeHtml = `<span class="cat-badge cached">✓ 已下载</span>`;
+      }
+
+      const delBtnHtml = it.cached && !isLoading
+        ? `<button class="cat-del" title="删除本地已下载文件" aria-label="删除">✕</button>`
+        : "";
+
+      const durText = it.duration ? formatTime(it.duration) : "";
+      const isYtItem = it.media_type === "youtube" || it.program_tag === "YouTube";
+      const metaLeft = [
+        `<span class="cat-prog${isYtItem ? " is-yt" : ""}">${escapeHtml(it.program_tag || it.program || "NPR")}</span>`,
+        it.date ? `<span>${escapeHtml(it.date.slice(5))}</span>` : "",
+        durText ? `<span>${durText}</span>` : "",
+      ].filter(Boolean).join("");
+
+      card.innerHTML = `
+        ${delBtnHtml}
+        <div class="cat-title">${escapeHtml(it.title)}</div>
+        <div class="cat-meta">
+          <div class="cat-meta-left">${metaLeft}</div>
+          <div class="cat-meta-right">${badgeHtml}</div>
+        </div>
+      `;
+
+      card.addEventListener("click", (e) => {
+        if (e.target.closest(".cat-del")) return;
+        handleSelectCatalogItem(it);
+      });
+
+      const delBtn = card.querySelector(".cat-del");
+      if (delBtn) {
+        delBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (!confirm(`确定删除本地已下载的「${it.title}」吗？`)) return;
+          try {
+            const resp = await fetch(`/api/episodes/${encodeURIComponent(it.id)}`, { method: "DELETE" });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+            // Clean up saved green word marks for this episode
+            try { localStorage.removeItem(marksStorageKey(it.id)); } catch (_) {}
+
+            // If deleting the currently open episode, cleanly stop playback & reset stage
+            if (state.episode && state.episode.id === it.id) {
+              resetPracticeSession(true);
+              preloadWordClipAudio(null);
+              audioEl.pause();
+              audioEl.removeAttribute("src");
+              audioEl.load();
+              stopYouTubePlayer();
+              state.episode = null;
+              state.markedWords = new Set();
+              state.renderedLineKey = "";
+              state.twoLine = null;
+              if (state.lastEpisodeId === it.id) state.lastEpisodeId = "";
+              if (youtubeStageWrap) youtubeStageWrap.classList.add("hidden");
+              prosodyStage.classList.add("hidden");
+              episodeMetaBar.classList.add("hidden");
+              emptyState.classList.remove("hidden");
+              transportBar.classList.add("disabled");
+              syncSpeedOptionsForMedia(false);
+              updatePlayIcons();
+              saveSettings();
+            }
+
+            it.cached = false;
+            if (it.program_slug === "cached" || it.is_latest === false) {
+              state.catalog = state.catalog.filter((x) => x.id !== it.id);
+            }
+            renderCatalogSidebar();
+            showToast(`已删除「${it.title}」`);
+          } catch (err) {
+            showToast("删除失败: " + err.message, true);
+          }
+        });
+      }
+
+      frag.appendChild(card);
+    });
+
+    catalogList.appendChild(frag);
+  }
+
+  async function handleSelectCatalogItem(item) {
+    if (!item) return;
+
+    // Already downloaded & analyzed locally: load immediately without re-downloading!
+    if (item.cached) {
+      await loadEpisode(item.id);
+      return;
+    }
+
+    // Prevent launching concurrent jobs while another episode is being analyzed
+    if (state.loadingEpisodeId && state.loadingEpisodeId !== item.id) {
+      showToast("正在解析另一篇音频，请稍候片刻");
+      return;
+    }
+
+    await startImportUrl(item.transcript_url, item.id);
+  }
+
+  async function loadEpisode(epId) {
+    try {
+      const resp = await fetch(`/api/episodes/${encodeURIComponent(epId)}/prosody`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+
+      state.episode = data;
+      state.ytFallbackToAudio = false;
+      state.speakerColors.clear();
+      (data.speakers || []).forEach((sp) => getSpeakerColor(sp));
+      state.activeLineIdx = 0;
+      state.renderedLineKey = "";
+      state.twoLine = null;
+
+      // Reset any previous episode's speaking practice session & pause both players
+      resetPracticeSession(true);
+      preloadWordClipAudio(epId);
+      audioEl.pause();
+      stopYouTubePlayer();
+
+      const isYt = Boolean(data.media_type === "youtube" || data.youtube_id);
+
+      // Update UI visibility & meta first so stage geometry includes/excludes video panel
+      emptyState.classList.add("hidden");
+      prosodyStage.classList.remove("hidden");
+      episodeMetaBar.classList.remove("hidden");
+      transportBar.classList.remove("disabled");
+
+      if (isYt) {
+        if (youtubeStageWrap) {
+          youtubeStageWrap.classList.remove("hidden");
+          setYouTubeSize(state.ytSize, false);
+        }
+        audioEl.removeAttribute("src");
+        audioEl.load();
+        // Disable unsupported playback speeds for YouTube right away
+        syncSpeedOptionsForMedia(true);
+        applyPracticeAudioConfig();
+        loadYouTubePlayer(data.youtube_id);
+      } else {
+        if (youtubeStageWrap) {
+          youtubeStageWrap.classList.add("hidden");
+        }
+        // Re-enable all speeds and restore user's preferred NPR/audio rate
+        syncSpeedOptionsForMedia(false);
+        const targetRate = parseFloat(speedSelect.value) || state.preferredAudioRate || 1.0;
+        applyPracticeAudioConfig();
+        applyPlaybackRate(targetRate);
+        audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio`;
+        audioEl.load();
+        applyPlaybackRate(targetRate);
+      }
+
+      epTitle.textContent = data.title || epId;
+      epDateBadge.textContent = isYt
+        ? `YouTube${data.date ? " · " + data.date : ""}`
+        : data.date || data.show || "LOCAL";
+      downloadAudioLink.href = `/api/episodes/${encodeURIComponent(epId)}/audio`;
+      downloadAudioLink.textContent = isYt ? "下载音轨" : "下载 MP3";
+      downloadAudioLink.setAttribute("download", isYt ? `${epId}.m4a` : `${epId}.mp3`);
+      downloadTextLink.href = `/api/episodes/${encodeURIComponent(epId)}/transcript`;
+      if (data.source_url) {
+        sourceNprLink.href = data.source_url;
+        sourceNprLink.textContent = isYt ? "YouTube 原页 ↗" : "NPR 原页 ↗";
+        sourceNprLink.classList.remove("hidden");
+      } else {
+        sourceNprLink.classList.add("hidden");
+      }
+
+      durTimeLabel.textContent = formatTime(data.duration || 0);
+      curTimeLabel.textContent = "0:00";
+
+      state.transcriptOnlyMarked = false;
+      loadEpisodeMarks(epId);
+      saveSettings();
+      renderTranscriptDrawer();
+      renderCatalogSidebar();
+      renderStageLines(true);
+      drawTimeline(0);
+      updatePlayIcons();
+      // Re-measure after YouTube panel visibility changes
+      requestAnimationFrame(() => renderStageLines(true));
+    } catch (err) {
+      showToast("加载节目失败: " + err.message, true);
+    }
+  }
+
+  async function startImportYouTube(url) {
+    url = (url || "").trim();
+    if (!url) return;
+
+    showJobProgress("正在解析 YouTube 链接并检查本地缓存...", 0.03);
+
+    try {
+      const resp = await fetch("/api/import/youtube", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+
+      if (data.cached) {
+        hideJobProgress();
+        showToast("该 YouTube 视频已在本地缓存，立即加载");
+        await loadEpisode(data.episode_id);
+        return;
+      }
+
+      state.loadingEpisodeId = data.episode_id;
+      renderCatalogSidebar();
+      pollJob(data.job_id);
+    } catch (err) {
+      state.loadingEpisodeId = null;
+      renderCatalogSidebar();
+      hideJobProgress();
+      showToast(err.message, true);
+    }
+  }
+
+  async function startImportUrl(url, episodeHintId = null) {
+    url = (url || "").trim();
+    if (!url) return;
+
+    state.loadingEpisodeId = episodeHintId;
+    renderCatalogSidebar();
+    showJobProgress("正在连接 NPR 并检查本地缓存...", 0.03);
+
+    try {
+      const resp = await fetch("/api/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+
+      if (data.cached) {
+        state.loadingEpisodeId = null;
+        hideJobProgress();
+        const found = state.catalog.find((x) => x.id === data.episode_id);
+        if (found) found.cached = true;
+        renderCatalogSidebar();
+        await loadEpisode(data.episode_id);
+        return;
+      }
+
+      state.loadingEpisodeId = data.episode_id;
+      renderCatalogSidebar();
+      pollJob(data.job_id);
+    } catch (err) {
+      state.loadingEpisodeId = null;
+      renderCatalogSidebar();
+      hideJobProgress();
+      showToast(err.message, true);
+    }
+  }
+
+  function showJobProgress(msg, prog) {
+    jobBanner.classList.remove("hidden");
+    jobMessage.textContent = msg;
+    const pct = Math.round(clamp(prog || 0, 0, 1) * 100);
+    jobPercent.textContent = `${pct}%`;
+    jobFill.style.width = `${pct}%`;
+  }
+
+  function hideJobProgress() {
+    jobBanner.classList.add("hidden");
+  }
+
+  async function pollJob(jobId) {
+    state.activeJobId = jobId;
+    const poll = async () => {
+      if (state.activeJobId !== jobId) return;
+      try {
+        const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const job = await resp.json();
+        showJobProgress(job.message || "处理中...", job.progress || 0);
+
+        if (job.status === "done") {
+          state.activeJobId = null;
+          state.loadingEpisodeId = null;
+          setTimeout(hideJobProgress, 600);
+          showToast("下载与韵律解析完成！");
+          const found = state.catalog.find((x) => x.id === job.episode_id);
+          if (found) {
+            found.cached = true;
+          } else {
+            const localItems = await loadLocalCachedEpisodes();
+            const newItem = localItems.find((x) => x.id === job.episode_id);
+            if (newItem && !state.catalog.some((x) => x.id === newItem.id)) {
+              state.catalog.unshift(newItem);
+              renderCatalogSidebar();
+            } else {
+              await refreshCatalog(false);
+            }
+          }
+          await loadEpisode(job.episode_id);
+          return;
+        }
+        if (job.status === "error") {
+          state.activeJobId = null;
+          state.loadingEpisodeId = null;
+          renderCatalogSidebar();
+          hideJobProgress();
+          showToast(job.error || "处理失败", true);
+          return;
+        }
+        setTimeout(poll, 350);
+      } catch (err) {
+        state.activeJobId = null;
+        state.loadingEpisodeId = null;
+        renderCatalogSidebar();
+        hideJobProgress();
+        showToast("查询进度失败: " + err.message, true);
+      }
+    };
+    poll();
+  }
+
+  // ------------------------------------------------------------------------
+  // Drawers: Full Transcript & Modals
+  // ------------------------------------------------------------------------
+  function openDrawer(el) {
+    closeAllOverlays();
+    el.classList.remove("hidden");
+    drawerBackdrop.classList.remove("hidden");
+  }
+
+  function closeAllOverlays() {
+    transcriptDrawer.classList.add("hidden");
+    uploadModal.classList.add("hidden");
+    if (youtubeModal) youtubeModal.classList.add("hidden");
+    drawerBackdrop.classList.add("hidden");
+  }
+
+  function renderTranscriptDrawer() {
+    const ep = state.episode;
+    transcriptList.innerHTML = "";
+    updateMarkedCountUi();
+    if (!ep) return;
+
+    const query = (transcriptSearch.value || "").trim().toLowerCase();
+    const frag = document.createDocumentFragment();
+    let shownCount = 0;
+
+    ep.lines.forEach((ln, idx) => {
+      if (query && !ln.text.toLowerCase().includes(query) && !(ln.speaker || "").toLowerCase().includes(query)) {
+        return;
+      }
+
+      let hasMarked = false;
+      const parts = [];
+      for (let wid = ln.word_start; wid <= ln.word_end; wid++) {
+        const w = ep.words[wid];
+        if (!w) continue;
+        if (state.markedWords.has(w.id)) {
+          hasMarked = true;
+          parts.push(`<span class="tr-marked-word">${escapeHtml(w.text)}</span>`);
+        } else {
+          parts.push(escapeHtml(w.text));
+        }
+      }
+
+      if (state.transcriptOnlyMarked && !hasMarked) {
+        return;
+      }
+
+      shownCount++;
+      const item = document.createElement("div");
+      item.className = `tr-line${idx === state.activeLineIdx ? " is-active" : ""}`;
+      item.dataset.lineIdx = idx;
+      const spColor = getSpeakerColor(ln.canon_speaker || ln.speaker);
+      const lineHtml = parts.length ? parts.join(" ") : escapeHtml(ln.text);
+      item.innerHTML = `
+        <div class="tr-line-top">
+          <span class="tr-speaker" style="color:${spColor}">${escapeHtml(ln.speaker || "SPEAKER")}</span>
+          <span class="tr-time">${formatTime(ln.start)}</span>
+        </div>
+        <div class="tr-text">${lineHtml}</div>
+      `;
+      item.addEventListener("click", () => {
+        seekToTime(ln.start, true);
+        closeAllOverlays();
+      });
+      frag.appendChild(item);
+    });
+
+    if (shownCount === 0 && state.transcriptOnlyMarked) {
+      const empty = document.createElement("div");
+      empty.className = "catalog-loading";
+      empty.textContent = "本篇暂无标绿单词（右键单词或闭眼听时按 M 即可标绿）";
+      frag.appendChild(empty);
+    }
+
+    transcriptList.appendChild(frag);
+  }
+
+  function updateTranscriptActiveLine(idx) {
+    const items = transcriptList.querySelectorAll(".tr-line");
+    items.forEach((el) => {
+      const isAct = Number(el.dataset.lineIdx) === idx;
+      el.classList.toggle("is-active", isAct);
+      if (isAct && !transcriptDrawer.classList.contains("hidden")) {
+        el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------------
+  // Local Settings Persistence (localStorage + server data/_settings.json)
+  // ------------------------------------------------------------------------
+  const SETTINGS_KEY = "prosody_stage_settings_v1";
+  let settingsSyncTimer = null;
+
+  function collectSettings() {
+    return {
+      displayMode: state.displayMode,
+      widthGainPct: Math.round(state.widthGain * 100),
+      heightGainPct: Math.round(state.heightGain * 100),
+      showRibbon: state.showRibbon,
+      showSyllables: state.showSyllables,
+      flatCompare: state.flatCompare,
+      loopLine: state.loopLine,
+      practiceAudioMode: state.practiceAudioMode,
+      playbackRate: state.preferredAudioRate || parseFloat(speedSelect.value) || 1.0,
+      ytSize: state.ytSize,
+      sidebarCollapsed: state.sidebarCollapsed,
+      catalogFilter: state.catalogFilter,
+      lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
+      updatedAt: Date.now(),
+    };
+  }
+
+  function saveSettings() {
+    const cfg = collectSettings();
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(cfg));
+    } catch (_) {}
+
+    clearTimeout(settingsSyncTimer);
+    settingsSyncTimer = setTimeout(() => {
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cfg),
+      }).catch(() => {});
+    }, 220);
+  }
+
+  function applySettings(cfg) {
+    if (!cfg || typeof cfg !== "object") return;
+
+    if (cfg.displayMode === "1" || cfg.displayMode === "2" || cfg.displayMode === "scroll") {
+      state.displayMode = cfg.displayMode;
+      setDisplayModeButtons(state.displayMode);
+    } else if (cfg.displayLines === 1 || cfg.displayLines === 2) {
+      state.displayMode = String(cfg.displayLines);
+      setDisplayModeButtons(state.displayMode);
+    }
+
+    if (Number.isFinite(cfg.widthGainPct)) {
+      const pct = clamp(Math.round(cfg.widthGainPct), 0, 240);
+      state.widthGain = pct / 100;
+      widthGainSlider.value = String(pct);
+      widthGainVal.textContent = `${pct}%`;
+    }
+
+    if (Number.isFinite(cfg.heightGainPct)) {
+      const pct = clamp(Math.round(cfg.heightGainPct), 0, 240);
+      state.heightGain = pct / 100;
+      heightGainSlider.value = String(pct);
+      heightGainVal.textContent = `${pct}%`;
+    }
+
+    if (typeof cfg.showRibbon === "boolean") {
+      state.showRibbon = cfg.showRibbon;
+      ribbonToggleBtn.classList.toggle("active", state.showRibbon);
+    }
+
+    if (typeof cfg.showSyllables === "boolean") {
+      state.showSyllables = cfg.showSyllables;
+      sylToggleBtn.classList.toggle("active", state.showSyllables);
+    }
+
+    if (typeof cfg.flatCompare === "boolean") {
+      state.flatCompare = cfg.flatCompare;
+      flatCompareBtn.classList.toggle("active", state.flatCompare);
+    }
+
+    if (typeof cfg.loopLine === "boolean") {
+      state.loopLine = cfg.loopLine;
+      loopLineBtn.classList.toggle("active", state.loopLine);
+    }
+
+    if (typeof cfg.practiceAudioMode === "string" && ["record", "mute", "original"].includes(cfg.practiceAudioMode)) {
+      state.practiceAudioMode = cfg.practiceAudioMode;
+      applyPracticeAudioConfig();
+    } else if (typeof cfg.recordPractice === "boolean") {
+      state.practiceAudioMode = cfg.recordPractice ? "record" : "mute";
+      applyPracticeAudioConfig();
+    }
+
+    if (Number.isFinite(cfg.playbackRate) && cfg.playbackRate >= 0.25 && cfg.playbackRate <= 1.5) {
+      // Migrate legacy 1.2x saved rate cleanly to 1.25x
+      const normalizedRate = Math.abs(cfg.playbackRate - 1.2) < 0.01 ? 1.25 : cfg.playbackRate;
+      state.preferredAudioRate = normalizedRate;
+      if (isUsingYouTube()) {
+        syncSpeedOptionsForMedia(false);
+      } else {
+        const applied = selectSpeedOptionValue(normalizedRate);
+        applyPlaybackRate(applied);
+      }
+    }
+
+    if (typeof cfg.ytSize === "string" && ["sm", "md", "lg", "hide"].includes(cfg.ytSize)) {
+      setYouTubeSize(cfg.ytSize, false);
+    }
+
+    if (typeof cfg.sidebarCollapsed === "boolean") {
+      state.sidebarCollapsed = cfg.sidebarCollapsed;
+      nprSidebar.classList.toggle("collapsed", state.sidebarCollapsed);
+      sidebarToggleBtn.classList.toggle("active", !state.sidebarCollapsed);
+    }
+
+    if (typeof cfg.catalogFilter === "string" && cfg.catalogFilter) {
+      const mappedFilter = cfg.catalogFilter === "all" ? "latest" : cfg.catalogFilter;
+      const tab = catalogFilterTabs.querySelector(`[data-filter="${mappedFilter}"]`);
+      if (tab) {
+        state.catalogFilter = mappedFilter;
+        catalogFilterTabs.querySelectorAll(".filter-chip").forEach((el) => {
+          el.classList.toggle("active", el === tab);
+        });
+      }
+    }
+
+    if (typeof cfg.lastEpisodeId === "string" && cfg.lastEpisodeId) {
+      state.lastEpisodeId = cfg.lastEpisodeId;
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Event Bindings
+  // ------------------------------------------------------------------------
+  listenModeBtn.addEventListener("click", () => setAppMode("listen"));
+  speakModeBtn.addEventListener("click", () => setAppMode("speak"));
+
+  practiceAudioSeg.addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn");
+    if (!btn) return;
+    const mode = btn.dataset.pmode;
+    if (!["record", "mute", "original"].includes(mode) || mode === state.practiceAudioMode) return;
+    state.practiceAudioMode = mode;
+    applyPracticeAudioConfig();
+    saveSettings();
+
+    // Handle live switching while speaking practice is actively running
+    if (state.appMode === "speak" && !isMediaPaused() && !state.isReplayingPractice) {
+      if (mode === "record" && !practice.isRecordingActive) {
+        startPracticeTakeRecorder();
+      } else if (mode !== "record" && practice.isRecordingActive) {
+        stopPracticeTakeRecorder(true);
+      }
+    }
+
+    const msgMap = {
+      record: "已切换为「录制声音」（静音原声并录制你的朗读）",
+      mute: "已切换为「静音」（关闭原声，不录制）",
+      original: "已切换为「原声」（小声播放原音频伴读）",
+    };
+    showToast(msgMap[mode]);
+  });
+
+  replayPracticeBtn.addEventListener("click", () => {
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(true);
+    } else {
+      startPracticeReplay();
+    }
+  });
+
+  resetPracticeBtn.addEventListener("click", () => {
+    resetPracticeSession(false);
+  });
+
+  replayAudioEl.addEventListener("ended", () => {
+    stopPracticeReplay(true);
+  });
+
+  sidebarToggleBtn.addEventListener("click", () => {
+    setSidebarCollapsed(!state.sidebarCollapsed);
+  });
+
+  collapseSidebarBtn.addEventListener("click", () => {
+    setSidebarCollapsed(true);
+  });
+
+  refreshCatalogBtn.addEventListener("click", () => {
+    refreshCatalog(true);
+  });
+
+  catalogSearch.addEventListener("input", renderCatalogSidebar);
+
+  catalogFilterTabs.addEventListener("click", (e) => {
+    const btn = e.target.closest(".filter-chip");
+    if (!btn) return;
+    state.catalogFilter = btn.dataset.filter || "latest";
+    catalogFilterTabs.querySelectorAll(".filter-chip").forEach((el) => {
+      el.classList.toggle("active", el === btn);
+    });
+    saveSettings();
+    renderCatalogSidebar();
+  });
+
+  // 1-line / 2-line / continuous scroll switcher
+  [mode1Btn, mode2Btn, modeScrollBtn].forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.dataset.mode;
+      if (!["1", "2", "scroll"].includes(m)) return;
+      state.displayMode = m;
+      setDisplayModeButtons(m);
+      saveSettings();
+      renderStageLines(true);
+    });
+  });
+
+  // Width & Height intensity sliders
+  widthGainSlider.addEventListener("input", () => {
+    const pct = Number(widthGainSlider.value);
+    state.widthGain = pct / 100;
+    widthGainVal.textContent = `${pct}%`;
+    if (state.flatCompare) {
+      state.flatCompare = false;
+      flatCompareBtn.classList.remove("active");
+    }
+    saveSettings();
+    renderStageLines(true);
+  });
+
+  heightGainSlider.addEventListener("input", () => {
+    const pct = Number(heightGainSlider.value);
+    state.heightGain = pct / 100;
+    heightGainVal.textContent = `${pct}%`;
+    if (state.flatCompare) {
+      state.flatCompare = false;
+      flatCompareBtn.classList.remove("active");
+    }
+    saveSettings();
+    renderStageLines(true);
+  });
+
+  ribbonToggleBtn.addEventListener("click", () => {
+    state.showRibbon = !state.showRibbon;
+    ribbonToggleBtn.classList.toggle("active", state.showRibbon);
+    saveSettings();
+    renderStageLines(true);
+  });
+
+  sylToggleBtn.addEventListener("click", () => {
+    state.showSyllables = !state.showSyllables;
+    sylToggleBtn.classList.toggle("active", state.showSyllables);
+    saveSettings();
+    renderStageLines(true);
+  });
+
+  flatCompareBtn.addEventListener("click", () => {
+    state.flatCompare = !state.flatCompare;
+    flatCompareBtn.classList.toggle("active", state.flatCompare);
+    saveSettings();
+    renderStageLines(true);
+  });
+
+  // Transport controls
+  playPauseBtn.addEventListener("click", togglePlay);
+  prevLineBtn.addEventListener("click", () => jumpLine(-1));
+  nextLineBtn.addEventListener("click", () => jumpLine(1));
+  back5Btn.addEventListener("click", () => seekToTime(getMediaTime() - 5, false));
+  fwd5Btn.addEventListener("click", () => seekToTime(getMediaTime() + 5, false));
+
+  loopLineBtn.addEventListener("click", () => {
+    state.loopLine = !state.loopLine;
+    loopLineBtn.classList.toggle("active", state.loopLine);
+    saveSettings();
+    drawTimeline(getMediaTime());
+  });
+
+  function applyPlaybackRate(rate) {
+    const r = Number.isFinite(rate) && rate >= 0.25 && rate <= 1.5 ? rate : 1.0;
+    audioEl.defaultPlaybackRate = r;
+    audioEl.playbackRate = r;
+    if (isUsingYouTube()) {
+      const ytRate = isRateSupportedByYouTube(r) ? r : findNearestYouTubeRate(r);
+      yt.activeRate = ytRate;
+      if (yt.player && yt.ready && typeof yt.player.setPlaybackRate === "function") {
+        try {
+          yt.player.setPlaybackRate(ytRate);
+        } catch (_) {}
+      }
+    }
+  }
+
+  speedSelect.addEventListener("change", () => {
+    const r = parseFloat(speedSelect.value) || 1.0;
+    if (isUsingYouTube() && !isRateSupportedByYouTube(r)) {
+      syncSpeedOptionsForMedia(true);
+      return;
+    }
+    state.preferredAudioRate = r;
+    applyPlaybackRate(r);
+    saveSettings();
+  });
+
+  // Audio events (active only for local/NPR audio episodes or YouTube audio fallback)
+  audioEl.addEventListener("play", () => {
+    if (isUsingYouTube()) return;
+    applyPlaybackRate(parseFloat(speedSelect.value) || 1.0);
+    updatePlayIcons();
+    startTicker();
+  });
+  audioEl.addEventListener("pause", () => {
+    if (isUsingYouTube()) return;
+    if (state.appMode === "speak") {
+      practice.lastTickPerfMs = 0;
+      stopPracticeTakeRecorder(true);
+      updateMicHudIdle();
+    }
+    updatePlayIcons();
+    tick();
+  });
+  audioEl.addEventListener("ended", () => {
+    if (isUsingYouTube()) return;
+    if (state.appMode === "speak") {
+      practice.lastTickPerfMs = 0;
+      stopPracticeTakeRecorder(true);
+      updateMicHudIdle();
+    }
+    updatePlayIcons();
+    if (state.loopLine && state.episode) {
+      const curLine = state.episode.lines[state.activeLineIdx];
+      if (curLine) seekToTime(curLine.start, true);
+    }
+  });
+  audioEl.addEventListener("loadedmetadata", () => {
+    if (isUsingYouTube()) return;
+    applyPlaybackRate(parseFloat(speedSelect.value) || 1.0);
+    if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+      durTimeLabel.textContent = formatTime(audioEl.duration);
+    }
+  });
+
+  // Timeline scrubbing
+  function timelineTimeFromEvent(evt) {
+    const rect = timelineWrap.getBoundingClientRect();
+    const frac = clamp((evt.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const dur = getMediaDuration();
+    return { frac, time: frac * dur, x: evt.clientX - rect.left };
+  }
+
+  timelineWrap.addEventListener("mousemove", (evt) => {
+    if (!state.episode) return;
+    const { time, x } = timelineTimeFromEvent(evt);
+    timelineHoverTime.textContent = formatTime(time);
+    timelineHoverTime.style.left = `${x}px`;
+    timelineHoverTime.classList.remove("hidden");
+    if (state.isScrubbing) {
+      seekToTime(time, false);
+    }
+  });
+  timelineWrap.addEventListener("mouseleave", () => {
+    timelineHoverTime.classList.add("hidden");
+  });
+  timelineWrap.addEventListener("mousedown", (evt) => {
+    if (!state.episode) return;
+    state.isScrubbing = true;
+    timelineWrap.classList.add("is-scrubbing");
+    const { time } = timelineTimeFromEvent(evt);
+    seekToTime(time, false);
+  });
+  window.addEventListener("mouseup", () => {
+    state.isScrubbing = false;
+    timelineWrap.classList.remove("is-scrubbing");
+  });
+
+  // Drawers & Modals
+  transcriptToggleBtn.addEventListener("click", () => {
+    openDrawer(transcriptDrawer);
+    updateTranscriptActiveLine(state.activeLineIdx);
+  });
+  if (youtubeToggleBtn && youtubeModal) {
+    youtubeToggleBtn.addEventListener("click", () => {
+      closeAllOverlays();
+      youtubeModal.classList.remove("hidden");
+      if (youtubeUrlInput) {
+        setTimeout(() => youtubeUrlInput.focus(), 40);
+      }
+    });
+  }
+  if (youtubeForm) {
+    youtubeForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = (youtubeUrlInput && youtubeUrlInput.value || "").trim();
+      if (!url) {
+        showToast("请输入有效的 YouTube 视频链接", true);
+        return;
+      }
+      closeAllOverlays();
+      youtubeForm.reset();
+      await startImportYouTube(url);
+    });
+  }
+  if (youtubeStageWrap) {
+    youtubeStageWrap.addEventListener("click", (e) => {
+      const btn = e.target.closest(".yt-size-btn");
+      if (!btn) return;
+      const sz = btn.dataset.ytsize;
+      if (sz) setYouTubeSize(sz, true);
+    });
+  }
+  uploadToggleBtn.addEventListener("click", () => {
+    closeAllOverlays();
+    uploadModal.classList.remove("hidden");
+  });
+  drawerBackdrop.addEventListener("click", closeAllOverlays);
+  document.querySelectorAll("[data-close]").forEach((btn) => {
+    btn.addEventListener("click", closeAllOverlays);
+  });
+  transcriptSearch.addEventListener("input", renderTranscriptDrawer);
+  if (transcriptMarkedBtn) {
+    transcriptMarkedBtn.addEventListener("click", () => {
+      state.transcriptOnlyMarked = !state.transcriptOnlyMarked;
+      renderTranscriptDrawer();
+    });
+  }
+
+  // Local upload form
+  uploadForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const file = uploadAudio.files && uploadAudio.files[0];
+    const text = uploadTranscript.value.trim();
+    if (!file || !text) {
+      showToast("请选择音频文件并输入英文文本", true);
+      return;
+    }
+
+    const fd = new FormData();
+    fd.append("title", uploadTitle.value.trim() || file.name.replace(/\.[^.]+$/, ""));
+    fd.append("audio", file);
+    fd.append("transcript", text);
+
+    closeAllOverlays();
+    showJobProgress("正在上传本地音频与文本...", 0.15);
+    try {
+      const resp = await fetch("/api/upload", { method: "POST", body: fd });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      uploadForm.reset();
+      pollJob(data.job_id);
+    } catch (err) {
+      hideJobProgress();
+      showToast("上传失败: " + err.message, true);
+    }
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    if (e.code === "Space") {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.code === "ArrowLeft") {
+      e.preventDefault();
+      seekToTime(getMediaTime() - 5, false);
+    } else if (e.code === "ArrowRight") {
+      e.preventDefault();
+      seekToTime(getMediaTime() + 5, false);
+    } else if (e.code === "ArrowUp") {
+      e.preventDefault();
+      jumpLine(-1);
+    } else if (e.code === "ArrowDown") {
+      e.preventDefault();
+      jumpLine(1);
+    } else if (e.key === "b" || e.key === "B") {
+      setSidebarCollapsed(!state.sidebarCollapsed);
+    } else if (e.key === "m" || e.key === "M") {
+      if (!state.episode || !state.episode.words || !state.episode.words.length) return;
+      e.preventDefault();
+      if (state.hoveredWord) {
+        toggleWordMark(state.hoveredWord);
+      } else {
+        const idx = findGlobalWordIndexAtTime(getMediaTime());
+        const w = state.episode.words[idx];
+        if (w) toggleWordMark(w);
+      }
+    } else if (e.key === "l" || e.key === "L") {
+      loopLineBtn.click();
+    } else if (e.key === "f" || e.key === "F") {
+      flatCompareBtn.click();
+    } else if (e.key === "t" || e.key === "T") {
+      if (transcriptDrawer.classList.contains("hidden")) {
+        openDrawer(transcriptDrawer);
+        updateTranscriptActiveLine(state.activeLineIdx);
+      } else {
+        closeAllOverlays();
+      }
+    } else if (e.key === "Escape") {
+      closeAllOverlays();
+    }
+  });
+
+  // Re-fit lines cleanly on window or sidebar resize
+  let resizeTimer = null;
+  function scheduleRefit() {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      renderStageLines(true);
+      drawTimeline(getMediaTime());
+    }, 80);
+  }
+  window.addEventListener("resize", scheduleRefit);
+  if (typeof ResizeObserver !== "undefined" && stageCanvasWrap) {
+    new ResizeObserver(scheduleRefit).observe(stageCanvasWrap);
+  }
+
+  // ------------------------------------------------------------------------
+  // Bootstrap
+  // ------------------------------------------------------------------------
+  (async function init() {
+    // 1. Synchronous restore from localStorage (zero flicker)
+    let localCfg = null;
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (raw) {
+        localCfg = JSON.parse(raw);
+        applySettings(localCfg);
+      } else if (localStorage.getItem("prosody_sidebar_collapsed") === "1") {
+        applySettings({ sidebarCollapsed: true });
+      }
+    } catch (_) {}
+
+    // 2. Also load portable server-side data/_settings.json (survives browser/computer switches)
+    try {
+      const resp = await fetch("/api/settings");
+      if (resp.ok) {
+        const srvCfg = await resp.json();
+        if (srvCfg && Object.keys(srvCfg).length > 0) {
+          const srvTime = Number(srvCfg.updatedAt || 0);
+          const locTime = Number((localCfg && localCfg.updatedAt) || 0);
+          if (!localCfg || srvTime >= locTime) {
+            applySettings(srvCfg);
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 3. Load local downloaded episodes IMMEDIATELY (<10ms) so "已下载" & last episode open
+    //    instantly without waiting for NPR network requests!
+    const localItems = await loadLocalCachedEpisodes();
+    const preferred = state.lastEpisodeId
+      ? localItems.find((e) => e.id === state.lastEpisodeId)
+      : null;
+    const target = preferred || localItems[0];
+    if (target) {
+      loadEpisode(target.id);
+    }
+
+    // 4. Fetch latest NPR catalog in the background without blocking local playback or "已下载"
+    refreshCatalog(false);
+  })();
+})();

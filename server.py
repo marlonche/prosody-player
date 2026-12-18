@@ -1,0 +1,584 @@
+"""Local Web Server for Prosody Player (NPR Audio + Kinetic Prosody Visualizer).
+
+Uses aiohttp for lightweight async HTTP serving with native Range-request
+support for instant MP3 seeking, background download/alignment jobs, and
+local persistent episode storage in `./data/<episode_id>/`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from aiohttp import web
+
+from dictionary import lookup_word
+from npr_fetcher import (
+    fetch_npr_catalog,
+    fetch_npr_episode,
+    normalize_npr_url,
+    parse_turns,
+)
+from youtube_fetcher import fetch_youtube_episode, parse_youtube_id
+
+
+def _run_analyze_episode(ep_dir: Path, progress_cb=None):
+    # Lazy-import torch/transformers/praat so the web server starts in <0.2s
+    from aligner import analyze_episode
+
+    return analyze_episode(ep_dir, progress_cb=progress_cb)
+
+BASE_DIR = Path(__file__).parent.resolve()
+STATIC_DIR = BASE_DIR / "static"
+DATA_DIR = BASE_DIR / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# In-memory background job registry
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
+
+
+def _update_job(job_id: str, **kwargs) -> None:
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id].update(kwargs)
+            JOBS[job_id]["updated_at"] = time.time()
+
+
+def _list_local_episodes() -> list[dict]:
+    episodes: list[dict] = []
+    if not DATA_DIR.exists():
+        return episodes
+
+    for entry in DATA_DIR.iterdir():
+        if not entry.is_dir():
+            continue
+        prosody_path = entry / "prosody.json"
+        meta_path = entry / "meta.json"
+        if prosody_path.exists():
+            try:
+                # Read only lightweight header fields if possible, or parse json
+                data = json.loads(prosody_path.read_text(encoding="utf-8"))
+                episodes.append(
+                    {
+                        "id": data.get("id") or entry.name,
+                        "media_type": data.get("media_type") or ("youtube" if entry.name.startswith("yt-") else "audio"),
+                        "youtube_id": data.get("youtube_id") or "",
+                        "title": data.get("title") or entry.name,
+                        "show": data.get("show") or "",
+                        "date": data.get("date") or "",
+                        "duration": data.get("duration") or 0,
+                        "word_count": data.get("word_count") or 0,
+                        "line_count": data.get("line_count") or 0,
+                        "source_url": data.get("source_url") or "",
+                        "ready": True,
+                        "mtime": prosody_path.stat().st_mtime,
+                    }
+                )
+            except Exception:
+                continue
+        elif meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                episodes.append(
+                    {
+                        "id": meta.get("id") or entry.name,
+                        "title": meta.get("title") or entry.name,
+                        "show": meta.get("show") or "",
+                        "date": meta.get("date") or "",
+                        "duration": meta.get("duration") or 0,
+                        "word_count": 0,
+                        "line_count": 0,
+                        "source_url": meta.get("source_url") or "",
+                        "ready": False,
+                        "mtime": meta_path.stat().st_mtime,
+                    }
+                )
+            except Exception:
+                continue
+
+    episodes.sort(key=lambda e: e.get("mtime", 0), reverse=True)
+    return episodes
+
+
+def _safe_episode_dir(ep_id: str) -> Path:
+    if not ep_id or not re.match(r"^[A-Za-z0-9_\-]+$", ep_id):
+        raise web.HTTPBadRequest(text="Invalid episode ID")
+    ep_dir = (DATA_DIR / ep_id).resolve()
+    if ep_dir.parent != DATA_DIR.resolve():
+        raise web.HTTPBadRequest(text="Invalid episode path")
+    return ep_dir
+
+
+# ---------------------------------------------------------------------------
+# Route Handlers
+# ---------------------------------------------------------------------------
+
+async def handle_index(request: web.Request) -> web.StreamResponse:
+    return web.FileResponse(STATIC_DIR / "index.html")
+
+
+async def handle_list_episodes(request: web.Request) -> web.Response:
+    episodes = await asyncio.to_thread(_list_local_episodes)
+    return web.json_response({"episodes": episodes})
+
+
+async def handle_get_prosody(request: web.Request) -> web.Response:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    prosody_path = ep_dir / "prosody.json"
+    if not prosody_path.exists():
+        raise web.HTTPNotFound(text="Prosody data not found for episode")
+    return web.FileResponse(
+        prosody_path,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+    )
+
+
+async def handle_get_audio(request: web.Request) -> web.StreamResponse:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    for name in ("audio.mp3", "audio.m4a", "audio.webm", "audio.opus", "audio.wav", "audio.ogg", "audio.flac"):
+        cand = ep_dir / name
+        if cand.exists():
+            return web.FileResponse(cand)
+    raise web.HTTPNotFound(text="Audio file not found")
+
+
+async def handle_get_transcript(request: web.Request) -> web.StreamResponse:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    tr_path = ep_dir / "transcript.txt"
+    if not tr_path.exists():
+        raise web.HTTPNotFound(text="Transcript file not found")
+    return web.FileResponse(
+        tr_path,
+        headers={
+            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Disposition": f'attachment; filename="{ep_id}_transcript.txt"',
+        },
+    )
+
+
+async def handle_delete_episode(request: web.Request) -> web.Response:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    if ep_dir.exists():
+        await asyncio.to_thread(shutil.rmtree, ep_dir)
+    return web.json_response({"deleted": ep_id})
+
+
+async def handle_npr_catalog(request: web.Request) -> web.Response:
+    """Return NPR stories guaranteed to have both audio and transcript, annotated with local cache status."""
+    refresh = request.query.get("refresh", "0") in ("1", "true", "yes")
+    catalog = await asyncio.to_thread(fetch_npr_catalog, DATA_DIR, refresh)
+    local_eps = await asyncio.to_thread(_list_local_episodes)
+    ready_map = {e["id"]: e for e in local_eps if e.get("ready")}
+
+    items = []
+    seen_ids = set()
+    for raw in catalog.get("items", []):
+        ep_id = raw["id"]
+        seen_ids.add(ep_id)
+        item = dict(raw)
+        item["cached"] = ep_id in ready_map
+        item["is_latest"] = True
+        items.append(item)
+
+    # Also include older previously downloaded local & YouTube episodes (shown under "已下载" tab only)
+    for ep in local_eps:
+        if ep.get("ready") and ep["id"] not in seen_ids:
+            is_yt = ep.get("media_type") == "youtube" or ep["id"].startswith("yt-")
+            tag = "YouTube" if is_yt else ("Local" if ep["id"].startswith("local-") else "已缓存")
+            items.append(
+                {
+                    "id": ep["id"],
+                    "media_type": "youtube" if is_yt else "audio",
+                    "youtube_id": ep.get("youtube_id") or "",
+                    "title": ep.get("title") or ep["id"],
+                    "program": ep.get("show") or ("YouTube" if is_yt else "已下载"),
+                    "program_tag": tag,
+                    "program_slug": "cached",
+                    "date": ep.get("date") or "",
+                    "duration": int(round(ep.get("duration") or 0)),
+                    "transcript_url": ep.get("source_url") or f"https://www.npr.org/transcripts/{ep['id']}",
+                    "story_url": "",
+                    "cached": True,
+                    "is_latest": False,
+                }
+            )
+
+    return web.json_response(
+        {
+            "fetched_at": catalog.get("fetched_at", 0),
+            "count": len(items),
+            "items": items,
+        }
+    )
+
+
+async def handle_import_npr(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    url = (payload.get("url") or "").strip()
+    force = bool(payload.get("force", False))
+
+    try:
+        transcript_url, ep_id = normalize_npr_url(url)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+    ep_dir = _safe_episode_dir(ep_id)
+    if not force and (ep_dir / "prosody.json").exists() and (ep_dir / "audio.mp3").exists():
+        return web.json_response(
+            {
+                "cached": True,
+                "episode_id": ep_id,
+                "message": "已在本地缓存，立即加载",
+            }
+        )
+
+    # Reuse existing in-flight job for the same episode to avoid duplicate work
+    with JOBS_LOCK:
+        for existing in JOBS.values():
+            if existing.get("episode_id") == ep_id and existing.get("status") == "running":
+                return web.json_response(
+                    {"cached": False, "job_id": existing["job_id"], "episode_id": ep_id}
+                )
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "episode_id": ep_id,
+            "status": "running",
+            "progress": 0.02,
+            "message": "准备下载 NPR 音频与文本...",
+            "error": None,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    def worker():
+        def cb(msg: str, prog: float):
+            _update_job(job_id, message=msg, progress=round(float(prog), 3))
+
+        try:
+            fetch_npr_episode(transcript_url, DATA_DIR, progress_cb=cb)
+            _run_analyze_episode(ep_dir, progress_cb=cb)
+            _update_job(
+                job_id,
+                status="done",
+                progress=1.0,
+                message="完成！正在打开播放器...",
+            )
+        except Exception as exc:
+            _update_job(
+                job_id,
+                status="error",
+                error=str(exc),
+                message=f"处理失败: {exc}",
+            )
+
+    threading.Thread(target=worker, daemon=True).start()
+    return web.json_response(
+        {"cached": False, "job_id": job_id, "episode_id": ep_id}
+    )
+
+
+async def handle_import_youtube(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    url = (payload.get("url") or "").strip()
+    force = bool(payload.get("force", False))
+
+    try:
+        video_id = parse_youtube_id(url)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+    ep_id = f"yt-{video_id}"
+    ep_dir = _safe_episode_dir(ep_id)
+    if not force and (ep_dir / "prosody.json").exists():
+        return web.json_response(
+            {
+                "cached": True,
+                "episode_id": ep_id,
+                "message": "该 YouTube 视频已在本地缓存，立即加载",
+            }
+        )
+
+    with JOBS_LOCK:
+        for existing in JOBS.values():
+            if existing.get("episode_id") == ep_id and existing.get("status") == "running":
+                return web.json_response(
+                    {"cached": False, "job_id": existing["job_id"], "episode_id": ep_id}
+                )
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "episode_id": ep_id,
+            "status": "running",
+            "progress": 0.02,
+            "message": "准备拉取 YouTube 音轨与英文字幕...",
+            "error": None,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    def worker():
+        def cb(msg: str, prog: float):
+            _update_job(job_id, message=msg, progress=round(float(prog), 3))
+
+        try:
+            fetch_youtube_episode(url, DATA_DIR, progress_cb=cb)
+            _run_analyze_episode(ep_dir, progress_cb=cb)
+            _update_job(
+                job_id,
+                status="done",
+                progress=1.0,
+                message="YouTube 韵律解析完成！正在打开播放器...",
+            )
+        except Exception as exc:
+            _update_job(
+                job_id,
+                status="error",
+                error=str(exc),
+                message=f"YouTube 处理失败: {exc}",
+            )
+
+    threading.Thread(target=worker, daemon=True).start()
+    return web.json_response(
+        {"cached": False, "job_id": job_id, "episode_id": ep_id}
+    )
+
+
+async def handle_upload_local(request: web.Request) -> web.Response:
+    """Support uploading a custom local audio file + transcript text."""
+    reader = await request.multipart()
+    title = ""
+    transcript_text = ""
+    audio_bytes = bytearray()
+    audio_ext = "mp3"
+
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name == "title":
+            title = (await part.text()).strip()
+        elif part.name == "transcript":
+            transcript_text = (await part.text()).strip()
+        elif part.name == "audio":
+            fname = part.filename or "audio.mp3"
+            ext = Path(fname).suffix.lower().lstrip(".")
+            if ext in ("mp3", "wav", "m4a", "ogg", "flac", "mp4"):
+                audio_ext = ext
+            while True:
+                chunk = await part.read_chunk(65536)
+                if not chunk:
+                    break
+                audio_bytes.extend(chunk)
+
+    if not audio_bytes or not transcript_text:
+        return web.json_response(
+            {"error": "请同时提供音频文件和英文文本"}, status=400
+        )
+
+    ep_id = f"local-{int(time.time())}-{uuid.uuid4().hex[:5]}"
+    ep_dir = _safe_episode_dir(ep_id)
+    ep_dir.mkdir(parents=True, exist_ok=True)
+
+    audio_path = ep_dir / f"audio.{audio_ext}"
+    audio_path.write_bytes(bytes(audio_bytes))
+    (ep_dir / "transcript.txt").write_text(transcript_text, encoding="utf-8")
+
+    paragraphs = [p.strip() for p in re.split(r"\n+", transcript_text) if p.strip()]
+    turns = parse_turns(paragraphs)
+    meta = {
+        "id": ep_id,
+        "title": title or f"Local Audio ({ep_id})",
+        "show": "Local Upload",
+        "date": time.strftime("%Y-%m-%d"),
+        "duration": None,
+        "source_url": "",
+        "story_url": "",
+        "audio_file": audio_path.name,
+        "turn_count": len(turns),
+        "turns": turns,
+    }
+    (ep_dir / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "episode_id": ep_id,
+            "status": "running",
+            "progress": 0.25,
+            "message": "已上传本地音频与文本，开始对齐分析...",
+            "error": None,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    def worker():
+        def cb(msg: str, prog: float):
+            _update_job(job_id, message=msg, progress=round(float(prog), 3))
+
+        try:
+            _run_analyze_episode(ep_dir, progress_cb=cb)
+            _update_job(job_id, status="done", progress=1.0, message="分析完成！")
+        except Exception as exc:
+            _update_job(job_id, status="error", error=str(exc), message=f"分析失败: {exc}")
+
+    threading.Thread(target=worker, daemon=True).start()
+    return web.json_response({"job_id": job_id, "episode_id": ep_id})
+
+
+SETTINGS_PATH = DATA_DIR / "_settings.json"
+
+
+async def handle_get_settings(request: web.Request) -> web.Response:
+    if SETTINGS_PATH.exists():
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return web.json_response(data)
+        except Exception:
+            pass
+    return web.json_response({})
+
+
+async def handle_put_settings(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Expected JSON object")
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON object")
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path = DATA_DIR / "_settings.json.tmp"
+    tmp_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    tmp_path.replace(SETTINGS_PATH)
+    return web.json_response({"ok": True})
+
+
+async def handle_job_status(request: web.Request) -> web.Response:
+    job_id = request.match_info["job_id"]
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise web.HTTPNotFound(text="Job not found")
+    return web.json_response(job)
+
+
+async def handle_dict_lookup(request: web.Request) -> web.Response:
+    word = (request.query.get("w") or "").strip()
+    if not word:
+        return web.json_response({"word": "", "found": False, "phonetic": "", "zh": [], "en": [], "lemma": "", "form": ""})
+    entry = await asyncio.to_thread(lookup_word, word)
+    return web.json_response(entry)
+
+
+async def handle_get_marks(request: web.Request) -> web.Response:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    marks_path = ep_dir / "marks.json"
+    if marks_path.exists():
+        try:
+            data = json.loads(marks_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("word_ids"), list):
+                return web.json_response(data)
+        except Exception:
+            pass
+    return web.json_response({"word_ids": [], "updatedAt": 0})
+
+
+async def handle_put_marks(request: web.Request) -> web.Response:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    if not ep_dir.exists():
+        raise web.HTTPNotFound(text="Episode not found")
+    try:
+        payload = await request.json()
+        word_ids = payload.get("word_ids")
+        if not isinstance(word_ids, list):
+            raise ValueError("Expected word_ids list")
+        clean_ids = sorted({int(x) for x in word_ids if isinstance(x, (int, float))})
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON with word_ids array")
+
+    out = {"word_ids": clean_ids, "updatedAt": int(payload.get("updatedAt") or time.time() * 1000)}
+    marks_path = ep_dir / "marks.json"
+    tmp_path = ep_dir / "marks.json.tmp"
+    tmp_path.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    tmp_path.replace(marks_path)
+    return web.json_response({"ok": True, "count": len(clean_ids)})
+
+
+async def handle_health(request: web.Request) -> web.Response:
+    return web.json_response({"ok": True})
+
+
+@web.middleware
+async def no_cache_ui_middleware(request: web.Request, handler):
+    resp = await handler(request)
+    path = request.path
+    if path == "/" or path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+    return resp
+
+
+def create_app() -> web.Application:
+    app = web.Application(
+        client_max_size=200 * 1024 * 1024,
+        middlewares=[no_cache_ui_middleware],
+    )
+    app.router.add_get("/", handle_index)
+    app.router.add_static("/static", STATIC_DIR, show_index=False)
+    app.router.add_get("/api/health", handle_health)
+    app.router.add_get("/api/settings", handle_get_settings)
+    app.router.add_put("/api/settings", handle_put_settings)
+    app.router.add_get("/api/dict", handle_dict_lookup)
+    app.router.add_get("/api/npr/catalog", handle_npr_catalog)
+    app.router.add_get("/api/episodes", handle_list_episodes)
+    app.router.add_get("/api/episodes/{ep_id}/prosody", handle_get_prosody)
+    app.router.add_get("/api/episodes/{ep_id}/audio", handle_get_audio)
+    app.router.add_get("/api/episodes/{ep_id}/transcript", handle_get_transcript)
+    app.router.add_get("/api/episodes/{ep_id}/marks", handle_get_marks)
+    app.router.add_put("/api/episodes/{ep_id}/marks", handle_put_marks)
+    app.router.add_delete("/api/episodes/{ep_id}", handle_delete_episode)
+    app.router.add_post("/api/import", handle_import_npr)
+    app.router.add_post("/api/import/youtube", handle_import_youtube)
+    app.router.add_post("/api/upload", handle_upload_local)
+    app.router.add_get("/api/jobs/{job_id}", handle_job_status)
+    return app
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8765"))
+    host = os.environ.get("HOST", "127.0.0.1")
+    print(f"Prosody Player running at http://{host}:{port}")
+    web.run_app(create_app(), host=host, port=port, print=None)

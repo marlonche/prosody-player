@@ -1,0 +1,17 @@
+# Large speech alignment model (>100MB GitHub limit; auto-downloaded on first analysis)
+models/wav2vec2-base-960h/
+
+# Local downloaded episodes, cache & user settings
+data/
+
+# Python virtual environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.tmp
