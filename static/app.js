@@ -172,6 +172,11 @@
     hoveredWord: null,
     transcriptOnlyMarked: false,
     episodeProgress: {},        // { [epId]: { time: number, updatedAt: number } }
+    audioPendingTime: 0,        // holds target time while audioEl.src reloads metadata
+    audioPendingUntil: 0,
+    audioSwapSeq: 0,
+    audioSwapping: false,
+    audioSwapWasPlaying: false,
   };
 
   // Embedded YouTube IFrame Player API runtime controller
@@ -293,7 +298,17 @@
 
   function getMediaTime() {
     if (!isUsingYouTube()) {
-      return audioEl.currentTime || 0;
+      const raw = audioEl.currentTime || 0;
+      if (state.audioPendingUntil > 0) {
+        const now = performance.now();
+        if (now < state.audioPendingUntil && raw < 0.25 && state.audioPendingTime > 0.25) {
+          return state.audioPendingTime;
+        }
+        if (Math.abs(raw - state.audioPendingTime) <= 0.5 || now >= state.audioPendingUntil) {
+          state.audioPendingUntil = 0;
+        }
+      }
+      return raw;
     }
     if (yt.player && yt.ready && typeof yt.player.getCurrentTime === "function") {
       let raw = yt.lastKnownTime;
@@ -412,6 +427,8 @@
       }
       return;
     }
+    state.audioPendingUntil = 0;
+    state.audioSwapping = false;
     audioEl.currentTime = target;
   }
 
@@ -500,11 +517,18 @@
       }
     } catch (_) {}
 
+    const swapSeq = ++state.audioSwapSeq;
     const applyReady = () => {
-      if (!state.episode || state.episode.id !== epId || isUsingYouTube()) return;
+      if (swapSeq !== state.audioSwapSeq) return;
+      state.audioSwapping = false;
+      if (!state.episode || state.episode.id !== epId || isUsingYouTube()) {
+        state.audioPendingUntil = 0;
+        return;
+      }
       if (Math.abs((audioEl.currentTime || 0) - targetTime) > 0.05) {
         try { audioEl.currentTime = targetTime; } catch (_) {}
       }
+      state.audioPendingUntil = 0;
       applyPlaybackRate(rate);
       applyPracticeAudioConfig();
       syncWordHighlight(targetTime, true, true);
@@ -525,6 +549,9 @@
       return;
     }
 
+    state.audioSwapping = true;
+    state.audioPendingTime = targetTime;
+    state.audioPendingUntil = targetTime > 0.25 ? performance.now() + 3000 : 0;
     audioEl.pause();
     audioEl.preload = "auto";
     audioEl.src = desiredPath;
@@ -1030,11 +1057,16 @@
       applyPracticeAudioConfig();
       syncYtVocalsPlayback(getMediaTime(), true);
     } else {
-      // Seamlessly swap local audioEl between pure vocals and original BGM at exact playback position
-      const wasPlaying = !audioEl.paused;
-      const curT = audioEl.currentTime || 0;
+      // Seamlessly swap local audioEl between pure vocals and original BGM without jumping to 0:00!
+      const wasPlaying = state.audioSwapping ? state.audioSwapWasPlaying : !audioEl.paused;
+      state.audioSwapWasPlaying = wasPlaying;
+      const curT = getMediaTime();
       const rate = getCurrentPlaybackRate();
       const vocalsQs = vocalsOn ? "?vocals=1" : "";
+      const swapSeq = ++state.audioSwapSeq;
+      state.audioSwapping = true;
+      state.audioPendingTime = curT;
+      state.audioPendingUntil = curT > 0.25 ? performance.now() + 3000 : 0;
       audioEl.pause();
       audioEl.src = `/api/episodes/${encodeURIComponent(ep.id)}/audio${vocalsQs}`;
       audioEl.load();
@@ -1043,12 +1075,20 @@
       audioEl.addEventListener(
         "loadedmetadata",
         () => {
+          if (swapSeq !== state.audioSwapSeq) return;
+          state.audioSwapping = false;
+          if (!state.episode || state.episode.id !== ep.id || isUsingYouTube()) {
+            state.audioPendingUntil = 0;
+            return;
+          }
           try { audioEl.currentTime = curT; } catch (_) {}
+          state.audioPendingUntil = 0;
           applyPlaybackRate(rate);
           applyPracticeAudioConfig();
           if (wasPlaying) {
             audioEl.play().catch(() => {});
           }
+          updatePlayIcons();
         },
         { once: true }
       );
@@ -5982,14 +6022,14 @@
     startTicker();
   });
   audioEl.addEventListener("pause", () => {
-    if (isUsingYouTube()) return;
+    if (isUsingYouTube() || state.audioSwapping) return;
     if (state.appMode === "speak") {
       practice.lastTickPerfMs = 0;
       stopPracticeTakeRecorder(true);
       updateMicHudIdle();
     }
     if (state.episode) {
-      saveEpisodeProgress(state.episode.id, audioEl.currentTime || 0, true);
+      saveEpisodeProgress(state.episode.id, getMediaTime(), true);
     }
     updatePlayIcons();
     tick();
