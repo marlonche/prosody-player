@@ -174,7 +174,40 @@
     lastKnownTime: 0,
     supportedRates: [...YT_DEFAULT_RATES],
     activeRate: 1.0,
+    captionsClearedForVideoId: null,
   };
+
+  function disableYouTubeCaptions(player) {
+    if (!player) return;
+    try {
+      if (typeof player.setOption === "function") {
+        player.setOption("captions", "track", {});
+        player.setOption("cc", "track", {});
+      }
+    } catch (_) {}
+    try {
+      if (typeof player.unloadModule === "function") {
+        player.unloadModule("captions");
+        player.unloadModule("cc");
+      }
+    } catch (_) {}
+  }
+
+  function ensureYouTubeCaptionsOffOnce(markDone = false) {
+    if (!yt.player || !yt.ready || !yt.videoId) return;
+    if (yt.captionsClearedForVideoId === yt.videoId) return;
+    disableYouTubeCaptions(yt.player);
+    if (markDone) {
+      const vid = yt.videoId;
+      yt.captionsClearedForVideoId = vid;
+      // Follow-up sweep in case YouTube attaches auto-caption track right after first frame
+      setTimeout(() => {
+        if (isUsingYouTube() && yt.player && yt.ready && yt.videoId === vid) {
+          disableYouTubeCaptions(yt.player);
+        }
+      }, 300);
+    }
+  }
 
   function isEpisodeYouTube() {
     return Boolean(state.episode && (state.episode.media_type === "youtube" || state.episode.youtube_id));
@@ -466,6 +499,7 @@
     yt.lastKnownTime = 0;
     yt.playerState = -1;
     yt.supportedRates = [...YT_DEFAULT_RATES];
+    yt.captionsClearedForVideoId = null;
 
     try {
       const YT = await loadYouTubeIframeApi();
@@ -519,6 +553,11 @@
             } catch (_) {}
             syncSpeedOptionsForMedia(false);
             applyPracticeAudioConfig();
+            ensureYouTubeCaptionsOffOnce(false);
+          },
+          onApiChange: () => {
+            if (!isUsingYouTube()) return;
+            ensureYouTubeCaptionsOffOnce(false);
           },
           onStateChange: (evt) => {
             if (!isUsingYouTube()) return;
@@ -527,6 +566,7 @@
 
             if (st === 1) {
               // PLAYING
+              ensureYouTubeCaptionsOffOnce(true);
               try {
                 const avail = yt.player.getAvailablePlaybackRates();
                 if (Array.isArray(avail) && avail.length) {
@@ -603,6 +643,7 @@
               } catch (_) {}
               syncSpeedOptionsForMedia(false);
               applyPracticeAudioConfig();
+              ensureYouTubeCaptionsOffOnce(false);
               updatePlayIcons();
             }
           },
