@@ -302,6 +302,11 @@
       } catch (_) {}
 
       const now = performance.now();
+      // YouTube IFrame API returns 0 from getCurrentTime() while a video is CUED/UNSTARTED
+      // at a non-zero startSeconds; preserve the cued start position until playback begins!
+      if (yt.pendingStartSeconds > 0.2 && yt.playerState !== 1 && yt.playerState !== 2 && raw < 0.5) {
+        return yt.pendingStartSeconds;
+      }
       if (yt.pendingSeekUntil > 0) {
         if (now < yt.pendingSeekUntil) {
           if (Math.abs(raw - yt.pendingSeekTarget) <= 1.5) {
@@ -390,11 +395,12 @@
   function mediaSeek(sec) {
     const target = Math.max(0, Number.isFinite(sec) ? sec : 0);
     if (isUsingYouTube()) {
+      yt.pendingStartSeconds = 0;
       yt.rawTime = target;
       yt.rawPerfMs = performance.now();
       yt.lastKnownTime = target;
       yt.pendingSeekTarget = target;
-      yt.pendingSeekUntil = performance.now() + 900;
+      yt.pendingSeekUntil = performance.now() + 1200;
       if (yt.player && yt.ready && typeof yt.player.seekTo === "function") {
         try {
           yt.player.seekTo(target, true);
@@ -586,6 +592,8 @@
     yt.rawTime = initSec;
     yt.rawPerfMs = 0;
     yt.lastKnownTime = initSec;
+    yt.pendingSeekTarget = initSec;
+    yt.pendingSeekUntil = initSec > 0.2 ? performance.now() + 4500 : 0;
     yt.playerState = -1;
     yt.supportedRates = [...YT_DEFAULT_RATES];
     yt.captionsClearedForVideoId = null;
@@ -673,9 +681,17 @@
               try {
                 const cur = yt.player.getCurrentTime();
                 if (Number.isFinite(cur)) {
-                  yt.rawTime = cur;
-                  yt.rawPerfMs = performance.now();
-                  yt.lastKnownTime = cur;
+                  if (yt.pendingStartSeconds > 0.2 && cur < 0.5) {
+                    // Wait for YouTube's initial seek to startSeconds to settle before overwriting lastKnownTime
+                    yt.rawTime = yt.pendingStartSeconds;
+                    yt.rawPerfMs = performance.now();
+                    yt.lastKnownTime = yt.pendingStartSeconds;
+                  } else {
+                    yt.pendingStartSeconds = 0;
+                    yt.rawTime = cur;
+                    yt.rawPerfMs = performance.now();
+                    yt.lastKnownTime = cur;
+                  }
                 }
               } catch (_) {}
 
@@ -706,9 +722,17 @@
               try {
                 const cur = yt.player.getCurrentTime();
                 if (Number.isFinite(cur)) {
-                  yt.rawTime = cur;
-                  yt.rawPerfMs = performance.now();
-                  yt.lastKnownTime = cur;
+                  if (yt.pendingStartSeconds > 0.2 && cur < 0.5) {
+                    // Wait for YouTube's initial seek to startSeconds to settle before overwriting lastKnownTime
+                    yt.rawTime = yt.pendingStartSeconds;
+                    yt.rawPerfMs = performance.now();
+                    yt.lastKnownTime = yt.pendingStartSeconds;
+                  } else {
+                    yt.pendingStartSeconds = 0;
+                    yt.rawTime = cur;
+                    yt.rawPerfMs = performance.now();
+                    yt.lastKnownTime = cur;
+                  }
                 }
               } catch (_) {}
               if (state.appMode === "speak") {
@@ -2047,7 +2071,7 @@
     }
   }
 
-  function appendDictationWord(model, wordIdx, revealFull) {
+  function appendDictationWord(model, wordIdx, revealFull, batchFrag = null) {
     const ep = state.episode;
     const w = ep.words[wordIdx];
     if (!w) return null;
@@ -2058,7 +2082,11 @@
       if (prevW && w.turn_idx !== prevW.turn_idx && w.speaker && w.speaker !== prevW.speaker) {
         const br = document.createElement("div");
         br.className = "dict-para-break";
-        model.flowEl.insertBefore(br, model.caretEl);
+        if (batchFrag) {
+          batchFrag.appendChild(br);
+        } else {
+          model.flowEl.insertBefore(br, model.caretEl);
+        }
       }
     }
 
@@ -2211,7 +2239,11 @@
     textOverlayEl.style.transform = `scale(${ovSx.toFixed(3)}, ${ovSy.toFixed(3)})`;
     wordEl.appendChild(textOverlayEl);
 
-    model.flowEl.insertBefore(wordEl, model.caretEl);
+    if (batchFrag) {
+      batchFrag.appendChild(wordEl);
+    } else {
+      model.flowEl.insertBefore(wordEl, model.caretEl);
+    }
     state.renderedWordEls.set(w.id, { el: wordEl, charEls, word: w });
 
     const wModel = {
@@ -2221,6 +2253,7 @@
       chars: liveChars,
       wordSvg,
       fullyRevealed: revealFull,
+      isPast: false,
     };
     if (revealFull && wordSvg) {
       drawDictationWordArc(wModel, model, 1e9, true);
@@ -2275,12 +2308,18 @@
     const ep = state.episode;
     if (!ep || !ep.words) return;
     const capped = clamp(targetCount, 0, ep.words.length);
+    const toAdd = capped - model.mountedCount;
+    if (toAdd <= 0) return;
+    const batchFrag = toAdd > 3 ? document.createDocumentFragment() : null;
     while (model.mountedCount < capped) {
       const idx = model.mountedCount;
       // Words strictly earlier than the final newly revealed word can mount already revealed
       const full = revealAllFull || idx < capped - 2;
-      appendDictationWord(model, idx, full);
+      appendDictationWord(model, idx, full, batchFrag);
       model.mountedCount++;
+    }
+    if (batchFrag) {
+      model.flowEl.insertBefore(batchFrag, model.caretEl);
     }
   }
 
@@ -2381,6 +2420,9 @@
       resetActionBtn,
       words: [],
       mountedCount: 0,
+      firstUnrevealedIdx: 0,
+      lastHighlightedId: -1,
+      lastPastIdx: -2,
       pageScrollTarget: prevPageTarget,
       smoothScrollTop: prevScrollTop,
       hasExpandedBottomPad: false,
@@ -2452,8 +2494,14 @@
       }
     }
 
-    // 2. Smooth syllable / character reveal ONLY on words still in flight (past words = 0 CPU!)
-    for (let i = 0; i < model.words.length; i++) {
+    // 2. Smooth syllable / character reveal ONLY on words still in flight (O(1) per frame!)
+    let startIdx = Math.max(0, model.firstUnrevealedIdx || 0);
+    while (startIdx < model.words.length && model.words[startIdx].fullyRevealed) {
+      startIdx++;
+    }
+    model.firstUnrevealedIdx = startIdx;
+
+    for (let i = startIdx; i < model.words.length; i++) {
       const wm = model.words[i];
       if (wm.fullyRevealed) continue;
 
@@ -2465,6 +2513,7 @@
         t >= wm.word.end + 0.14
       ) {
         snapDictationWordRevealed(wm, model);
+        if (i === model.firstUnrevealedIdx) model.firstUnrevealedIdx = i + 1;
         continue;
       }
 
@@ -2493,6 +2542,7 @@
       }
       if (allDone) {
         wm.fullyRevealed = true;
+        if (i === model.firstUnrevealedIdx) model.firstUnrevealedIdx = i + 1;
       }
     }
 
@@ -2622,6 +2672,14 @@
     }
 
     const desiredTop = model.pageScrollTarget;
+    // If jumping across more than ~1.5 screens (e.g. episode resume / large time jump),
+    // snap immediately instead of dragging many screens through smooth scroll!
+    if (Math.abs(desiredTop - model.smoothScrollTop) > viewH * 1.5) {
+      model.smoothScrollTop = desiredTop;
+      scrollEl.scrollTop = desiredTop;
+      return;
+    }
+
     const alpha = 1 - Math.exp(-dtSec * 4.2);
     model.smoothScrollTop += (desiredTop - model.smoothScrollTop) * alpha;
     if (Math.abs(desiredTop - model.smoothScrollTop) < 0.35) {
@@ -3911,6 +3969,69 @@
       : findActiveWordIdInLine(line, t);
     state.activeWordId = activeId;
 
+    const model = state.currentLineModel;
+    if (model && model.isDictationMode) {
+      // O(1) incremental highlight in Dictation Mode (avoids mutating thousands of DOM nodes at 60fps)
+      const prevAct = model.lastHighlightedId;
+      if (prevAct !== activeId && prevAct !== -1) {
+        const prevEntry = state.renderedWordEls.get(prevAct);
+        if (prevEntry) {
+          prevEntry.el.classList.remove("is-active");
+          for (let i = 0; i < prevEntry.charEls.length; i++) {
+            prevEntry.charEls[i].el.classList.remove("is-lit", "is-unlit");
+          }
+        }
+      }
+      if (activeId !== -1) {
+        const actEntry = state.renderedWordEls.get(activeId);
+        if (actEntry) {
+          if (prevAct !== activeId) {
+            actEntry.el.classList.add("is-active");
+            actEntry.el.classList.remove("is-past");
+          }
+          const charEls = actEntry.charEls;
+          for (let i = 0; i < charEls.length; i++) {
+            const ce = charEls[i];
+            const lit = t >= ce.t0 - 0.015;
+            ce.el.classList.toggle("is-lit", lit);
+            ce.el.classList.toggle("is-unlit", !lit);
+          }
+        }
+      }
+      model.lastHighlightedId = activeId;
+
+      let newPastIdx = activeId !== -1
+        ? activeId - 1
+        : Math.min(findGlobalWordIndexAtTime(t), model.words.length - 1);
+      if (activeId === -1 && newPastIdx >= 0 && model.words[newPastIdx] && t <= model.words[newPastIdx].word.end) {
+        newPastIdx -= 1;
+      }
+      const prevPastIdx = model.lastPastIdx;
+      if (forceMorph || prevPastIdx === -2) {
+        for (let i = 0; i < model.words.length; i++) {
+          const wm = model.words[i];
+          const shouldPast = i <= newPastIdx && wm.id !== activeId;
+          if (wm.isPast !== shouldPast) {
+            wm.el.classList.toggle("is-past", shouldPast);
+            wm.isPast = shouldPast;
+          }
+        }
+      } else if (newPastIdx !== prevPastIdx) {
+        const lo = Math.max(0, Math.min(prevPastIdx, newPastIdx));
+        const hi = Math.min(model.words.length - 1, Math.max(prevPastIdx, newPastIdx) + 1);
+        for (let i = lo; i <= hi; i++) {
+          const wm = model.words[i];
+          const shouldPast = i <= newPastIdx && wm.id !== activeId;
+          if (wm.isPast !== shouldPast) {
+            wm.el.classList.toggle("is-past", shouldPast);
+            wm.isPast = shouldPast;
+          }
+        }
+      }
+      model.lastPastIdx = newPastIdx;
+      return;
+    }
+
     state.renderedWordEls.forEach(({ el, charEls, word }, wordId) => {
       const isAct = wordId === activeId;
       const isPast = activeId !== -1 ? wordId < activeId : t > word.end;
@@ -5162,13 +5283,18 @@
       renderTranscriptDrawer();
       renderCatalogSidebar();
       renderStageLines(true);
-      syncWordHighlight(resumeTime, true);
+      syncWordHighlight(resumeTime, true, true);
       drawTimeline(resumeTime);
       updatePlayIcons();
-      // Re-measure after YouTube panel visibility changes
+      // Re-measure after YouTube panel visibility changes (avoid full Dictation DOM rebuild!)
       requestAnimationFrame(() => {
-        renderStageLines(true);
-        syncWordHighlight(resumeTime, true);
+        if (!state.episode || state.episode.id !== epId) return;
+        if (state.displayMode === "dictation" && state.currentLineModel && state.currentLineModel.isDictationMode) {
+          syncWordHighlight(resumeTime, true, true);
+        } else {
+          renderStageLines(true);
+          syncWordHighlight(resumeTime, true, true);
+        }
       });
     } catch (err) {
       showToast("加载节目失败: " + err.message, true);
