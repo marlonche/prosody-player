@@ -10,29 +10,37 @@
 
 ---
 
-## 快速开始（macOS / Ubuntu / Windows）
+## 快速开始（Windows / macOS / Ubuntu）
 
-前提：已安装 **Python 3.10 – 3.13**（无需手动安装 `ffmpeg`，脚本会自动通过 `imageio-ffmpeg` 准备对应平台的内置 `ffmpeg`）。
+唯一前提：电脑已安装 **Python 3.10 – 3.13**（无需手动安装 `ffmpeg` 或 Git，脚本会自动准备所需依赖与内置 `ffmpeg`）。
+
+### Windows（小白零命令行教程）
+
+1. **安装 Python**（如已安装可跳过）：
+   - 打开 [Python 官网下载页](https://www.python.org/downloads/windows/)，下载 **Python 3.11 / 3.12 / 3.13** 安装包（Windows installer 64-bit）。
+   - 双击安装时，**务必勾选最底部的 `Add python.exe to PATH`**，然后点 `Install Now` 完成安装。
+2. **下载本项目压缩包（不需要安装 Git）**：
+   - 方式一：点击本页面右上角绿色按钮 **`<> Code`** → 选择最下方的 **`Download ZIP`**。
+   - 方式二：直接点击这里下载 → [prosody-player-main.zip](https://github.com/marlonche/prosody-player/archive/refs/heads/main.zip)
+   - 下载完成后右键 **全部解压缩** 到本地文件夹（例如 `D:\prosody-player`）。
+3. **双击一键运行**：
+   - 打开解压后的文件夹，找到 **`start.bat`**（若系统隐藏了扩展名，显示为 `start`，类型为“Windows 批处理文件”）并**双击运行**。
+   - 若弹出 Windows 安全提示，点 **「更多信息」→「仍要运行」**。
+   - **首次运行**会自动在黑色窗口里创建虚拟环境并下载安装依赖（需要联网，约 2–5 分钟，请耐心等待不要关闭窗口），装完后会自动打开浏览器进入 `http://127.0.0.1:8765`。
+   - **以后每次使用**：直接双击 `start.bat` 即可秒开；用完关闭黑色窗口即可停止服务。
+
+### macOS / Ubuntu（命令行）
 
 ```bash
 git clone https://github.com/marlonche/prosody-player.git
 cd prosody-player
 ```
 
-- **macOS**：双击 `start.command`，或在终端运行：
-  ```bash
-  ./start.sh
-  ```
-- **Ubuntu / Linux**：
-  ```bash
-  bash start.sh
-  ```
-  > 若提示缺少虚拟环境模块，先执行一次：`sudo apt update && sudo apt install -y python3-venv`
-- **Windows**：双击 `start.bat`
+- **macOS**：双击 `start.command`，或在终端运行 `./start.sh`
+- **Ubuntu / Linux**：运行 `bash start.sh`
+  > 若全新 Ubuntu 提示缺少虚拟环境模块，先执行一次：`sudo apt update && sudo apt install -y python3-venv`
 
-首次运行会自动创建 `.venv` 并安装 `requirements.txt` 依赖，然后自动打开浏览器访问 `http://127.0.0.1:8765`。首次分析新节目时，会自动从 Hugging Face 下载 `facebook/wav2vec2-base-960h` 对齐模型（约 360 MB）并缓存。
-
-> 局域网内供其他设备访问：`HOST=0.0.0.0 ./start.sh`，访问 `http://<本机IP>:8765`。
+> **提示**：首次下载并分析新节目时，程序会自动从 Hugging Face 下载 `facebook/wav2vec2-base-960h` 语音对齐模型（约 360 MB）并缓存到本地；局域网内供手机/平板访问可运行 `HOST=0.0.0.0 ./start.sh`，然后访问 `http://<本机IP>:8765`。
 
 ---
 
