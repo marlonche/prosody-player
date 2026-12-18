@@ -90,6 +90,11 @@
   const youtubeModal = $("youtubeModal");
   const youtubeForm = $("youtubeForm");
   const youtubeUrlInput = $("youtubeUrlInput");
+  const youtubeRemoveBgm = $("youtubeRemoveBgm");
+  const ytRemoveBgmLabel = $("ytRemoveBgmLabel");
+  const ytRemoveBgmHint = $("ytRemoveBgmHint");
+  const ytCleanWordSep = $("ytCleanWordSep");
+  const ytCleanWordBtn = $("ytCleanWordBtn");
   const youtubeSubmitBtn = $("youtubeSubmitBtn");
 
   const uploadToggleBtn = $("uploadToggleBtn");
@@ -154,6 +159,8 @@
     activeJobId: null,
     ytFallbackToAudio: false,
     ytSize: "md",               // "sm" | "md" | "lg" | "hide"
+    ytCleanWordBgm: null,       // null = auto (on GPU/MPS only), true/false = explicit user toggle
+    demucsCaps: { available: false, device: "cpu", has_gpu: false, recommended: false },
     preferredAudioRate: 1.0,
     markedWords: new Set(),     // word IDs marked green in current episode
     hoveredWord: null,
@@ -758,19 +765,95 @@
 
   // ------------------------------------------------------------------------
   // Single-Word Audio Clip Preview (Play ONLY the clicked word, keep main progress!)
+  // Supports optional Demucs clean vocals (pre-separated or on-demand 2.5s local clip)
   // ------------------------------------------------------------------------
   const wordClipAudio = new Audio();
   wordClipAudio.preload = "none";
+  const cleanWordClipAudio = new Audio();
+  const cleanWordClipCache = new Map(); // `${epId}:${wordId}` -> objectURL
   const wordClip = {
     epId: null,
     seq: 0,
     intervalId: null,
     timerId: null,
     wordId: null,
+    abortCtrl: null,
   };
+
+  function isCleanWordBgmEnabled() {
+    if (state.episode && state.episode.has_vocals) return true;
+    if (!state.demucsCaps || !state.demucsCaps.available) return false;
+    if (state.ytCleanWordBgm !== null) return Boolean(state.ytCleanWordBgm);
+    return Boolean(state.demucsCaps.recommended);
+  }
+
+  function syncDemucsUi() {
+    const caps = state.demucsCaps || { available: false, device: "cpu", has_gpu: false, recommended: false };
+    const hasBakedVocals = Boolean(state.episode && state.episode.has_vocals);
+
+    // 1. YouTube Import Modal checkbox & device hint (always defaults OFF)
+    if (youtubeRemoveBgm && ytRemoveBgmLabel && ytRemoveBgmHint) {
+      if (!caps.available) {
+        youtubeRemoveBgm.checked = false;
+        youtubeRemoveBgm.disabled = true;
+        ytRemoveBgmLabel.classList.add("is-disabled");
+        ytRemoveBgmHint.textContent = "本机未安装 demucs（可选：pip install demucs），已自动跳过此功能";
+      } else {
+        youtubeRemoveBgm.disabled = false;
+        ytRemoveBgmLabel.classList.remove("is-disabled");
+        if (caps.has_gpu) {
+          ytRemoveBgmHint.textContent = `已检测到 ${caps.device.toUpperCase()} 加速；保持关闭时导入零耗时，点击单字将自动局部去 BGM`;
+        } else {
+          ytRemoveBgmHint.textContent = "本机为纯 CPU，建议保持关闭以节省性能（如机器性能不足可不使用）";
+        }
+      }
+    }
+
+    // 2. YouTube video bar "去 BGM" toggle button
+    if (ytCleanWordBtn && ytCleanWordSep) {
+      const showBtn = isEpisodeYouTube() && (hasBakedVocals || caps.available);
+      ytCleanWordBtn.classList.toggle("hidden", !showBtn);
+      ytCleanWordSep.classList.toggle("hidden", !showBtn);
+      if (showBtn) {
+        if (hasBakedVocals) {
+          ytCleanWordBtn.textContent = "已去 BGM";
+          ytCleanWordBtn.classList.add("active", "is-baked");
+          ytCleanWordBtn.title = "本视频已在导入时完成整轨纯人声分离，单字试听无背景音乐";
+        } else {
+          const on = isCleanWordBgmEnabled();
+          ytCleanWordBtn.textContent = on ? "单字去 BGM" : "去 BGM";
+          ytCleanWordBtn.classList.toggle("active", on);
+          ytCleanWordBtn.classList.remove("is-baked");
+          ytCleanWordBtn.title = on
+            ? `已开启：点击单个单词时按需局部去背景音乐 (${caps.device.toUpperCase()})，点击可关闭`
+            : `已关闭：点击单个单词直接播放原音轨（机器性能不足时建议关闭），点击可开启`;
+        }
+      }
+    }
+  }
+
+  async function fetchCapabilities() {
+    try {
+      const resp = await fetch("/api/capabilities");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data && data.demucs) {
+        state.demucsCaps = data.demucs;
+        syncDemucsUi();
+      }
+    } catch (_) {}
+  }
+
+  function clearCleanWordClipCache() {
+    cleanWordClipCache.forEach((url) => {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    });
+    cleanWordClipCache.clear();
+  }
 
   function preloadWordClipAudio(epId) {
     stopWordClip();
+    clearCleanWordClipCache();
     if (!epId) {
       wordClip.epId = null;
       wordClipAudio.removeAttribute("src");
@@ -788,7 +871,7 @@
   function clearAuditioningWordClass() {
     if (wordClip.wordId !== null) {
       document.querySelectorAll(`.p-word[data-word-id="${wordClip.wordId}"]`).forEach((el) => {
-        el.classList.remove("is-auditioning");
+        el.classList.remove("is-auditioning", "is-auditioning-loading");
       });
       wordClip.wordId = null;
     }
@@ -796,6 +879,10 @@
 
   function stopWordClip() {
     wordClip.seq++;
+    if (wordClip.abortCtrl) {
+      try { wordClip.abortCtrl.abort(); } catch (_) {}
+      wordClip.abortCtrl = null;
+    }
     if (wordClip.intervalId) {
       clearInterval(wordClip.intervalId);
       wordClip.intervalId = null;
@@ -808,31 +895,21 @@
       wordClipAudio.muted = true;
       wordClipAudio.pause();
     } catch (_) {}
+    try {
+      cleanWordClipAudio.pause();
+    } catch (_) {}
     clearAuditioningWordClass();
   }
 
-  function playWordSnippet(w) {
-    const ep = state.episode;
-    if (!ep || !w || !Number.isFinite(w.start) || !Number.isFinite(w.end)) return;
-
-    // Pause main playback at its exact current position if running so the snippet is crystal clear
-    if (state.isReplayingPractice) {
-      stopPracticeReplay(false);
-    }
-    if (!isMediaPaused()) {
-      mediaPause();
-    }
-
-    stopWordClip();
-    const mySeq = ++wordClip.seq;
-
+  function playRawWordSnippet(w, ep, mySeq, rate) {
+    if (wordClip.seq !== mySeq) return;
     if (wordClip.epId !== ep.id) {
       wordClip.epId = ep.id;
-      wordClipAudio.src = `/api/episodes/${encodeURIComponent(ep.id)}/audio?clip=1`;
+      const vocalsQs = ep.has_vocals ? "&vocals=1" : "";
+      wordClipAudio.src = `/api/episodes/${encodeURIComponent(ep.id)}/audio?clip=1${vocalsQs}`;
       wordClipAudio.load();
     }
 
-    const rate = clamp(getCurrentPlaybackRate() || 1.0, 0.25, 1.5);
     const prevW = w.id > 0 ? ep.words[w.id - 1] : null;
     const nextW = ep.words[w.id + 1] || null;
 
@@ -861,8 +938,8 @@
     wordClipAudio.volume = 1.0;
     wordClipAudio.muted = false;
 
-    wordClip.wordId = w.id;
     document.querySelectorAll(`.p-word[data-word-id="${w.id}"]`).forEach((el) => {
+      el.classList.remove("is-auditioning-loading");
       el.classList.add("is-auditioning");
     });
 
@@ -902,6 +979,99 @@
     } else {
       wordClipAudio.addEventListener("loadedmetadata", beginPlay, { once: true });
     }
+  }
+
+  function playCleanWordBlob(blobUrl, w, mySeq, rate) {
+    if (wordClip.seq !== mySeq) return;
+    document.querySelectorAll(`.p-word[data-word-id="${w.id}"]`).forEach((el) => {
+      el.classList.remove("is-auditioning-loading");
+      el.classList.add("is-auditioning");
+    });
+    cleanWordClipAudio.src = blobUrl;
+    cleanWordClipAudio.defaultPlaybackRate = rate;
+    cleanWordClipAudio.playbackRate = rate;
+    cleanWordClipAudio.volume = 1.0;
+    cleanWordClipAudio.muted = false;
+    cleanWordClipAudio.onended = () => {
+      if (wordClip.seq === mySeq) stopWordClip();
+    };
+    const p = cleanWordClipAudio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => {
+        if (wordClip.seq === mySeq) stopWordClip();
+      });
+    }
+  }
+
+  function playWordSnippet(w) {
+    const ep = state.episode;
+    if (!ep || !w || !Number.isFinite(w.start) || !Number.isFinite(w.end)) return;
+
+    // Pause main playback at its exact current position if running so the snippet is crystal clear
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(false);
+    }
+    if (!isMediaPaused()) {
+      mediaPause();
+    }
+
+    stopWordClip();
+    const mySeq = ++wordClip.seq;
+    const rate = clamp(getCurrentPlaybackRate() || 1.0, 0.25, 1.5);
+    wordClip.wordId = w.id;
+
+    // For YouTube episodes: use pre-separated vocals OR on-demand local Demucs BGM removal when enabled
+    const wantClean = isEpisodeYouTube() && (Boolean(ep.has_vocals) || isCleanWordBgmEnabled());
+    if (!wantClean) {
+      playRawWordSnippet(w, ep, mySeq, rate);
+      return;
+    }
+
+    const cacheKey = `${ep.id}:${w.id}`;
+    if (cleanWordClipCache.has(cacheKey)) {
+      playCleanWordBlob(cleanWordClipCache.get(cacheKey), w, mySeq, rate);
+      return;
+    }
+
+    // Exact clean word boundaries (natural WAV EOF -> zero pause-latency bleed!)
+    const prevW = w.id > 0 ? ep.words[w.id - 1] : null;
+    const nextW = ep.words[w.id + 1] || null;
+    const rawStart = Math.max(0, w.start - 0.015);
+    const clipStart = prevW && prevW.end <= w.start ? Math.max(rawStart, prevW.end) : rawStart;
+    const rawEnd = Math.max(w.end + 0.015, w.start + 0.08);
+    const clipEnd = nextW && nextW.start >= w.end
+      ? Math.max(w.end, Math.min(rawEnd, nextW.start - 0.008))
+      : rawEnd;
+
+    document.querySelectorAll(`.p-word[data-word-id="${w.id}"]`).forEach((el) => {
+      el.classList.add("is-auditioning-loading");
+    });
+
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    wordClip.abortCtrl = ctrl;
+    const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+
+    fetch(
+      `/api/episodes/${encodeURIComponent(ep.id)}/word-clip?start=${clipStart.toFixed(3)}&end=${clipEnd.toFixed(3)}`,
+      ctrl ? { signal: ctrl.signal } : undefined
+    )
+      .then((resp) => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return resp.blob();
+      })
+      .then((blob) => {
+        if (abortTimer) clearTimeout(abortTimer);
+        if (wordClip.seq !== mySeq) return;
+        const blobUrl = URL.createObjectURL(blob);
+        cleanWordClipCache.set(cacheKey, blobUrl);
+        playCleanWordBlob(blobUrl, w, mySeq, rate);
+      })
+      .catch(() => {
+        if (abortTimer) clearTimeout(abortTimer);
+        if (wordClip.seq !== mySeq) return;
+        // Seamless fallback to raw local audio if Demucs is unavailable or timed out
+        playRawWordSnippet(w, ep, mySeq, rate);
+      });
   }
 
   // ------------------------------------------------------------------------
@@ -3969,6 +4139,7 @@
       state.transcriptOnlyMarked = false;
       loadEpisodeMarks(epId);
       saveSettings();
+      syncDemucsUi();
       renderTranscriptDrawer();
       renderCatalogSidebar();
       renderStageLines(true);
@@ -3981,17 +4152,22 @@
     }
   }
 
-  async function startImportYouTube(url) {
+  async function startImportYouTube(url, removeBgm = false) {
     url = (url || "").trim();
     if (!url) return;
 
-    showJobProgress("正在解析 YouTube 链接并检查本地缓存...", 0.03);
+    showJobProgress(
+      removeBgm
+        ? "正在解析 YouTube 链接（将执行 Demucs 整轨去背景音乐）..."
+        : "正在解析 YouTube 链接并检查本地缓存...",
+      0.03
+    );
 
     try {
       const resp = await fetch("/api/import/youtube", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, remove_bgm: Boolean(removeBgm) }),
       });
       const data = await resp.json();
       if (!resp.ok) {
@@ -4226,6 +4402,7 @@
       practiceAudioMode: state.practiceAudioMode,
       playbackRate: state.preferredAudioRate || parseFloat(speedSelect.value) || 1.0,
       ytSize: state.ytSize,
+      ytCleanWordBgm: state.ytCleanWordBgm,
       sidebarCollapsed: state.sidebarCollapsed,
       catalogFilter: state.catalogFilter,
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
@@ -4316,6 +4493,11 @@
 
     if (typeof cfg.ytSize === "string" && ["sm", "md", "lg", "hide"].includes(cfg.ytSize)) {
       setYouTubeSize(cfg.ytSize, false);
+    }
+
+    if (typeof cfg.ytCleanWordBgm === "boolean") {
+      state.ytCleanWordBgm = cfg.ytCleanWordBgm;
+      syncDemucsUi();
     }
 
     if (typeof cfg.sidebarCollapsed === "boolean") {
@@ -4590,6 +4772,7 @@
   if (youtubeToggleBtn && youtubeModal) {
     youtubeToggleBtn.addEventListener("click", () => {
       closeAllOverlays();
+      syncDemucsUi();
       youtubeModal.classList.remove("hidden");
       if (youtubeUrlInput) {
         setTimeout(() => youtubeUrlInput.focus(), 40);
@@ -4600,13 +4783,32 @@
     youtubeForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const url = (youtubeUrlInput && youtubeUrlInput.value || "").trim();
+      const removeBgm = Boolean(youtubeRemoveBgm && !youtubeRemoveBgm.disabled && youtubeRemoveBgm.checked);
       if (!url) {
         showToast("请输入有效的 YouTube 视频链接", true);
         return;
       }
       closeAllOverlays();
       youtubeForm.reset();
-      await startImportYouTube(url);
+      await startImportYouTube(url, removeBgm);
+    });
+  }
+  if (ytCleanWordBtn) {
+    ytCleanWordBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (state.episode && state.episode.has_vocals) {
+        showToast("当前视频已在导入时完成整轨纯人声分离");
+        return;
+      }
+      const nextVal = !isCleanWordBgmEnabled();
+      state.ytCleanWordBgm = nextVal;
+      syncDemucsUi();
+      saveSettings();
+      showToast(
+        nextVal
+          ? "已开启单字试听按需去背景音乐（Demucs）"
+          : "已关闭单字去背景音乐（直接播放原音轨）"
+      );
     });
   }
   if (youtubeStageWrap) {
@@ -4766,7 +4968,8 @@
       loadEpisode(target.id);
     }
 
-    // 4. Fetch latest NPR catalog in the background without blocking local playback or "已下载"
+    // 4. Fetch latest NPR catalog & optional Demucs capabilities in the background
+    fetchCapabilities();
     refreshCatalog(false);
   })();
 })();

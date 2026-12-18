@@ -234,6 +234,8 @@
                 <button class="yt-size-btn active" data-ytsize="md" title="中窗视频">中窗</button>
                 <button class="yt-size-btn" data-ytsize="lg" title="大窗视频">大窗</button>
                 <button class="yt-size-btn" data-ytsize="hide" title="仅隐藏视频画面，继续同步播放">隐藏画面</button>
+                <span id="ytCleanWordSep" class="yt-bar-sep hidden"></span>
+                <button id="ytCleanWordBtn" class="yt-clean-btn hidden" title="点击单字试听时按需局部去除背景音乐（Demucs）">去 BGM</button>
               </div>
             </div>
 
@@ -373,6 +375,13 @@
               spellcheck="false"
               required
             />
+          </label>
+          <label id="ytRemoveBgmLabel" class="modal-checkbox">
+            <input id="youtubeRemoveBgm" type="checkbox" />
+            <span>
+              <strong>导入时整轨去除背景音乐</strong>（Demucs 离线人声分离，默认关闭）
+              <small id="ytRemoveBgmHint">关闭时导入零额外耗时，点击单字仍可按需局部去 BGM</small>
+            </span>
           </label>
           <p class="modal-hint">将仅下载轻量化音轨与英文字幕用于本地音节对齐与音高分析，视频画面直接通过内嵌 YouTube 播放器同步播放。</p>
           <div class="modal-actions">

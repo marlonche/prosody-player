@@ -1453,6 +1453,15 @@ def analyze_episode(
     if not meta_path.exists() or not audio_path.exists():
         raise FileNotFoundError(f"Missing meta.json or audio file in {ep_dir}")
 
+    # Prefer pre-separated clean vocals track (when user enabled BGM removal) for alignment & F0
+    vocals_path = None
+    for ext in ("m4a", "mp3", "wav", "ogg"):
+        vcand = ep_dir / f"vocals.{ext}"
+        if vcand.exists():
+            vocals_path = vcand
+            break
+    analysis_audio_path = vocals_path or audio_path
+
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     turns = meta.get("turns") or []
 
@@ -1488,8 +1497,8 @@ def analyze_episode(
         raise ValueError("No spoken words found in transcript.")
 
     if progress_cb:
-        progress_cb("正在解码音频波形 (16kHz)...", 0.31)
-    samples = load_audio_16k(audio_path)
+        progress_cb("正在解码音频波形 (16kHz)...", 0.56 if vocals_path else 0.31)
+    samples = load_audio_16k(analysis_audio_path)
     duration = len(samples) / SAMPLE_RATE
 
     emissions, vocab, frame_dur = compute_ctc_emissions(samples, progress_cb=progress_cb)
@@ -1521,6 +1530,7 @@ def analyze_episode(
         "source_url": meta.get("source_url") or "",
         "story_url": meta.get("story_url") or "",
         "audio_file": audio_path.name,
+        "has_vocals": vocals_path is not None,
         "duration": round(duration, 3),
         "word_count": len(words_out),
         "line_count": len(lines_out),

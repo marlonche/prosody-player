@@ -142,14 +142,80 @@ async def handle_get_prosody(request: web.Request) -> web.Response:
     )
 
 
-async def handle_get_audio(request: web.Request) -> web.StreamResponse:
-    ep_id = request.match_info["ep_id"]
-    ep_dir = _safe_episode_dir(ep_id)
+def _find_episode_audio(ep_dir: Path, prefer_vocals: bool = False) -> Path | None:
+    if prefer_vocals:
+        for name in ("vocals.m4a", "vocals.mp3", "vocals.wav", "vocals.ogg"):
+            cand = ep_dir / name
+            if cand.exists():
+                return cand
     for name in ("audio.mp3", "audio.m4a", "audio.webm", "audio.opus", "audio.wav", "audio.ogg", "audio.flac"):
         cand = ep_dir / name
         if cand.exists():
-            return web.FileResponse(cand)
+            return cand
+    return None
+
+
+async def handle_get_audio(request: web.Request) -> web.StreamResponse:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    prefer_vocals = request.query.get("vocals", "0") in ("1", "true", "yes")
+    cand = _find_episode_audio(ep_dir, prefer_vocals=prefer_vocals)
+    if cand is not None:
+        return web.FileResponse(cand)
     raise web.HTTPNotFound(text="Audio file not found")
+
+
+async def handle_get_word_clip(request: web.Request) -> web.Response:
+    """Return a clean vocal WAV clip for a single clicked word (pre-separated vocals or on-demand Demucs)."""
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    try:
+        start = float(request.query.get("start", "0"))
+        end = float(request.query.get("end", "0"))
+    except ValueError:
+        raise web.HTTPBadRequest(text="Invalid start/end query params")
+
+    if end <= start or end - start > 5.0:
+        raise web.HTTPBadRequest(text="Invalid word clip duration")
+
+    vocals_cand = None
+    for name in ("vocals.m4a", "vocals.mp3", "vocals.wav", "vocals.ogg"):
+        c = ep_dir / name
+        if c.exists():
+            vocals_cand = c
+            break
+
+    from vocal_separator import (
+        extract_clean_word_wav,
+        extract_raw_word_wav,
+        is_demucs_installed,
+    )
+
+    if vocals_cand is not None:
+        wav_bytes = await asyncio.to_thread(extract_raw_word_wav, vocals_cand, start, end)
+        return web.Response(
+            body=wav_bytes,
+            content_type="audio/wav",
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    raw_audio = _find_episode_audio(ep_dir, prefer_vocals=False)
+    if raw_audio is None:
+        raise web.HTTPNotFound(text="Audio file not found")
+
+    if not is_demucs_installed():
+        return web.json_response({"error": "demucs not installed"}, status=503)
+
+    try:
+        wav_bytes = await asyncio.to_thread(extract_clean_word_wav, raw_audio, start, end)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=503)
+
+    return web.Response(
+        body=wav_bytes,
+        content_type="audio/wav",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 async def handle_get_transcript(request: web.Request) -> web.StreamResponse:
@@ -304,6 +370,7 @@ async def handle_import_youtube(request: web.Request) -> web.Response:
 
     url = (payload.get("url") or "").strip()
     force = bool(payload.get("force", False))
+    remove_bgm = bool(payload.get("remove_bgm", False))
 
     try:
         video_id = parse_youtube_id(url)
@@ -312,7 +379,8 @@ async def handle_import_youtube(request: web.Request) -> web.Response:
 
     ep_id = f"yt-{video_id}"
     ep_dir = _safe_episode_dir(ep_id)
-    if not force and (ep_dir / "prosody.json").exists():
+    has_vocals = any((ep_dir / f"vocals.{ext}").exists() for ext in ("m4a", "mp3", "wav", "ogg"))
+    if not force and (ep_dir / "prosody.json").exists() and (not remove_bgm or has_vocals):
         return web.json_response(
             {
                 "cached": True,
@@ -346,7 +414,20 @@ async def handle_import_youtube(request: web.Request) -> web.Response:
             _update_job(job_id, message=msg, progress=round(float(prog), 3))
 
         try:
-            fetch_youtube_episode(url, DATA_DIR, progress_cb=cb)
+            # Skip re-downloading if audio & meta already exist and user only requested BGM removal
+            raw_audio = _find_episode_audio(ep_dir, prefer_vocals=False)
+            if force or raw_audio is None or not (ep_dir / "meta.json").exists():
+                fetch_youtube_episode(url, DATA_DIR, progress_cb=cb)
+                raw_audio = _find_episode_audio(ep_dir, prefer_vocals=False)
+
+            if remove_bgm and raw_audio is not None:
+                from vocal_separator import is_demucs_installed, separate_full_vocals
+
+                if is_demucs_installed():
+                    separate_full_vocals(raw_audio, ep_dir / "vocals.m4a", progress_cb=cb)
+                else:
+                    cb("未安装 demucs，跳过整轨去背景音乐，继续对齐...", 0.30)
+
             _run_analyze_episode(ep_dir, progress_cb=cb)
             _update_job(
                 job_id,
@@ -541,6 +622,13 @@ async def handle_health(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def handle_capabilities(request: web.Request) -> web.Response:
+    from vocal_separator import get_vocal_capabilities
+
+    demucs_cap = await asyncio.to_thread(get_vocal_capabilities)
+    return web.json_response({"demucs": demucs_cap})
+
+
 @web.middleware
 async def no_cache_ui_middleware(request: web.Request, handler):
     resp = await handler(request)
@@ -559,6 +647,7 @@ def create_app() -> web.Application:
     app.router.add_get("/", handle_index)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     app.router.add_get("/api/health", handle_health)
+    app.router.add_get("/api/capabilities", handle_capabilities)
     app.router.add_get("/api/settings", handle_get_settings)
     app.router.add_put("/api/settings", handle_put_settings)
     app.router.add_get("/api/dict", handle_dict_lookup)
@@ -566,6 +655,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/episodes", handle_list_episodes)
     app.router.add_get("/api/episodes/{ep_id}/prosody", handle_get_prosody)
     app.router.add_get("/api/episodes/{ep_id}/audio", handle_get_audio)
+    app.router.add_get("/api/episodes/{ep_id}/word-clip", handle_get_word_clip)
     app.router.add_get("/api/episodes/{ep_id}/transcript", handle_get_transcript)
     app.router.add_get("/api/episodes/{ep_id}/marks", handle_get_marks)
     app.router.add_put("/api/episodes/{ep_id}/marks", handle_put_marks)

@@ -799,6 +799,73 @@ html, body {
   background: rgba(255, 78, 69, 0.2);
   color: #ff9c97;
 }
+.yt-bar-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-subtle);
+  margin: 0 3px;
+}
+.yt-clean-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: all 0.14s;
+  white-space: nowrap;
+}
+.yt-clean-btn:hover {
+  color: var(--text-primary);
+}
+.yt-clean-btn.active {
+  background: rgba(92, 225, 230, 0.18);
+  color: var(--cyan);
+}
+.yt-clean-btn.is-baked {
+  background: rgba(107, 229, 164, 0.16);
+  color: var(--mint);
+  cursor: default;
+}
+
+.modal-checkbox {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+.modal-checkbox input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.modal-checkbox span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.modal-checkbox strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.modal-checkbox small {
+  font-size: 11.2px;
+  color: var(--text-muted);
+}
+.modal-checkbox.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 .modal-hint {
   margin: -4px 0 0;
@@ -1181,6 +1248,15 @@ html, body {
   background: rgba(92, 225, 230, 0.16);
   box-shadow: 0 0 0 1px rgba(92, 225, 230, 0.45), 0 0 16px rgba(92, 225, 230, 0.28);
   color: #ffffff;
+}
+.p-word.is-auditioning-loading {
+  background: rgba(92, 225, 230, 0.10);
+  box-shadow: 0 0 0 1px rgba(92, 225, 230, 0.35);
+  animation: wordClipPulse 0.7s ease-in-out infinite alternate;
+}
+@keyframes wordClipPulse {
+  from { opacity: 0.72; }
+  to { opacity: 1; }
 }
 
 /* Precision Character Cell:
