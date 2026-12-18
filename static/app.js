@@ -168,6 +168,7 @@
     markedWords: new Set(),     // word IDs marked green in current episode
     hoveredWord: null,
     transcriptOnlyMarked: false,
+    episodeProgress: {},        // { [epId]: { time: number, updatedAt: number } }
   };
 
   // Embedded YouTube IFrame Player API runtime controller
@@ -178,6 +179,7 @@
     ready: false,
     videoId: null,
     pendingVideoId: null,
+    pendingStartSeconds: 0,
     playerState: -1, // -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
     rawTime: 0,
     rawPerfMs: 0,
@@ -557,13 +559,15 @@
     showToast(reasonMsg || "YouTube 画面无法嵌入，已自动切换为本地音轨播放");
   }
 
-  async function loadYouTubePlayer(videoId) {
+  async function loadYouTubePlayer(videoId, startSeconds = 0) {
     if (!videoId) return;
+    const initSec = Math.max(0, Number.isFinite(startSeconds) ? startSeconds : 0);
     yt.videoId = videoId;
     yt.pendingVideoId = videoId;
-    yt.rawTime = 0;
+    yt.pendingStartSeconds = initSec;
+    yt.rawTime = initSec;
     yt.rawPerfMs = 0;
-    yt.lastKnownTime = 0;
+    yt.lastKnownTime = initSec;
     yt.playerState = -1;
     yt.supportedRates = [...YT_DEFAULT_RATES];
     yt.captionsClearedForVideoId = null;
@@ -576,7 +580,7 @@
       }
 
       if (yt.player && yt.ready && typeof yt.player.cueVideoById === "function") {
-        yt.player.cueVideoById({ videoId, startSeconds: 0 });
+        yt.player.cueVideoById({ videoId, startSeconds: initSec });
         syncSpeedOptionsForMedia(false);
         applyPracticeAudioConfig();
         return;
@@ -599,6 +603,7 @@
           playsinline: 1,
           iv_load_policy: 3,
           cc_load_policy: 0,
+          start: Math.floor(initSec),
           enablejsapi: 1,
           origin: window.location.origin,
         },
@@ -609,8 +614,13 @@
               stopYouTubePlayer();
               return;
             }
-            if (yt.pendingVideoId && yt.pendingVideoId !== videoId && typeof yt.player.cueVideoById === "function") {
-              yt.player.cueVideoById({ videoId: yt.pendingVideoId, startSeconds: 0 });
+            const targetVid = yt.pendingVideoId || videoId;
+            const targetSec = yt.pendingStartSeconds || 0;
+            if (
+              typeof yt.player.cueVideoById === "function" &&
+              (targetVid !== videoId || targetSec > 0.2)
+            ) {
+              yt.player.cueVideoById({ videoId: targetVid, startSeconds: targetSec });
             }
             try {
               const avail = yt.player.getAvailablePlaybackRates();
@@ -688,6 +698,9 @@
                 stopPracticeTakeRecorder(true);
                 updateMicHudIdle();
               }
+              if (state.episode) {
+                saveEpisodeProgress(state.episode.id, yt.lastKnownTime, true);
+              }
               updatePlayIcons();
               tick();
             } else if (st === 0) {
@@ -697,6 +710,9 @@
                 practice.lastTickPerfMs = 0;
                 stopPracticeTakeRecorder(true);
                 updateMicHudIdle();
+              }
+              if (state.episode && !state.loopLine) {
+                saveEpisodeProgress(state.episode.id, 0, true);
               }
               updatePlayIcons();
               if (state.loopLine && state.episode) {
@@ -1202,6 +1218,99 @@
         // Seamless fallback to raw local audio if Demucs is unavailable or timed out
         playRawWordSnippet(w, ep, mySeq, rate);
       });
+  }
+
+  // ------------------------------------------------------------------------
+  // Per-Episode Playback Progress Persistence (localStorage + data/_progress.json)
+  // ------------------------------------------------------------------------
+  const PROGRESS_KEY = "prosody_progress_v1";
+  let lastProgressSaveMs = 0;
+
+  function loadProgressFromLocalStorage() {
+    try {
+      const raw = localStorage.getItem(PROGRESS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          state.episodeProgress = parsed;
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function syncProgressFromServer() {
+    try {
+      const resp = await fetch("/api/progress");
+      if (!resp.ok) return;
+      const srv = await resp.json();
+      if (!srv || typeof srv !== "object") return;
+      let changed = false;
+      Object.entries(srv).forEach(([epId, rec]) => {
+        if (!rec || typeof rec !== "object") return;
+        const srvTime = Number(rec.updatedAt || 0);
+        const loc = state.episodeProgress[epId];
+        const locTime = Number((loc && loc.updatedAt) || 0);
+        if (!loc || srvTime >= locTime) {
+          state.episodeProgress[epId] = {
+            time: Math.max(0, Number(rec.time || 0)),
+            updatedAt: srvTime,
+          };
+          changed = true;
+        }
+      });
+      if (changed) {
+        try {
+          localStorage.setItem(PROGRESS_KEY, JSON.stringify(state.episodeProgress));
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  function getSavedEpisodeProgress(epId, duration = 0) {
+    const rec = state.episodeProgress && state.episodeProgress[epId];
+    const t = rec ? Number(rec.time || 0) : 0;
+    if (!Number.isFinite(t) || t < 0.2) return 0;
+    if (duration > 5 && t >= duration - 1.5) return 0;
+    return duration > 0 ? clamp(t, 0, Math.max(0, duration - 0.5)) : t;
+  }
+
+  function saveEpisodeProgress(epId, timeSec, immediate = false, keepalive = false) {
+    if (!epId) return;
+    const now = Date.now();
+    if (!immediate && now - lastProgressSaveMs < 1800) return;
+    lastProgressSaveMs = now;
+
+    const dur = state.episode && state.episode.id === epId ? (state.episode.duration || 0) : 0;
+    let cleanT = Math.max(0, Number.isFinite(timeSec) ? timeSec : 0);
+    if (dur > 5 && cleanT >= dur - 1.5) {
+      cleanT = 0;
+    }
+    cleanT = Math.round(cleanT * 100) / 100;
+
+    state.episodeProgress[epId] = { time: cleanT, updatedAt: now };
+    try {
+      localStorage.setItem(PROGRESS_KEY, JSON.stringify(state.episodeProgress));
+    } catch (_) {}
+
+    fetch("/api/progress", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ episode_id: epId, time: cleanT, updatedAt: now }),
+      keepalive: Boolean(keepalive),
+    }).catch(() => {});
+  }
+
+  function deleteEpisodeProgress(epId) {
+    if (!epId) return;
+    delete state.episodeProgress[epId];
+    try {
+      localStorage.setItem(PROGRESS_KEY, JSON.stringify(state.episodeProgress));
+    } catch (_) {}
+    fetch("/api/progress", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ episode_id: epId, delete: true }),
+    }).catch(() => {});
   }
 
   // ------------------------------------------------------------------------
@@ -3181,6 +3290,9 @@
 
       syncWordHighlight(curT);
       drawTimeline(curT);
+      if (!isMediaPaused()) {
+        saveEpisodeProgress(state.episode.id, curT, false);
+      }
     }
 
     if (!isMediaPaused() && !state.isReplayingPractice) {
@@ -3900,6 +4012,7 @@
     syncWordHighlight(clamped, true);
     curTimeLabel.textContent = formatTime(clamped);
     drawTimeline(clamped);
+    saveEpisodeProgress(state.episode.id, clamped, true);
     if (autoPlay) {
       if (state.appMode === "speak") {
         startSpeakingPlay();
@@ -3966,6 +4079,7 @@
     syncWordHighlight(targetTime, true);
     curTimeLabel.textContent = formatTime(targetTime);
     drawTimeline(targetTime);
+    saveEpisodeProgress(state.episode.id, targetTime, true);
   }
 
   function updatePlayIcons() {
@@ -4145,8 +4259,9 @@
             const resp = await fetch(`/api/episodes/${encodeURIComponent(it.id)}`, { method: "DELETE" });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
-            // Clean up saved green word marks for this episode
+            // Clean up saved green word marks & playback progress for this episode
             try { localStorage.removeItem(marksStorageKey(it.id)); } catch (_) {}
+            deleteEpisodeProgress(it.id);
 
             // If deleting the currently open episode, cleanly stop playback & reset stage
             if (state.episode && state.episode.id === it.id) {
@@ -4209,6 +4324,12 @@
 
   async function loadEpisode(epId) {
     try {
+      // Flush the outgoing episode's exact playback position before switching!
+      if (state.episode && state.episode.id && state.episode.id !== epId) {
+        const prevT = state.isReplayingPractice ? practice.replay.savedMediaTime : getMediaTime();
+        saveEpisodeProgress(state.episode.id, prevT, true);
+      }
+
       const resp = await fetch(`/api/episodes/${encodeURIComponent(epId)}/prosody`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
@@ -4222,7 +4343,9 @@
       state.cleanWordBgm = false;
       state.speakerColors.clear();
       (data.speakers || []).forEach((sp) => getSpeakerColor(sp));
-      state.activeLineIdx = 0;
+
+      const resumeTime = getSavedEpisodeProgress(epId, data.duration || 0);
+      state.activeLineIdx = findLineIndexAtTime(resumeTime);
       state.renderedLineKey = "";
       state.twoLine = null;
 
@@ -4250,6 +4373,17 @@
           audioEl.preload = "auto";
           audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio?vocals=1`;
           audioEl.load();
+          if (resumeTime > 0.05) {
+            audioEl.addEventListener(
+              "loadedmetadata",
+              () => {
+                if (state.episode && state.episode.id === epId) {
+                  try { audioEl.currentTime = resumeTime; } catch (_) {}
+                }
+              },
+              { once: true }
+            );
+          }
         } else {
           audioEl.removeAttribute("src");
           audioEl.load();
@@ -4257,7 +4391,7 @@
         // Disable unsupported playback speeds for YouTube right away
         syncSpeedOptionsForMedia(true);
         applyPracticeAudioConfig();
-        loadYouTubePlayer(data.youtube_id);
+        loadYouTubePlayer(data.youtube_id, resumeTime);
       } else {
         if (youtubeStageWrap) {
           youtubeStageWrap.classList.add("hidden");
@@ -4271,6 +4405,20 @@
         audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio${vocalsQs}`;
         audioEl.load();
         applyPlaybackRate(targetRate);
+        if (resumeTime > 0.05) {
+          audioEl.addEventListener(
+            "loadedmetadata",
+            () => {
+              if (state.episode && state.episode.id === epId && !isUsingYouTube()) {
+                try { audioEl.currentTime = resumeTime; } catch (_) {}
+                syncWordHighlight(resumeTime, true);
+                curTimeLabel.textContent = formatTime(resumeTime);
+                drawTimeline(resumeTime);
+              }
+            },
+            { once: true }
+          );
+        }
       }
 
       epTitle.textContent = data.title || epId;
@@ -4290,7 +4438,7 @@
       }
 
       durTimeLabel.textContent = formatTime(data.duration || 0);
-      curTimeLabel.textContent = "0:00";
+      curTimeLabel.textContent = formatTime(resumeTime);
 
       state.transcriptOnlyMarked = false;
       loadEpisodeMarks(epId);
@@ -4299,10 +4447,14 @@
       renderTranscriptDrawer();
       renderCatalogSidebar();
       renderStageLines(true);
-      drawTimeline(0);
+      syncWordHighlight(resumeTime, true);
+      drawTimeline(resumeTime);
       updatePlayIcons();
       // Re-measure after YouTube panel visibility changes
-      requestAnimationFrame(() => renderStageLines(true));
+      requestAnimationFrame(() => {
+        renderStageLines(true);
+        syncWordHighlight(resumeTime, true);
+      });
     } catch (err) {
       showToast("加载节目失败: " + err.message, true);
     }
@@ -4874,6 +5026,9 @@
       stopPracticeTakeRecorder(true);
       updateMicHudIdle();
     }
+    if (state.episode) {
+      saveEpisodeProgress(state.episode.id, audioEl.currentTime || 0, true);
+    }
     updatePlayIcons();
     tick();
   });
@@ -4883,6 +5038,9 @@
       practice.lastTickPerfMs = 0;
       stopPracticeTakeRecorder(true);
       updateMicHudIdle();
+    }
+    if (state.episode && !state.loopLine) {
+      saveEpisodeProgress(state.episode.id, 0, true);
     }
     updatePlayIcons();
     if (state.loopLine && state.episode) {
@@ -5083,11 +5241,22 @@
     new ResizeObserver(scheduleRefit).observe(stageCanvasWrap);
   }
 
+  // Persist current episode position on tab close / Cmd+R refresh
+  const flushCurrentProgressOnLeave = () => {
+    if (state.episode && state.episode.id) {
+      const t = state.isReplayingPractice ? practice.replay.savedMediaTime : getMediaTime();
+      saveEpisodeProgress(state.episode.id, t, true, true);
+    }
+  };
+  window.addEventListener("pagehide", flushCurrentProgressOnLeave);
+  window.addEventListener("beforeunload", flushCurrentProgressOnLeave);
+
   // ------------------------------------------------------------------------
   // Bootstrap
   // ------------------------------------------------------------------------
   (async function init() {
     // 1. Synchronous restore from localStorage (zero flicker)
+    loadProgressFromLocalStorage();
     let localCfg = null;
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
@@ -5114,9 +5283,11 @@
       }
     } catch (_) {}
 
-    // 3. Load local downloaded episodes IMMEDIATELY (<10ms) so "已下载" & last episode open
-    //    instantly without waiting for NPR network requests!
-    const localItems = await loadLocalCachedEpisodes();
+    // 3. Load local downloaded episodes & merge server-side playback progress before opening
+    const [localItems] = await Promise.all([
+      loadLocalCachedEpisodes(),
+      syncProgressFromServer(),
+    ]);
     const preferred = state.lastEpisodeId
       ? localItems.find((e) => e.id === state.lastEpisodeId)
       : null;

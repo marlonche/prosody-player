@@ -547,6 +547,58 @@ async def handle_upload_local(request: web.Request) -> web.Response:
 
 
 SETTINGS_PATH = DATA_DIR / "_settings.json"
+PROGRESS_PATH = DATA_DIR / "_progress.json"
+_PROGRESS_LOCK = threading.Lock()
+
+
+def _read_progress_map() -> dict:
+    if PROGRESS_PATH.exists():
+        try:
+            data = json.loads(PROGRESS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+async def handle_get_progress(request: web.Request) -> web.Response:
+    with _PROGRESS_LOCK:
+        data = _read_progress_map()
+    return web.json_response(data)
+
+
+async def handle_put_progress(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Expected JSON object")
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON object")
+
+    ep_id = (payload.get("episode_id") or "").strip()
+    if not ep_id or not re.fullmatch(r"[A-Za-z0-9._\-]{1,128}", ep_id):
+        raise web.HTTPBadRequest(text="Invalid episode_id")
+
+    delete_flag = bool(payload.get("delete", False))
+    try:
+        pos = max(0.0, float(payload.get("time", 0.0)))
+    except Exception:
+        pos = 0.0
+    updated_at = int(payload.get("updatedAt") or time.time() * 1000)
+
+    with _PROGRESS_LOCK:
+        cur = _read_progress_map()
+        if delete_flag:
+            cur.pop(ep_id, None)
+        else:
+            cur[ep_id] = {"time": round(pos, 2), "updatedAt": updated_at}
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_path = DATA_DIR / "_progress.json.tmp"
+        tmp_path.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(PROGRESS_PATH)
+
+    return web.json_response({"ok": True})
 
 
 async def handle_get_settings(request: web.Request) -> web.Response:
@@ -662,6 +714,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/capabilities", handle_capabilities)
     app.router.add_get("/api/settings", handle_get_settings)
     app.router.add_put("/api/settings", handle_put_settings)
+    app.router.add_get("/api/progress", handle_get_progress)
+    app.router.add_put("/api/progress", handle_put_progress)
     app.router.add_get("/api/dict", handle_dict_lookup)
     app.router.add_get("/api/npr/catalog", handle_npr_catalog)
     app.router.add_get("/api/episodes", handle_list_episodes)
