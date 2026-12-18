@@ -1767,6 +1767,11 @@ html, body {
   border-color: rgba(255, 190, 77, 0.45);
   color: var(--accent-bright);
 }
+.pill-toggle.vocals-toggle.active {
+  background: rgba(92, 225, 230, 0.16);
+  border-color: rgba(92, 225, 230, 0.5);
+  color: var(--cyan);
+}
 
 /* Word Hover Tooltip (Prosody Contour + Bilingual Concise Dictionary) */
 .word-tooltip {

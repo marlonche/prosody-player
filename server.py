@@ -454,6 +454,7 @@ async def handle_upload_local(request: web.Request) -> web.Response:
     reader = await request.multipart()
     title = ""
     transcript_text = ""
+    remove_bgm = False
     audio_bytes = bytearray()
     audio_ext = "mp3"
 
@@ -465,10 +466,13 @@ async def handle_upload_local(request: web.Request) -> web.Response:
             title = (await part.text()).strip()
         elif part.name == "transcript":
             transcript_text = (await part.text()).strip()
+        elif part.name == "remove_bgm":
+            val = (await part.text()).strip().lower()
+            remove_bgm = val in ("1", "true", "yes", "on")
         elif part.name == "audio":
             fname = part.filename or "audio.mp3"
             ext = Path(fname).suffix.lower().lstrip(".")
-            if ext in ("mp3", "wav", "m4a", "ogg", "flac", "mp4"):
+            if ext in ("mp3", "wav", "m4a", "ogg", "flac", "mp4", "webm", "opus"):
                 audio_ext = ext
             while True:
                 chunk = await part.read_chunk(65536)
@@ -525,6 +529,14 @@ async def handle_upload_local(request: web.Request) -> web.Response:
             _update_job(job_id, message=msg, progress=round(float(prog), 3))
 
         try:
+            if remove_bgm:
+                from vocal_separator import is_demucs_installed, separate_full_vocals
+
+                if is_demucs_installed():
+                    separate_full_vocals(audio_path, ep_dir / "vocals.m4a", progress_cb=cb)
+                else:
+                    cb("未安装 demucs，跳过整轨去背景音乐，继续对齐...", 0.30)
+
             _run_analyze_episode(ep_dir, progress_cb=cb)
             _update_job(job_id, status="done", progress=1.0, message="分析完成！")
         except Exception as exc:

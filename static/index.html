@@ -267,6 +267,7 @@
                 <button id="ribbonToggleBtn" class="pill-toggle active" title="显示音高曲线">音高曲线</button>
                 <button id="sylToggleBtn" class="pill-toggle" title="区分音节着色">音节着色</button>
                 <button id="flatCompareBtn" class="pill-toggle" title="切换为普通等宽等高排版进行对比 (F)">原样对比</button>
+                <button id="vocalsModeBtn" class="pill-toggle vocals-toggle hidden" title="连续播放时切换纯人声（去背景音）与原声（含背景音）">纯人声</button>
               </div>
             </div>
           </section>
@@ -411,6 +412,13 @@
           <label>
             对应英文文本（支持 <code>SPEAKER: text</code> 格式）
             <textarea id="uploadTranscript" rows="7" placeholder="粘贴英文文本..." required></textarea>
+          </label>
+          <label id="uploadRemoveBgmLabel" class="modal-checkbox">
+            <input id="uploadRemoveBgm" type="checkbox" />
+            <span>
+              <strong>上传时整轨去除背景音乐</strong>（Demucs 离线人声分离，默认关闭）
+              <small id="uploadRemoveBgmHint">开启后可在连续播放时随时一键切换「纯人声 / 原声」</small>
+            </span>
           </label>
           <div class="modal-actions">
             <button type="button" class="icon-btn" data-close="uploadModal">取消</button>

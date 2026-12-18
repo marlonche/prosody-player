@@ -60,6 +60,7 @@
   const ribbonToggleBtn = $("ribbonToggleBtn");
   const sylToggleBtn = $("sylToggleBtn");
   const flatCompareBtn = $("flatCompareBtn");
+  const vocalsModeBtn = $("vocalsModeBtn");
 
   const transportBar = $("transportBar");
   const timelineWrap = $("timelineWrap");
@@ -103,6 +104,9 @@
   const uploadTitle = $("uploadTitle");
   const uploadAudio = $("uploadAudio");
   const uploadTranscript = $("uploadTranscript");
+  const uploadRemoveBgm = $("uploadRemoveBgm");
+  const uploadRemoveBgmLabel = $("uploadRemoveBgmLabel");
+  const uploadRemoveBgmHint = $("uploadRemoveBgmHint");
 
   const listenModeBtn = $("listenModeBtn");
   const speakModeBtn = $("speakModeBtn");
@@ -160,6 +164,7 @@
     ytFallbackToAudio: false,
     ytSize: "md",               // "sm" | "md" | "lg" | "hide"
     ytCleanWordBgm: null,       // null = auto (on GPU/MPS only), true/false = explicit user toggle
+    playVocalsOnly: true,       // when episode.has_vocals is true: true = clean vocals, false = original BGM
     demucsCaps: { available: false, device: "cpu", has_gpu: false, recommended: false },
     preferredAudioRate: 1.0,
     markedWords: new Set(),     // word IDs marked green in current episode
@@ -222,6 +227,51 @@
 
   function isUsingYouTube() {
     return isEpisodeYouTube() && !state.ytFallbackToAudio;
+  }
+
+  function isYtVocalsSynced() {
+    return Boolean(isUsingYouTube() && state.episode && state.episode.has_vocals && state.playVocalsOnly);
+  }
+
+  function syncYtVocalsPlayback(curT, forceSnap = false) {
+    if (!isUsingYouTube()) return;
+    if (!isYtVocalsSynced()) {
+      if (!audioEl.paused) audioEl.pause();
+      audioEl.muted = true;
+      return;
+    }
+
+    const ep = state.episode;
+    if (!ep) return;
+    const baseRate = yt.activeRate || parseFloat(speedSelect.value) || 1.0;
+
+    if (yt.playerState === 1) {
+      if (audioEl.paused) {
+        if (audioEl.readyState >= 1) {
+          try { audioEl.currentTime = curT; } catch (_) {}
+          audioEl.defaultPlaybackRate = baseRate;
+          audioEl.playbackRate = baseRate;
+          applyPracticeAudioConfig();
+          audioEl.play().catch(() => {});
+        }
+      } else {
+        const drift = audioEl.currentTime - curT;
+        if (forceSnap || Math.abs(drift) > 0.16) {
+          try { audioEl.currentTime = curT; } catch (_) {}
+          audioEl.playbackRate = baseRate;
+        } else if (Math.abs(drift) > 0.035) {
+          // Gentle pitch-preserving micro-nudge to maintain tight lip-sync with YouTube video
+          audioEl.playbackRate = clamp(baseRate * (drift > 0 ? 0.96 : 1.04), 0.25, 1.5);
+        } else if (Math.abs(audioEl.playbackRate - baseRate) > 0.005) {
+          audioEl.playbackRate = baseRate;
+        }
+      }
+    } else {
+      if (!audioEl.paused) audioEl.pause();
+      if (forceSnap && audioEl.readyState >= 1) {
+        try { audioEl.currentTime = curT; } catch (_) {}
+      }
+    }
   }
 
   function getCurrentPlaybackRate() {
@@ -306,6 +356,7 @@
 
   function mediaPause() {
     if (isUsingYouTube()) {
+      if (!audioEl.paused) audioEl.pause();
       if (yt.player && yt.ready && typeof yt.player.pauseVideo === "function") {
         try {
           yt.player.pauseVideo();
@@ -326,6 +377,9 @@
         try {
           yt.player.seekTo(target, true);
         } catch (_) {}
+      }
+      if (isYtVocalsSynced() && audioEl.readyState >= 1) {
+        try { audioEl.currentTime = target; } catch (_) {}
       }
       return;
     }
@@ -462,6 +516,9 @@
 
   function stopYouTubePlayer() {
     yt.playerState = 2;
+    if (isYtVocalsSynced() && !audioEl.paused) {
+      audioEl.pause();
+    }
     if (yt.player && yt.ready && typeof yt.player.pauseVideo === "function") {
       try {
         yt.player.pauseVideo();
@@ -479,7 +536,8 @@
 
     syncSpeedOptionsForMedia(false);
     const rate = parseFloat(speedSelect.value) || state.preferredAudioRate || 1.0;
-    audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio`;
+    const vocalsQs = state.episode.has_vocals && state.playVocalsOnly ? "?vocals=1" : "";
+    audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio${vocalsQs}`;
     audioEl.load();
     applyPlaybackRate(rate);
     applyPracticeAudioConfig();
@@ -610,9 +668,11 @@
                 }
               }
               updatePlayIcons();
+              syncYtVocalsPlayback(yt.lastKnownTime, true);
               startTicker();
             } else if (st === 2) {
               // PAUSED
+              if (!audioEl.paused) audioEl.pause();
               try {
                 const cur = yt.player.getCurrentTime();
                 if (Number.isFinite(cur)) {
@@ -630,6 +690,7 @@
               tick();
             } else if (st === 0) {
               // ENDED
+              if (!audioEl.paused) audioEl.pause();
               if (state.appMode === "speak") {
                 practice.lastTickPerfMs = 0;
                 stopPracticeTakeRecorder(true);
@@ -639,6 +700,11 @@
               if (state.loopLine && state.episode) {
                 const curLine = state.episode.lines[state.activeLineIdx];
                 if (curLine) seekToTime(curLine.start, true);
+              }
+            } else if (st === 3) {
+              // BUFFERING: pause synced local vocals until YouTube resumes
+              if (isYtVocalsSynced() && !audioEl.paused) {
+                audioEl.pause();
               }
             } else if (st === 5) {
               // CUED
@@ -787,38 +853,111 @@
     return Boolean(state.demucsCaps.recommended);
   }
 
+  function toggleContinuousVocalsMode() {
+    const ep = state.episode;
+    if (!ep || !ep.has_vocals) return;
+
+    state.playVocalsOnly = !state.playVocalsOnly;
+    const vocalsOn = state.playVocalsOnly;
+
+    if (isUsingYouTube()) {
+      applyPracticeAudioConfig();
+      syncYtVocalsPlayback(getMediaTime(), true);
+    } else {
+      // Seamlessly swap local audioEl between pure vocals and original BGM at exact playback position
+      const wasPlaying = !audioEl.paused;
+      const curT = audioEl.currentTime || 0;
+      const rate = getCurrentPlaybackRate();
+      const vocalsQs = vocalsOn ? "?vocals=1" : "";
+      audioEl.pause();
+      audioEl.src = `/api/episodes/${encodeURIComponent(ep.id)}/audio${vocalsQs}`;
+      audioEl.load();
+      applyPlaybackRate(rate);
+      applyPracticeAudioConfig();
+      audioEl.addEventListener(
+        "loadedmetadata",
+        () => {
+          try { audioEl.currentTime = curT; } catch (_) {}
+          applyPlaybackRate(rate);
+          applyPracticeAudioConfig();
+          if (wasPlaying) {
+            audioEl.play().catch(() => {});
+          }
+        },
+        { once: true }
+      );
+    }
+
+    syncDemucsUi();
+    saveSettings();
+    showToast(
+      vocalsOn
+        ? "连续播放已切换为「纯人声（已去背景音）」"
+        : "连续播放已切换为「原声（含背景音）」"
+    );
+  }
+
   function syncDemucsUi() {
     const caps = state.demucsCaps || { available: false, device: "cpu", has_gpu: false, recommended: false };
     const hasBakedVocals = Boolean(state.episode && state.episode.has_vocals);
 
-    // 1. YouTube Import Modal checkbox & device hint (always defaults OFF)
-    if (youtubeRemoveBgm && ytRemoveBgmLabel && ytRemoveBgmHint) {
+    // 1. YouTube & Local Upload modal checkboxes (both default OFF)
+    const bindModalOpt = (chk, lbl, hint, gpuText, cpuText) => {
+      if (!chk || !lbl || !hint) return;
       if (!caps.available) {
-        youtubeRemoveBgm.checked = false;
-        youtubeRemoveBgm.disabled = true;
-        ytRemoveBgmLabel.classList.add("is-disabled");
-        ytRemoveBgmHint.textContent = "本机未安装 demucs（可选：pip install demucs），已自动跳过此功能";
+        chk.checked = false;
+        chk.disabled = true;
+        lbl.classList.add("is-disabled");
+        hint.textContent = "本机未安装 demucs（可选：pip install demucs），已自动跳过此功能";
       } else {
-        youtubeRemoveBgm.disabled = false;
-        ytRemoveBgmLabel.classList.remove("is-disabled");
-        if (caps.has_gpu) {
-          ytRemoveBgmHint.textContent = `已检测到 ${caps.device.toUpperCase()} 加速；保持关闭时导入零耗时，点击单字将自动局部去 BGM`;
-        } else {
-          ytRemoveBgmHint.textContent = "本机为纯 CPU，建议保持关闭以节省性能（如机器性能不足可不使用）";
-        }
+        chk.disabled = false;
+        lbl.classList.remove("is-disabled");
+        hint.textContent = caps.has_gpu ? gpuText : cpuText;
+      }
+    };
+
+    bindModalOpt(
+      youtubeRemoveBgm,
+      ytRemoveBgmLabel,
+      ytRemoveBgmHint,
+      `已检测到 ${caps.device.toUpperCase()} 加速；开启后连续播放可随时切纯人声，关闭时导入零耗时`,
+      "本机为纯 CPU，建议保持关闭以节省性能（如机器性能不足可不使用）"
+    );
+    bindModalOpt(
+      uploadRemoveBgm,
+      uploadRemoveBgmLabel,
+      uploadRemoveBgmHint,
+      `已检测到 ${caps.device.toUpperCase()} 加速；开启后连续播放可随时切换「纯人声 / 原声」`,
+      "本机为纯 CPU，建议保持关闭以节省性能（如机器性能不足可不使用）"
+    );
+
+    // 2. Tuning-bar continuous vocals toggle (for BOTH YouTube & Local Upload when has_vocals is true)
+    if (vocalsModeBtn) {
+      vocalsModeBtn.classList.toggle("hidden", !hasBakedVocals);
+      if (hasBakedVocals) {
+        const vocalsOn = state.playVocalsOnly;
+        vocalsModeBtn.textContent = vocalsOn ? "纯人声" : "含背景音";
+        vocalsModeBtn.classList.toggle("active", vocalsOn);
+        vocalsModeBtn.title = vocalsOn
+          ? "当前：连续播放纯人声（已去背景音），点击切回原声"
+          : "当前：连续播放原声（含背景音），点击切换为纯人声";
       }
     }
 
-    // 2. YouTube video bar "去 BGM" toggle button
+    // 3. YouTube video bar button (mirrors continuous vocals toggle if baked, else on-demand single-word toggle)
     if (ytCleanWordBtn && ytCleanWordSep) {
       const showBtn = isEpisodeYouTube() && (hasBakedVocals || caps.available);
       ytCleanWordBtn.classList.toggle("hidden", !showBtn);
       ytCleanWordSep.classList.toggle("hidden", !showBtn);
       if (showBtn) {
         if (hasBakedVocals) {
-          ytCleanWordBtn.textContent = "已去 BGM";
-          ytCleanWordBtn.classList.add("active", "is-baked");
-          ytCleanWordBtn.title = "本视频已在导入时完成整轨纯人声分离，单字试听无背景音乐";
+          const vocalsOn = state.playVocalsOnly;
+          ytCleanWordBtn.textContent = vocalsOn ? "纯人声" : "含背景音";
+          ytCleanWordBtn.classList.toggle("active", vocalsOn);
+          ytCleanWordBtn.classList.remove("is-baked");
+          ytCleanWordBtn.title = vocalsOn
+            ? "当前连续播放已去除背景音（点击切回原视频背景音）"
+            : "当前连续播放保留原视频背景音（点击切换为纯人声）";
         } else {
           const on = isCleanWordBgmEnabled();
           ytCleanWordBtn.textContent = on ? "单字去 BGM" : "去 BGM";
@@ -903,9 +1042,10 @@
 
   function playRawWordSnippet(w, ep, mySeq, rate) {
     if (wordClip.seq !== mySeq) return;
-    if (wordClip.epId !== ep.id) {
+    if (wordClip.epId !== ep.id || wordClip.vocalsFlag !== Boolean(ep.has_vocals && state.playVocalsOnly)) {
       wordClip.epId = ep.id;
-      const vocalsQs = ep.has_vocals ? "&vocals=1" : "";
+      wordClip.vocalsFlag = Boolean(ep.has_vocals && state.playVocalsOnly);
+      const vocalsQs = wordClip.vocalsFlag ? "&vocals=1" : "";
       wordClipAudio.src = `/api/episodes/${encodeURIComponent(ep.id)}/audio?clip=1${vocalsQs}`;
       wordClipAudio.load();
     }
@@ -1020,8 +1160,12 @@
     const rate = clamp(getCurrentPlaybackRate() || 1.0, 0.25, 1.5);
     wordClip.wordId = w.id;
 
-    // For YouTube episodes: use pre-separated vocals OR on-demand local Demucs BGM removal when enabled
-    const wantClean = isEpisodeYouTube() && (Boolean(ep.has_vocals) || isCleanWordBgmEnabled());
+    // Use clean vocal WAV when:
+    //  - Episode has pre-separated vocals AND user is in pure-vocals mode (YouTube or Local Upload), OR
+    //  - YouTube episode without pre-separated vocals AND on-demand single-word BGM removal is enabled
+    const wantClean = ep.has_vocals
+      ? Boolean(state.playVocalsOnly)
+      : isEpisodeYouTube() && isCleanWordBgmEnabled();
     if (!wantClean) {
       playRawWordSnippet(w, ep, mySeq, rate);
       return;
@@ -3037,6 +3181,9 @@
       }
 
       const curT = t;
+      if (isYtVocalsSynced()) {
+        syncYtVocalsPlayback(curT, false);
+      }
       if (state.displayMode === "scroll") {
         renderScrollStage(curT, false);
       } else if (state.displayMode === "2") {
@@ -3244,18 +3391,28 @@
     const wantVol = state.appMode === "speak" && mode === "original" ? SOFT_ORIGINAL_VOLUME : 1.0;
 
     if (isUsingYouTube()) {
-      audioEl.muted = true;
-      if (yt.player && yt.ready) {
-        try {
-          if (wantMuted) {
-            if (typeof yt.player.mute === "function") yt.player.mute();
-          } else {
-            if (typeof yt.player.unMute === "function") yt.player.unMute();
-            if (typeof yt.player.setVolume === "function") {
-              yt.player.setVolume(Math.round(wantVol * 100));
+      if (isYtVocalsSynced()) {
+        // Muted YouTube video + local pre-separated vocals track!
+        if (yt.player && yt.ready && typeof yt.player.mute === "function") {
+          try { yt.player.mute(); } catch (_) {}
+        }
+        audioEl.muted = wantMuted;
+        audioEl.volume = wantVol;
+      } else {
+        audioEl.muted = true;
+        if (!audioEl.paused) audioEl.pause();
+        if (yt.player && yt.ready) {
+          try {
+            if (wantMuted) {
+              if (typeof yt.player.mute === "function") yt.player.mute();
+            } else {
+              if (typeof yt.player.unMute === "function") yt.player.unMute();
+              if (typeof yt.player.setVolume === "function") {
+                yt.player.setVolume(Math.round(wantVol * 100));
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
       }
     } else {
       audioEl.muted = wantMuted;
@@ -4097,8 +4254,15 @@
           youtubeStageWrap.classList.remove("hidden");
           setYouTubeSize(state.ytSize, false);
         }
-        audioEl.removeAttribute("src");
-        audioEl.load();
+        if (data.has_vocals) {
+          // Preload pre-separated pure vocals track so YouTube can play muted video + clean vocals seamlessly!
+          audioEl.preload = "auto";
+          audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio?vocals=1`;
+          audioEl.load();
+        } else {
+          audioEl.removeAttribute("src");
+          audioEl.load();
+        }
         // Disable unsupported playback speeds for YouTube right away
         syncSpeedOptionsForMedia(true);
         applyPracticeAudioConfig();
@@ -4112,7 +4276,8 @@
         const targetRate = parseFloat(speedSelect.value) || state.preferredAudioRate || 1.0;
         applyPracticeAudioConfig();
         applyPlaybackRate(targetRate);
-        audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio`;
+        const vocalsQs = data.has_vocals && state.playVocalsOnly ? "?vocals=1" : "";
+        audioEl.src = `/api/episodes/${encodeURIComponent(epId)}/audio${vocalsQs}`;
         audioEl.load();
         applyPlaybackRate(targetRate);
       }
@@ -4403,6 +4568,7 @@
       playbackRate: state.preferredAudioRate || parseFloat(speedSelect.value) || 1.0,
       ytSize: state.ytSize,
       ytCleanWordBgm: state.ytCleanWordBgm,
+      playVocalsOnly: state.playVocalsOnly,
       sidebarCollapsed: state.sidebarCollapsed,
       catalogFilter: state.catalogFilter,
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
@@ -4497,6 +4663,11 @@
 
     if (typeof cfg.ytCleanWordBgm === "boolean") {
       state.ytCleanWordBgm = cfg.ytCleanWordBgm;
+      syncDemucsUi();
+    }
+
+    if (typeof cfg.playVocalsOnly === "boolean") {
+      state.playVocalsOnly = cfg.playVocalsOnly;
       syncDemucsUi();
     }
 
@@ -4653,6 +4824,12 @@
     renderStageLines(true);
   });
 
+  if (vocalsModeBtn) {
+    vocalsModeBtn.addEventListener("click", () => {
+      toggleContinuousVocalsMode();
+    });
+  }
+
   // Transport controls
   playPauseBtn.addEventListener("click", togglePlay);
   prevLineBtn.addEventListener("click", () => jumpLine(-1));
@@ -4797,7 +4974,7 @@
     ytCleanWordBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       if (state.episode && state.episode.has_vocals) {
-        showToast("当前视频已在导入时完成整轨纯人声分离");
+        toggleContinuousVocalsMode();
         return;
       }
       const nextVal = !isCleanWordBgmEnabled();
@@ -4821,6 +4998,7 @@
   }
   uploadToggleBtn.addEventListener("click", () => {
     closeAllOverlays();
+    syncDemucsUi();
     uploadModal.classList.remove("hidden");
   });
   drawerBackdrop.addEventListener("click", closeAllOverlays);
@@ -4849,9 +5027,16 @@
     fd.append("title", uploadTitle.value.trim() || file.name.replace(/\.[^.]+$/, ""));
     fd.append("audio", file);
     fd.append("transcript", text);
+    const removeBgm = Boolean(uploadRemoveBgm && !uploadRemoveBgm.disabled && uploadRemoveBgm.checked);
+    fd.append("remove_bgm", removeBgm ? "1" : "0");
 
     closeAllOverlays();
-    showJobProgress("正在上传本地音频与文本...", 0.15);
+    showJobProgress(
+      removeBgm
+        ? "正在上传本地音频（将执行 Demucs 整轨去背景音乐）..."
+        : "正在上传本地音频与文本...",
+      0.15
+    );
     try {
       const resp = await fetch("/api/upload", { method: "POST", body: fd });
       const data = await resp.json();
