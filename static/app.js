@@ -187,6 +187,8 @@
     rawTime: 0,
     rawPerfMs: 0,
     lastKnownTime: 0,
+    pendingSeekTarget: 0,
+    pendingSeekUntil: 0,
     supportedRates: [...YT_DEFAULT_RATES],
     activeRate: 1.0,
     captionsClearedForVideoId: null,
@@ -300,6 +302,17 @@
       } catch (_) {}
 
       const now = performance.now();
+      if (yt.pendingSeekUntil > 0) {
+        if (now < yt.pendingSeekUntil) {
+          if (Math.abs(raw - yt.pendingSeekTarget) <= 1.5) {
+            yt.pendingSeekUntil = 0;
+          } else {
+            return yt.pendingSeekTarget;
+          }
+        } else {
+          yt.pendingSeekUntil = 0;
+        }
+      }
       if (yt.playerState === 1) {
         if (Math.abs(raw - yt.rawTime) > 0.002 || yt.rawPerfMs === 0) {
           yt.rawTime = raw;
@@ -380,6 +393,8 @@
       yt.rawTime = target;
       yt.rawPerfMs = performance.now();
       yt.lastKnownTime = target;
+      yt.pendingSeekTarget = target;
+      yt.pendingSeekUntil = performance.now() + 900;
       if (yt.player && yt.ready && typeof yt.player.seekTo === "function") {
         try {
           yt.player.seekTo(target, true);
@@ -1966,6 +1981,7 @@
       // Ensure every word is mounted & shown in its final deformed shape
       ensureDictationWordsMounted(model, ep.words.length, true);
       model.words.forEach((wm) => snapDictationWordRevealed(wm, model));
+      model.pageScrollTarget = 0;
       model.smoothScrollTop = 0;
       model.userScrollLockUntil = 0;
       if (model.scrollEl) model.scrollEl.scrollTop = 0;
@@ -1976,13 +1992,29 @@
   }
 
   function resetDictationBlankAndStart(autoPlay = true) {
+    const ep = state.episode;
+    if (!ep) return;
+    if (state.isReplayingPractice) {
+      stopPracticeReplay(false);
+    }
+    mediaPause();
     state.dictationReplayMode = false;
     state.dictationFinished = false;
     state.renderedLineKey = "";
-    seekToTime(0, false);
-    renderDictationStage(0, true);
+    state.currentLineModel = null;
+    state.renderedWordEls.clear();
+    state.activeLineIdx = 0;
+    mediaSeek(0);
+    renderDictationStage(0, true, true);
+    curTimeLabel.textContent = formatTime(0);
+    drawTimeline(0);
+    saveEpisodeProgress(ep.id, 0, true);
     if (autoPlay) {
-      mediaPlay().catch(() => {});
+      if (state.appMode === "speak") {
+        startSpeakingPlay();
+      } else {
+        mediaPlay().catch(() => {});
+      }
     }
   }
 
@@ -2236,7 +2268,7 @@
     }
   }
 
-  function renderDictationStage(t, force = false) {
+  function renderDictationStage(t, force = false, clearAll = false) {
     const ep = state.episode;
     if (!ep || !ep.words || !ep.words.length) return;
 
@@ -2253,14 +2285,17 @@
     ].join("|");
 
     const prev = state.currentLineModel;
-    if (!force && prev && prev.isDictationMode && prev.styleKey === styleKey) {
+    if (!force && !clearAll && prev && prev.isDictationMode && prev.styleKey === styleKey) {
       lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
       updateTranscriptActiveLine(state.activeLineIdx);
       return;
     }
 
-    const prevMountedCount = prev && prev.isDictationMode && prev.epId === ep.id ? prev.mountedCount : 0;
-    const prevScrollTop = prev && prev.isDictationMode && prev.epId === ep.id && prev.scrollEl ? prev.scrollEl.scrollTop : 0;
+    const canPreservePrev = !clearAll && prev && prev.isDictationMode && prev.epId === ep.id;
+    const prevMountedCount = canPreservePrev ? prev.mountedCount : 0;
+    const prevScrollTop = canPreservePrev && prev.scrollEl ? prev.scrollEl.scrollTop : 0;
+    const prevPageTarget = canPreservePrev && Number.isFinite(prev.pageScrollTarget) ? prev.pageScrollTarget : prevScrollTop;
+    const prevExpandedPad = canPreservePrev ? !!prev.hasExpandedBottomPad : false;
 
     state.renderedLineKey = styleKey;
     linesContainer.className = `lines-container mode-dictation${
@@ -2326,7 +2361,9 @@
       actionsBarEl,
       words: [],
       mountedCount: 0,
+      pageScrollTarget: prevPageTarget,
       smoothScrollTop: prevScrollTop,
+      hasExpandedBottomPad: false,
       lastScrollPerfMs: 0,
       userScrollLockUntil: 0,
     };
@@ -2335,6 +2372,7 @@
     const onManualScroll = () => {
       model.userScrollLockUntil = performance.now() + 2400;
       model.smoothScrollTop = scrollEl.scrollTop;
+      model.pageScrollTarget = scrollEl.scrollTop;
     };
     scrollEl.addEventListener("wheel", onManualScroll, { passive: true });
     scrollEl.addEventListener("touchstart", onManualScroll, { passive: true });
@@ -2346,13 +2384,20 @@
     state.currentLineModel = model;
 
     // Preserve already-dictated words if user simply tweaked a slider or resized window!
-    if (state.dictationReplayMode || state.dictationFinished) {
-      ensureDictationWordsMounted(model, ep.words.length, true);
-    } else if (prevMountedCount > 0) {
-      ensureDictationWordsMounted(model, prevMountedCount, true);
-    }
-    if (prevScrollTop > 0) {
-      scrollEl.scrollTop = prevScrollTop;
+    if (!clearAll) {
+      if (state.dictationReplayMode || state.dictationFinished) {
+        ensureDictationWordsMounted(model, ep.words.length, true);
+      } else if (prevMountedCount > 0) {
+        ensureDictationWordsMounted(model, prevMountedCount, true);
+      }
+      if (prevExpandedPad && scrollEl.clientHeight > 20) {
+        const neededPad = Math.max(120, Math.round(scrollEl.clientHeight - fontSize - 24));
+        scrollEl.style.paddingBottom = `${neededPad}px`;
+        model.hasExpandedBottomPad = true;
+      }
+      if (prevScrollTop > 0) {
+        scrollEl.scrollTop = prevScrollTop;
+      }
     }
 
     lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
@@ -2364,9 +2409,12 @@
     const ep = state.episode;
     if (!ep || !ep.words || !ep.words.length) return;
 
+    let targetWordIdx = -1;
+
     // 1. Mount newly reached words (starts completely blank at t = 0!)
     if (state.dictationReplayMode || state.dictationFinished) {
       ensureDictationWordsMounted(model, ep.words.length, true);
+      targetWordIdx = findGlobalWordIndexAtTime(t);
     } else {
       let targetCount = model.mountedCount;
       // Only mount words whose spoken start time has arrived
@@ -2375,10 +2423,12 @@
         const wAtIdx = ep.words[curIdx];
         if (wAtIdx && t >= wAtIdx.start - 0.02) {
           targetCount = Math.max(targetCount, curIdx + 1);
+          targetWordIdx = curIdx;
         }
       }
       if (targetCount > model.mountedCount) {
-        ensureDictationWordsMounted(model, targetCount, false);
+        // When seeking/scrubbing forward, backfill skipped words already revealed & deformed
+        ensureDictationWordsMounted(model, targetCount, snapScroll);
       }
     }
 
@@ -2387,7 +2437,13 @@
       const wm = model.words[i];
       if (wm.fullyRevealed) continue;
 
-      if (state.dictationReplayMode || state.dictationFinished || model.isSpeakMode || t >= wm.word.end + 0.14) {
+      if (
+        state.dictationReplayMode ||
+        state.dictationFinished ||
+        model.isSpeakMode ||
+        (snapScroll && targetWordIdx >= 0 && i <= targetWordIdx) ||
+        t >= wm.word.end + 0.14
+      ) {
         snapDictationWordRevealed(wm, model);
         continue;
       }
@@ -2454,7 +2510,7 @@
       model.actionsBarEl.classList.toggle("hidden", !state.dictationFinished);
     }
 
-    // 3. Silky smooth vertical auto-scroll keeping the active line comfortably visible!
+    // 3. Calm page-turn auto-scroll (flips a full page only when current screen fills up!)
     const scrollEl = model.scrollEl;
     if (!scrollEl) return;
     const nowPerf = performance.now();
@@ -2463,47 +2519,97 @@
       : 1 / 60;
     model.lastScrollPerfMs = nowPerf;
 
-    if (nowPerf < model.userScrollLockUntil) return;
+    if (snapScroll) {
+      // Seeking / dragging timeline always overrides manual scroll lock to jump to target
+      model.userScrollLockUntil = 0;
+    } else if (nowPerf < model.userScrollLockUntil) {
+      return;
+    }
 
+    // Anchor strictly to the word at/just before time t — NEVER jump to the last word during pauses!
     const activeId = findActiveWordIdGlobal(t);
     let anchorEl = null;
+    let anchorIdx = -1;
     if (activeId !== -1 && state.renderedWordEls.has(activeId)) {
       anchorEl = state.renderedWordEls.get(activeId).el;
+      anchorIdx = activeId;
     } else if (model.words.length > 0) {
-      anchorEl = model.words[model.words.length - 1].el;
+      const idxAtT = clamp(findGlobalWordIndexAtTime(t), 0, model.words.length - 1);
+      anchorEl = model.words[idxAtT].el;
+      anchorIdx = idxAtT;
     }
-    if (!anchorEl) return;
+    if (!anchorEl) {
+      if (snapScroll) {
+        model.pageScrollTarget = 0;
+        model.smoothScrollTop = 0;
+        scrollEl.scrollTop = 0;
+      }
+      return;
+    }
 
     const viewH = scrollEl.clientHeight;
+    if (viewH <= 20) return;
+
+    // .dictation-flow has position: relative, so include flowEl.offsetTop (scrollEl top padding)
+    const flowTop = model.flowEl ? model.flowEl.offsetTop : 0;
+    const lineTop = flowTop + anchorEl.offsetTop;
+    const lineH = Math.max(16, anchorEl.offsetHeight || model.fontSize);
+    const lineBottom = lineTop + lineH;
+
+    // topClearance = 40px keeps tall deformed letters & pitch curves unclipped above the
+    // top line while scrolling previous lines completely out of view (row-gap is 44px)
+    const topClearance = clamp(Math.min(40, Math.floor((viewH - lineH) * 0.45)), 8, 40);
+    const bottomMargin = clamp(Math.min(34, Math.floor((viewH - lineH - topClearance) * 0.35)), 6, 34);
+
+    // Expand bottom padding once content exceeds one screen so the last line can glide
+    // all the way up to the top of the box, leaving a fresh blank page below it
+    if (!model.hasExpandedBottomPad && (lineBottom > viewH - bottomMargin || scrollEl.scrollHeight > viewH + 4)) {
+      const neededPad = Math.max(120, Math.round(viewH - lineH - topClearance + 16));
+      scrollEl.style.paddingBottom = `${neededPad}px`;
+      model.hasExpandedBottomPad = true;
+    }
+
     const maxScroll = Math.max(0, scrollEl.scrollHeight - viewH);
     if (maxScroll <= 1) {
+      model.pageScrollTarget = 0;
       model.smoothScrollTop = 0;
       return;
     }
 
-    let desiredTop;
-    if (state.dictationReplayMode) {
-      // During replay from top to bottom: gently center the currently highlighted line
-      desiredTop = anchorEl.offsetTop - viewH * 0.44;
-    } else {
-      // During live dictation: keep the newly written line comfortably inside lower 78% of box
-      const anchorBottom = anchorEl.offsetTop + anchorEl.offsetHeight + 36;
-      desiredTop = anchorBottom - viewH * 0.80;
-    }
-    desiredTop = clamp(desiredTop, 0, maxScroll);
-
     if (snapScroll) {
-      model.smoothScrollTop = desiredTop;
-      scrollEl.scrollTop = desiredTop;
-    } else {
-      // Gentle frame-rate-independent exponential glide for buttery smooth scrollbar movement
-      const alpha = 1 - Math.exp(-dtSec * 3.8);
-      model.smoothScrollTop += (desiredTop - model.smoothScrollTop) * alpha;
-      if (Math.abs(desiredTop - model.smoothScrollTop) < 0.35) {
-        model.smoothScrollTop = desiredTop;
+      let targetTop;
+      if (lineBottom <= viewH - bottomMargin) {
+        targetTop = 0;
+      } else if (!state.dictationReplayMode && anchorIdx >= model.words.length - 4) {
+        // Scrubbed forward to the frontier: place destination line at top with blank space below
+        targetTop = clamp(lineTop - topClearance, 0, maxScroll);
+      } else {
+        // Scrubbed into earlier words or replay mode: place comfortably in upper viewport
+        targetTop = clamp(lineTop - Math.max(topClearance, Math.round(viewH * 0.26)), 0, maxScroll);
       }
-      scrollEl.scrollTop = model.smoothScrollTop;
+      model.pageScrollTarget = targetTop;
+      model.smoothScrollTop = targetTop;
+      scrollEl.scrollTop = targetTop;
+      return;
     }
+
+    model.pageScrollTarget = clamp(model.pageScrollTarget, 0, maxScroll);
+
+    // Page-turn trigger: stay completely steady until the screen fills up, then smoothly
+    // lift content upward so ONLY the latest line stays visible at the top!
+    if (lineBottom - model.pageScrollTarget > viewH - bottomMargin) {
+      model.pageScrollTarget = clamp(lineTop - topClearance, 0, maxScroll);
+    } else if (lineTop - model.pageScrollTarget < Math.min(14, topClearance - 4)) {
+      model.pageScrollTarget = clamp(lineTop - topClearance, 0, maxScroll);
+    }
+
+    const desiredTop = model.pageScrollTarget;
+    const alpha = 1 - Math.exp(-dtSec * 4.2);
+    model.smoothScrollTop += (desiredTop - model.smoothScrollTop) * alpha;
+    if (Math.abs(desiredTop - model.smoothScrollTop) < 0.35) {
+      model.smoothScrollTop = desiredTop;
+    }
+    scrollEl.scrollTop = model.smoothScrollTop;
   }
 
   // ------------------------------------------------------------------------
@@ -4582,10 +4688,14 @@
       stopPracticeReplay(false);
     }
     const clamped = clamp(sec, 0, Math.max(0, getMediaDuration() - 0.05));
+    if (state.displayMode === "dictation" && state.dictationFinished && clamped < getMediaDuration() - 1.5) {
+      state.dictationFinished = false;
+      state.dictationReplayMode = true;
+    }
     mediaSeek(clamped);
     state.activeLineIdx = findLineIndexAtTime(clamped);
     renderStageLines();
-    syncWordHighlight(clamped, true);
+    syncWordHighlight(clamped, true, true);
     curTimeLabel.textContent = formatTime(clamped);
     drawTimeline(clamped);
     saveEpisodeProgress(state.episode.id, clamped, true);
@@ -4654,9 +4764,13 @@
     const line = state.episode.lines[targetIdx];
     state.activeLineIdx = targetIdx;
     const targetTime = Math.max(0, line.start);
+    if (state.displayMode === "dictation" && state.dictationFinished && targetTime < getMediaDuration() - 1.5) {
+      state.dictationFinished = false;
+      state.dictationReplayMode = true;
+    }
     mediaSeek(targetTime);
     renderStageLines();
-    syncWordHighlight(targetTime, true);
+    syncWordHighlight(targetTime, true, true);
     curTimeLabel.textContent = formatTime(targetTime);
     drawTimeline(targetTime);
     saveEpisodeProgress(state.episode.id, targetTime, true);
@@ -5663,23 +5777,35 @@
     timelineHoverTime.textContent = formatTime(time);
     timelineHoverTime.style.left = `${x}px`;
     timelineHoverTime.classList.remove("hidden");
-    if (state.isScrubbing) {
-      seekToTime(time, false);
-    }
   });
   timelineWrap.addEventListener("mouseleave", () => {
-    timelineHoverTime.classList.add("hidden");
+    if (!state.isScrubbing) {
+      timelineHoverTime.classList.add("hidden");
+    }
   });
   timelineWrap.addEventListener("mousedown", (evt) => {
     if (!state.episode) return;
+    evt.preventDefault();
     state.isScrubbing = true;
     timelineWrap.classList.add("is-scrubbing");
     const { time } = timelineTimeFromEvent(evt);
     seekToTime(time, false);
   });
+  window.addEventListener("mousemove", (evt) => {
+    if (!state.isScrubbing || !state.episode) return;
+    const { time, x } = timelineTimeFromEvent(evt);
+    const rect = timelineWrap.getBoundingClientRect();
+    timelineHoverTime.textContent = formatTime(time);
+    timelineHoverTime.style.left = `${clamp(x, 0, rect.width)}px`;
+    timelineHoverTime.classList.remove("hidden");
+    seekToTime(time, false);
+  });
   window.addEventListener("mouseup", () => {
-    state.isScrubbing = false;
-    timelineWrap.classList.remove("is-scrubbing");
+    if (state.isScrubbing) {
+      state.isScrubbing = false;
+      timelineWrap.classList.remove("is-scrubbing");
+      timelineHoverTime.classList.add("hidden");
+    }
   });
 
   // Drawers & Modals
