@@ -4,8 +4,10 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 if "%~1"=="--lan" set "HOST=0.0.0.0"
-set "PORT=%PORT: =%"
-set "HOST=%HOST: =%"
+if defined PORT set "PORT=%PORT: =%"
+if defined HOST set "HOST=%HOST: =%"
+if not defined PORT set "PORT=8765"
+if not defined HOST set "HOST=127.0.0.1"
 if "%PORT%"=="" set "PORT=8765"
 if "%HOST%"=="" set "HOST=127.0.0.1"
 set "URL=http://127.0.0.1:%PORT%"
