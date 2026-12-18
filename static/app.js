@@ -53,6 +53,7 @@
   const mode1Btn = $("mode1Btn");
   const mode2Btn = $("mode2Btn");
   const modeScrollBtn = $("modeScrollBtn");
+  const modeDictationBtn = $("modeDictationBtn");
   const widthGainSlider = $("widthGainSlider");
   const widthGainVal = $("widthGainVal");
   const heightGainSlider = $("heightGainSlider");
@@ -142,7 +143,9 @@
     loadingEpisodeId: null,
     episode: null, // full prosody.json
     speakerColors: new Map(),
-    displayMode: "2", // "1" | "2" | "scroll"
+    displayMode: "2", // "1" | "2" | "scroll" | "dictation"
+    dictationReplayMode: false, // true when replaying full deformed dictation transcript from start
+    dictationFinished: false,   // true when episode playback reached end in dictation mode
     widthGain: 1.0,
     heightGain: 1.0,
     showRibbon: true,
@@ -718,6 +721,8 @@
               if (state.loopLine && state.episode) {
                 const curLine = state.episode.lines[state.activeLineIdx];
                 if (curLine) seekToTime(curLine.start, true);
+              } else {
+                handleDictationPlaybackEnded();
               }
             } else if (st === 3) {
               // BUFFERING: pause synced local vocals until YouTube resumes
@@ -1561,6 +1566,9 @@
     mode1Btn.classList.toggle("active", mode === "1");
     mode2Btn.classList.toggle("active", mode === "2");
     modeScrollBtn.classList.toggle("active", mode === "scroll");
+    if (modeDictationBtn) {
+      modeDictationBtn.classList.toggle("active", mode === "dictation");
+    }
   }
 
   function getLinePromoteTime(line) {
@@ -1889,6 +1897,12 @@
     const ep = state.episode;
     if (!ep || !ep.lines.length) return;
 
+    if (state.displayMode === "dictation") {
+      state.twoLine = null;
+      renderDictationStage(getMediaTime(), force);
+      return;
+    }
+
     if (state.displayMode === "scroll") {
       state.twoLine = null;
       renderScrollStage(getMediaTime(), force);
@@ -1937,6 +1951,559 @@
     lineCounterLabel.textContent = `Line ${idx + 1} / ${ep.lines.length}`;
     updateTranscriptActiveLine(idx);
     syncWordHighlight(getMediaTime(), true);
+  }
+
+  // ------------------------------------------------------------------------
+  // Dictation Mode (Blank Start -> Live Prosody Writing + Smooth Scroll + Replay)
+  // ------------------------------------------------------------------------
+  function startDictationReplayKeepShape() {
+    const ep = state.episode;
+    if (!ep || !ep.words || !ep.words.length) return;
+    state.dictationReplayMode = true;
+    state.dictationFinished = false;
+    const model = state.currentLineModel;
+    if (model && model.isDictationMode) {
+      // Ensure every word is mounted & shown in its final deformed shape
+      ensureDictationWordsMounted(model, ep.words.length, true);
+      model.words.forEach((wm) => snapDictationWordRevealed(wm, model));
+      model.smoothScrollTop = 0;
+      model.userScrollLockUntil = 0;
+      if (model.scrollEl) model.scrollEl.scrollTop = 0;
+      if (model.caretEl) model.caretEl.style.display = "none";
+      if (model.actionsBarEl) model.actionsBarEl.classList.add("hidden");
+    }
+    seekToTime(0, true);
+  }
+
+  function resetDictationBlankAndStart(autoPlay = true) {
+    state.dictationReplayMode = false;
+    state.dictationFinished = false;
+    state.renderedLineKey = "";
+    seekToTime(0, false);
+    renderDictationStage(0, true);
+    if (autoPlay) {
+      mediaPlay().catch(() => {});
+    }
+  }
+
+  function handleDictationPlaybackEnded() {
+    if (state.displayMode !== "dictation" || state.loopLine) return;
+    state.dictationFinished = true;
+    const ep = state.episode;
+    const model = state.currentLineModel;
+    if (ep && model && model.isDictationMode) {
+      ensureDictationWordsMounted(model, ep.words.length, true);
+      model.words.forEach((wm) => snapDictationWordRevealed(wm, model));
+      if (model.caretEl) model.caretEl.style.display = "none";
+      if (model.actionsBarEl) model.actionsBarEl.classList.remove("hidden");
+    }
+  }
+
+  function appendDictationWord(model, wordIdx, revealFull) {
+    const ep = state.episode;
+    const w = ep.words[wordIdx];
+    if (!w) return null;
+
+    // Subtle paragraph break on speaker turn changes
+    if (wordIdx > 0) {
+      const prevW = ep.words[wordIdx - 1];
+      if (prevW && w.turn_idx !== prevW.turn_idx && w.speaker && w.speaker !== prevW.speaker) {
+        const br = document.createElement("div");
+        br.className = "dict-para-break";
+        model.flowEl.insertBefore(br, model.caretEl);
+      }
+    }
+
+    const wordEl = document.createElement("span");
+    wordEl.className = `p-word${state.markedWords.has(w.id) ? " is-marked" : ""}`;
+    wordEl.dataset.wordId = w.id;
+    wordEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (e.altKey) {
+        toggleWordMark(w);
+        return;
+      }
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && sel.toString().trim().length > 0) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey) {
+        if (state.isReplayingPractice) stopPracticeReplay();
+        seekToTime(w.start, state.appMode === "listen");
+        return;
+      }
+      playWordSnippet(w);
+    });
+    wordEl.addEventListener("contextmenu", (e) => {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && sel.toString().trim().length > 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleWordMark(w);
+    });
+    wordEl.addEventListener("mouseenter", (e) => {
+      state.hoveredWord = w;
+      showWordTooltip(w, e);
+    });
+    wordEl.addEventListener("mousemove", (e) => moveWordTooltip(e));
+    wordEl.addEventListener("mouseleave", () => {
+      if (state.hoveredWord && state.hoveredWord.id === w.id) state.hoveredWord = null;
+      hideWordTooltip();
+    });
+
+    const charEls = [];
+    const liveChars = [];
+    const activeOverlays = model.isSpeakMode ? getActivePracticeOverlays() : null;
+    let wordNatW = 0;
+    let wordMorphedW = 0;
+    let wordMaxSy = model.baseSy;
+
+    w.chars.forEach((ch, ci) => {
+      const isSylBoundary = ci > 0 && ch.syl !== w.chars[ci - 1].syl;
+      const isAlnum = /[A-Za-z0-9]/.test(ch.c);
+      const { sx: targetSx, sy: targetSy } = computeCharScales(ch, model.baseSy, false);
+      const natW = measureCharWidth(ch.c, model.fontSize);
+      const scaledAdv = natW * targetSx;
+      wordNatW += natW;
+      wordMorphedW += scaledAdv;
+      if (targetSy > wordMaxSy) wordMaxSy = targetSy;
+
+      // Allocate final morphed width upfront so already-written words NEVER shift or reflow!
+      const box = document.createElement("span");
+      box.className = "ch-box";
+      box.setAttribute("aria-hidden", "true");
+      if (isSylBoundary) box.classList.add("syl-boundary");
+      box.style.width = `${scaledAdv.toFixed(2)}px`;
+
+      const glyph = document.createElement("span");
+      glyph.className = `ch-glyph ${ch.syl % 2 === 1 ? "syl-odd" : "syl-even"}`;
+      glyph.textContent = ch.c;
+      if (revealFull) {
+        glyph.style.opacity = "1";
+        glyph.style.transform = `scale(${targetSx.toFixed(3)}, ${targetSy.toFixed(3)})`;
+      } else {
+        glyph.style.opacity = "0";
+        glyph.style.transform = `scale(${targetSx.toFixed(3)}, 0.35)`;
+      }
+      box.appendChild(glyph);
+
+      let userGlyph = null;
+      if (model.isSpeakMode) {
+        userGlyph = document.createElement("span");
+        userGlyph.className = "ch-user-glyph";
+        userGlyph.textContent = ch.c;
+        const ov = activeOverlays && activeOverlays.get(`${w.id}:${ci}`);
+        if (ov) {
+          if (ov.hasSpeech) {
+            userGlyph.classList.add("is-visible");
+            userGlyph.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+          } else {
+            userGlyph.classList.add("is-unvoiced");
+            userGlyph.style.transform = `scale(1, ${(model.baseSy * 0.72).toFixed(3)})`;
+          }
+        }
+        box.appendChild(userGlyph);
+      }
+
+      wordEl.appendChild(box);
+      charEls.push({ el: glyph, t0: ch.t0, t1: ch.t1 });
+
+      liveChars.push({
+        boxEl: box,
+        glyphEl: glyph,
+        userGlyphEl: userGlyph,
+        chObj: ch,
+        charIdx: ci,
+        isAlnum,
+        isSylBoundary,
+        natW,
+        scaledAdv,
+        targetSx,
+        targetSy,
+        t0: ch.t0,
+        t1: ch.t1,
+        revealDur: Math.max(0.11, (ch.t1 - ch.t0) * 1.1),
+        lastP: revealFull ? 1 : -1,
+      });
+    });
+
+    // Optional inline pitch arc above this word (never breaks across flex-wrap line breaks!)
+    let wordSvg = null;
+    if (state.showRibbon && !state.flatCompare) {
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svgH = Math.ceil(model.fontSize * 0.84 * Math.max(0.5, wordMaxSy - 0.9) + model.fontSize + 18);
+      const svgW = Math.max(8, wordMorphedW + 6);
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("class", "dict-word-svg");
+      svg.setAttribute("viewBox", `0 0 ${svgW.toFixed(1)} ${svgH.toFixed(1)}`);
+      svg.style.width = `${svgW.toFixed(1)}px`;
+      svg.style.height = `${svgH.toFixed(1)}px`;
+
+      const path = document.createElementNS(svgNS, "path");
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "rgba(255, 206, 108, 0.72)");
+      path.setAttribute("stroke-width", "1.9");
+      path.setAttribute("stroke-linecap", "round");
+      svg.appendChild(path);
+
+      const dot = document.createElementNS(svgNS, "circle");
+      dot.setAttribute("r", "2.1");
+      dot.setAttribute("fill", "rgba(255, 206, 108, 0.72)");
+      dot.setAttribute("opacity", "0");
+      svg.appendChild(dot);
+
+      wordEl.appendChild(svg);
+      wordSvg = { path, dot, baselineY: svgH - model.fontSize * 0.18 };
+    }
+
+    // Transparent continuous text overlay for macOS three-finger Look Up & copy
+    const ovSx = wordNatW > 0 ? clamp(wordMorphedW / wordNatW, 0.5, 4.5) : 1.0;
+    const ovSy = clamp(wordMaxSy, 1.0, 2.6);
+    const textOverlayEl = document.createElement("span");
+    textOverlayEl.className = "p-word-text";
+    textOverlayEl.textContent = w.text;
+    textOverlayEl.style.transform = `scale(${ovSx.toFixed(3)}, ${ovSy.toFixed(3)})`;
+    wordEl.appendChild(textOverlayEl);
+
+    model.flowEl.insertBefore(wordEl, model.caretEl);
+    state.renderedWordEls.set(w.id, { el: wordEl, charEls, word: w });
+
+    const wModel = {
+      id: w.id,
+      el: wordEl,
+      word: w,
+      chars: liveChars,
+      wordSvg,
+      fullyRevealed: revealFull,
+    };
+    if (revealFull && wordSvg) {
+      drawDictationWordArc(wModel, model, 1e9, true);
+    }
+    model.words.push(wModel);
+    return wModel;
+  }
+
+  function drawDictationWordArc(wModel, model, t, forceFull = false) {
+    if (!wModel.wordSvg) return;
+    const pts = [];
+    let cxAcc = 2;
+    for (let ci = 0; ci < wModel.chars.length; ci++) {
+      const c = wModel.chars[ci];
+      if (state.showSyllables && c.isSylBoundary) cxAcc += 2;
+      const p = forceFull ? 1 : (c.lastP > 0 ? c.lastP : 0);
+      if (c.isAlnum && p > 0.05) {
+        const curSy = forceFull ? c.targetSy : (0.35 + (c.targetSy - 0.35) * p);
+        const capH = model.fontSize * 0.68 * curSy;
+        pts.push({ x: cxAcc + c.scaledAdv * 0.5, y: wModel.wordSvg.baselineY - capH - 6 });
+      }
+      cxAcc += c.scaledAdv;
+    }
+    const { path, dot } = wModel.wordSvg;
+    if (pts.length === 0) {
+      path.setAttribute("d", "");
+      dot.setAttribute("opacity", "0");
+    } else if (pts.length === 1) {
+      path.setAttribute("d", "");
+      dot.setAttribute("cx", pts[0].x.toFixed(1));
+      dot.setAttribute("cy", pts[0].y.toFixed(1));
+      dot.setAttribute("opacity", "0.75");
+    } else {
+      dot.setAttribute("opacity", "0");
+      path.setAttribute("d", catmullRomPath(pts));
+    }
+  }
+
+  function snapDictationWordRevealed(wModel, model) {
+    if (wModel.fullyRevealed) return;
+    for (let ci = 0; ci < wModel.chars.length; ci++) {
+      const c = wModel.chars[ci];
+      c.glyphEl.style.opacity = "1";
+      c.glyphEl.style.transform = `scale(${c.targetSx.toFixed(3)}, ${c.targetSy.toFixed(3)})`;
+      c.lastP = 1;
+    }
+    drawDictationWordArc(wModel, model, 1e9, true);
+    wModel.fullyRevealed = true;
+  }
+
+  function ensureDictationWordsMounted(model, targetCount, revealAllFull = false) {
+    const ep = state.episode;
+    if (!ep || !ep.words) return;
+    const capped = clamp(targetCount, 0, ep.words.length);
+    while (model.mountedCount < capped) {
+      const idx = model.mountedCount;
+      // Words strictly earlier than the final newly revealed word can mount already revealed
+      const full = revealAllFull || idx < capped - 2;
+      appendDictationWord(model, idx, full);
+      model.mountedCount++;
+    }
+  }
+
+  function renderDictationStage(t, force = false) {
+    const ep = state.episode;
+    if (!ep || !ep.words || !ep.words.length) return;
+
+    const styleKey = [
+      "dictation",
+      ep.id,
+      state.appMode,
+      state.isReplayingPractice ? "rep" : "live",
+      state.widthGain.toFixed(2),
+      state.heightGain.toFixed(2),
+      state.showRibbon ? 1 : 0,
+      state.showSyllables ? 1 : 0,
+      state.flatCompare ? 1 : 0,
+    ].join("|");
+
+    const prev = state.currentLineModel;
+    if (!force && prev && prev.isDictationMode && prev.styleKey === styleKey) {
+      lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
+      updateTranscriptActiveLine(state.activeLineIdx);
+      return;
+    }
+
+    const prevMountedCount = prev && prev.isDictationMode && prev.epId === ep.id ? prev.mountedCount : 0;
+    const prevScrollTop = prev && prev.isDictationMode && prev.epId === ep.id && prev.scrollEl ? prev.scrollEl.scrollTop : 0;
+
+    state.renderedLineKey = styleKey;
+    linesContainer.className = `lines-container mode-dictation${
+      state.appMode === "speak" ? " mode-speak" : ""
+    }${state.showSyllables ? " show-syllables" : ""}`;
+    linesContainer.innerHTML = "";
+    state.renderedWordEls.clear();
+    state.currentLineModel = null;
+
+    const stageH = stageCanvasWrap ? stageCanvasWrap.clientHeight : window.innerHeight * 0.56;
+    const fontSize = clamp(Math.round(stageH * 0.068), 24, 34);
+    const spacePx = Math.max(10, Math.round(fontSize * 0.42));
+    const baseSy = state.flatCompare ? 1.0 : 1.24;
+
+    const block = document.createElement("div");
+    block.className = "prosody-line-block is-current dictation-block";
+
+    const scrollEl = document.createElement("div");
+    scrollEl.className = "dictation-scroll";
+
+    const flowEl = document.createElement("div");
+    flowEl.className = "dictation-flow";
+    flowEl.style.fontSize = `${fontSize}px`;
+    flowEl.style.setProperty("--dict-space", `${spacePx}px`);
+
+    const caretEl = document.createElement("span");
+    caretEl.className = "dictation-caret";
+    flowEl.appendChild(caretEl);
+    scrollEl.appendChild(flowEl);
+    block.appendChild(scrollEl);
+
+    // Floating Replay / Reset action bar shown after playback completes
+    const actionsBarEl = document.createElement("div");
+    actionsBarEl.className = `dictation-actions-bar${state.dictationFinished ? "" : " hidden"}`;
+    actionsBarEl.innerHTML = `
+      <button type="button" class="dict-action-btn" data-dict-action="replay" title="从头播放并同步高亮全部已变形文字（字形保持不变）">↻ 从头重播（保持变形）</button>
+      <button type="button" class="dict-action-btn ghost" data-dict-action="reset" title="清空画布，从空白重新听写">清空重听</button>
+    `;
+    actionsBarEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-dict-action]");
+      if (!btn) return;
+      if (btn.dataset.dictAction === "replay") {
+        startDictationReplayKeepShape();
+      } else if (btn.dataset.dictAction === "reset") {
+        resetDictationBlankAndStart(true);
+      }
+    });
+    block.appendChild(actionsBarEl);
+
+    linesContainer.appendChild(block);
+
+    const model = {
+      isDictationMode: true,
+      epId: ep.id,
+      styleKey,
+      fontSize,
+      spacePx,
+      baseSy,
+      isSpeakMode: state.appMode === "speak",
+      scrollEl,
+      flowEl,
+      caretEl,
+      actionsBarEl,
+      words: [],
+      mountedCount: 0,
+      smoothScrollTop: prevScrollTop,
+      lastScrollPerfMs: 0,
+      userScrollLockUntil: 0,
+    };
+
+    // Pause auto-scroll briefly whenever user manually wheels/drags the scrollbar
+    const onManualScroll = () => {
+      model.userScrollLockUntil = performance.now() + 2400;
+      model.smoothScrollTop = scrollEl.scrollTop;
+    };
+    scrollEl.addEventListener("wheel", onManualScroll, { passive: true });
+    scrollEl.addEventListener("touchstart", onManualScroll, { passive: true });
+    scrollEl.addEventListener("mousedown", (e) => {
+      // Detect clicking directly on scrollbar track
+      if (e.offsetX > scrollEl.clientWidth - 14) onManualScroll();
+    });
+
+    state.currentLineModel = model;
+
+    // Preserve already-dictated words if user simply tweaked a slider or resized window!
+    if (state.dictationReplayMode || state.dictationFinished) {
+      ensureDictationWordsMounted(model, ep.words.length, true);
+    } else if (prevMountedCount > 0) {
+      ensureDictationWordsMounted(model, prevMountedCount, true);
+    }
+    if (prevScrollTop > 0) {
+      scrollEl.scrollTop = prevScrollTop;
+    }
+
+    lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${ep.lines.length}`;
+    updateTranscriptActiveLine(state.activeLineIdx);
+    syncWordHighlight(t, true, true);
+  }
+
+  function updateDictationFrame(model, t, force = false, snapScroll = false) {
+    const ep = state.episode;
+    if (!ep || !ep.words || !ep.words.length) return;
+
+    // 1. Mount newly reached words (starts completely blank at t = 0!)
+    if (state.dictationReplayMode || state.dictationFinished) {
+      ensureDictationWordsMounted(model, ep.words.length, true);
+    } else {
+      let targetCount = model.mountedCount;
+      // Only mount words whose spoken start time has arrived
+      if (t > 0.01 || !isMediaPaused()) {
+        const curIdx = findGlobalWordIndexAtTime(t);
+        const wAtIdx = ep.words[curIdx];
+        if (wAtIdx && t >= wAtIdx.start - 0.02) {
+          targetCount = Math.max(targetCount, curIdx + 1);
+        }
+      }
+      if (targetCount > model.mountedCount) {
+        ensureDictationWordsMounted(model, targetCount, false);
+      }
+    }
+
+    // 2. Smooth syllable / character reveal ONLY on words still in flight (past words = 0 CPU!)
+    for (let i = 0; i < model.words.length; i++) {
+      const wm = model.words[i];
+      if (wm.fullyRevealed) continue;
+
+      if (state.dictationReplayMode || state.dictationFinished || model.isSpeakMode || t >= wm.word.end + 0.14) {
+        snapDictationWordRevealed(wm, model);
+        continue;
+      }
+
+      let allDone = true;
+      let anyChanged = force;
+      for (let ci = 0; ci < wm.chars.length; ci++) {
+        const c = wm.chars[ci];
+        let p = 0;
+        if (t >= c.t0 - 0.01) {
+          const u = clamp((t - (c.t0 - 0.01)) / c.revealDur, 0, 1);
+          p = u >= 1 ? 1 : 1 - Math.pow(1 - u, 3);
+        }
+        if (p < 0.999) allDone = false;
+
+        if (force || Math.abs(p - c.lastP) > 0.002) {
+          const curSy = 0.35 + (c.targetSy - 0.35) * p;
+          c.glyphEl.style.opacity = p.toFixed(3);
+          c.glyphEl.style.transform = `scale(${c.targetSx.toFixed(3)}, ${curSy.toFixed(3)})`;
+          c.lastP = p;
+          anyChanged = true;
+        }
+      }
+
+      if (anyChanged && wm.wordSvg) {
+        drawDictationWordArc(wm, model, t, allDone);
+      }
+      if (allDone) {
+        wm.fullyRevealed = true;
+      }
+    }
+
+    // Also update live Speaking Practice learner cyan overlay if in Speak mode
+    if (model.isSpeakMode) {
+      const activeOverlays = getActivePracticeOverlays();
+      for (let i = Math.max(0, model.words.length - 40); i < model.words.length; i++) {
+        const wm = model.words[i];
+        for (let ci = 0; ci < wm.chars.length; ci++) {
+          const c = wm.chars[ci];
+          if (!c.userGlyphEl) continue;
+          const ov = activeOverlays.get(`${wm.id}:${ci}`);
+          if (ov) {
+            if (ov.hasSpeech) {
+              c.userGlyphEl.classList.add("is-visible");
+              c.userGlyphEl.classList.remove("is-unvoiced");
+              c.userGlyphEl.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+            } else {
+              c.userGlyphEl.classList.remove("is-visible");
+              c.userGlyphEl.classList.add("is-unvoiced");
+              c.userGlyphEl.style.transform = `scale(1, ${(model.baseSy * 0.72).toFixed(3)})`;
+            }
+          } else {
+            c.userGlyphEl.classList.remove("is-visible", "is-unvoiced");
+          }
+        }
+      }
+    }
+
+    // Caret & end-of-playback action bar visibility
+    if (model.caretEl) {
+      model.caretEl.style.display = (state.dictationReplayMode || state.dictationFinished) ? "none" : "";
+    }
+    if (model.actionsBarEl) {
+      model.actionsBarEl.classList.toggle("hidden", !state.dictationFinished);
+    }
+
+    // 3. Silky smooth vertical auto-scroll keeping the active line comfortably visible!
+    const scrollEl = model.scrollEl;
+    if (!scrollEl) return;
+    const nowPerf = performance.now();
+    const dtSec = model.lastScrollPerfMs > 0
+      ? clamp((nowPerf - model.lastScrollPerfMs) / 1000, 0.004, 0.08)
+      : 1 / 60;
+    model.lastScrollPerfMs = nowPerf;
+
+    if (nowPerf < model.userScrollLockUntil) return;
+
+    const activeId = findActiveWordIdGlobal(t);
+    let anchorEl = null;
+    if (activeId !== -1 && state.renderedWordEls.has(activeId)) {
+      anchorEl = state.renderedWordEls.get(activeId).el;
+    } else if (model.words.length > 0) {
+      anchorEl = model.words[model.words.length - 1].el;
+    }
+    if (!anchorEl) return;
+
+    const viewH = scrollEl.clientHeight;
+    const maxScroll = Math.max(0, scrollEl.scrollHeight - viewH);
+    if (maxScroll <= 1) {
+      model.smoothScrollTop = 0;
+      return;
+    }
+
+    let desiredTop;
+    if (state.dictationReplayMode) {
+      // During replay from top to bottom: gently center the currently highlighted line
+      desiredTop = anchorEl.offsetTop - viewH * 0.44;
+    } else {
+      // During live dictation: keep the newly written line comfortably inside lower 78% of box
+      const anchorBottom = anchorEl.offsetTop + anchorEl.offsetHeight + 36;
+      desiredTop = anchorBottom - viewH * 0.80;
+    }
+    desiredTop = clamp(desiredTop, 0, maxScroll);
+
+    if (snapScroll) {
+      model.smoothScrollTop = desiredTop;
+      scrollEl.scrollTop = desiredTop;
+    } else {
+      // Gentle frame-rate-independent exponential glide for buttery smooth scrollbar movement
+      const alpha = 1 - Math.exp(-dtSec * 3.8);
+      model.smoothScrollTop += (desiredTop - model.smoothScrollTop) * alpha;
+      if (Math.abs(desiredTop - model.smoothScrollTop) < 0.35) {
+        model.smoothScrollTop = desiredTop;
+      }
+      scrollEl.scrollTop = model.smoothScrollTop;
+    }
   }
 
   // ------------------------------------------------------------------------
@@ -2850,6 +3417,11 @@
     const model = state.currentLineModel;
     if (!model) return;
 
+    if (model.isDictationMode) {
+      updateDictationFrame(model, t, force, snapCamera);
+      return;
+    }
+
     if (model.isScrollMode) {
       updateScrollFrame(model, t, force, snapCamera);
       return;
@@ -3210,7 +3782,7 @@
     updateCurrentLineMorph(t, forceMorph, snapCamera);
 
     // 2. Highlight currently spoken word + per-character reading sweep
-    const activeId = state.displayMode === "scroll"
+    const activeId = (state.displayMode === "scroll" || state.displayMode === "dictation")
       ? findActiveWordIdGlobal(t)
       : findActiveWordIdInLine(line, t);
     state.activeWordId = activeId;
@@ -3266,7 +3838,7 @@
         const newIdx = findLineIndexAtTime(t);
         if (newIdx !== state.activeLineIdx) {
           state.activeLineIdx = newIdx;
-          if (state.displayMode !== "scroll") {
+          if (state.displayMode !== "scroll" && state.displayMode !== "dictation") {
             renderStageLines();
           } else {
             lineCounterLabel.textContent = `Line ${newIdx + 1} / ${state.episode.lines.length}`;
@@ -3279,7 +3851,9 @@
       if (isYtVocalsSynced()) {
         syncYtVocalsPlayback(curT, false);
       }
-      if (state.displayMode === "scroll") {
+      if (state.displayMode === "dictation") {
+        renderDictationStage(curT, false);
+      } else if (state.displayMode === "scroll") {
         renderScrollStage(curT, false);
       } else if (state.displayMode === "2") {
         renderTwoLineStage(curT, false);
@@ -3792,7 +4366,7 @@
     // Find current word & character under playback cursor
     const line = state.episode.lines[state.activeLineIdx];
     if (!line) return;
-    const activeId = state.displayMode === "scroll"
+    const activeId = (state.displayMode === "scroll" || state.displayMode === "dictation")
       ? findActiveWordIdGlobal(t)
       : findActiveWordIdInLine(line, t);
     let recordedKey = null;
@@ -3965,14 +4539,16 @@
     if (latestFrame) {
       if (latestFrame.lineIdx !== state.activeLineIdx) {
         state.activeLineIdx = latestFrame.lineIdx;
-        if (state.displayMode !== "scroll") {
+        if (state.displayMode !== "scroll" && state.displayMode !== "dictation") {
           renderStageLines(true);
         } else {
           lineCounterLabel.textContent = `Line ${state.activeLineIdx + 1} / ${state.episode.lines.length}`;
           updateTranscriptActiveLine(state.activeLineIdx);
         }
       }
-      if (state.displayMode === "scroll") {
+      if (state.displayMode === "dictation") {
+        renderDictationStage(latestFrame.mediaTime, false);
+      } else if (state.displayMode === "scroll") {
         renderScrollStage(latestFrame.mediaTime, false);
       } else if (state.displayMode === "2") {
         renderTwoLineStage(latestFrame.mediaTime, false);
@@ -4054,6 +4630,10 @@
     }
 
     if (isMediaPaused()) {
+      if (state.displayMode === "dictation" && state.dictationFinished) {
+        startDictationReplayKeepShape();
+        return;
+      }
       if (state.appMode === "speak") {
         startSpeakingPlay();
       } else {
@@ -4341,6 +4921,8 @@
       //  - has_vocals=false -> "单字去 BGM" OFF (cleanWordBgm = false)
       state.playVocalsOnly = true;
       state.cleanWordBgm = false;
+      state.dictationReplayMode = false;
+      state.dictationFinished = false;
       state.speakerColors.clear();
       (data.speakers || []).forEach((sp) => getSpeakerColor(sp));
 
@@ -4736,7 +5318,12 @@
   function applySettings(cfg) {
     if (!cfg || typeof cfg !== "object") return;
 
-    if (cfg.displayMode === "1" || cfg.displayMode === "2" || cfg.displayMode === "scroll") {
+    if (
+      cfg.displayMode === "1" ||
+      cfg.displayMode === "2" ||
+      cfg.displayMode === "scroll" ||
+      cfg.displayMode === "dictation"
+    ) {
       state.displayMode = cfg.displayMode;
       setDisplayModeButtons(state.displayMode);
     } else if (cfg.displayLines === 1 || cfg.displayLines === 2) {
@@ -4897,12 +5484,16 @@
     renderCatalogSidebar();
   });
 
-  // 1-line / 2-line / continuous scroll switcher
-  [mode1Btn, mode2Btn, modeScrollBtn].forEach((btn) => {
+  // 1-line / 2-line / continuous scroll / dictation switcher
+  [mode1Btn, mode2Btn, modeScrollBtn, modeDictationBtn].filter(Boolean).forEach((btn) => {
     btn.addEventListener("click", () => {
       const m = btn.dataset.mode;
-      if (!["1", "2", "scroll"].includes(m)) return;
+      if (!["1", "2", "scroll", "dictation"].includes(m)) return;
       state.displayMode = m;
+      if (m === "dictation") {
+        state.dictationReplayMode = false;
+        state.dictationFinished = false;
+      }
       setDisplayModeButtons(m);
       saveSettings();
       renderStageLines(true);
@@ -5046,6 +5637,8 @@
     if (state.loopLine && state.episode) {
       const curLine = state.episode.lines[state.activeLineIdx];
       if (curLine) seekToTime(curLine.start, true);
+    } else {
+      handleDictationPlaybackEnded();
     }
   });
   audioEl.addEventListener("loadedmetadata", () => {

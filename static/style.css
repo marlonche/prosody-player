@@ -917,7 +917,8 @@ html, body {
 }
 
 .lines-container.mode-1,
-.lines-container.mode-scroll {
+.lines-container.mode-scroll,
+.lines-container.mode-dictation {
   max-width: none;
   flex: 1;
   height: 100%;
@@ -1011,6 +1012,144 @@ html, body {
   align-items: flex-end;
   will-change: transform;
   flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Dictation Mode (Blank Start -> Live Syllable/Word Prosody Writing + Replay)
+   ========================================================================== */
+.lines-container.mode-dictation .prosody-line-block.dictation-block {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  justify-content: flex-start;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.dictation-scroll {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 46px 34px 56px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+.dictation-scroll::-webkit-scrollbar {
+  width: 7px;
+}
+.dictation-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dictation-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 99px;
+}
+.dictation-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.dictation-flow {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  align-content: flex-start;
+  row-gap: 44px;
+  column-gap: 0;
+  font-family: var(--font-stage);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.dictation-flow .p-word {
+  margin-right: var(--dict-space, 12px);
+}
+
+.dictation-flow .p-word.is-active::after {
+  height: 3px;
+  bottom: -7px;
+}
+
+.dict-word-svg {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 1;
+}
+
+.dict-para-break {
+  flex-basis: 100%;
+  height: 2px;
+}
+
+.dictation-caret {
+  display: inline-block;
+  width: 3px;
+  height: 0.9em;
+  border-radius: 2px;
+  background: var(--accent-bright);
+  box-shadow: 0 0 12px var(--accent-glow);
+  margin-left: 2px;
+  margin-bottom: 0.04em;
+  animation: dictCaretBlink 1.1s ease-in-out infinite;
+}
+@keyframes dictCaretBlink {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 0.18; }
+}
+
+.dictation-actions-bar {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(14, 18, 28, 0.92);
+  border: 1px solid rgba(255, 190, 77, 0.35);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(12px);
+}
+.dictation-actions-bar.hidden {
+  display: none;
+}
+.dict-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 190, 77, 0.5);
+  background: rgba(255, 190, 77, 0.2);
+  color: var(--accent-bright);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+.dict-action-btn:hover {
+  background: rgba(255, 190, 77, 0.32);
+  color: #ffffff;
+}
+.dict-action-btn.ghost {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+.dict-action-btn.ghost:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
 }
 
 .scroll-speaker-sep {
