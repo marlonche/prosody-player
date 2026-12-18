@@ -29,6 +29,24 @@
    - **首次运行**会自动在黑色窗口里创建虚拟环境并下载安装依赖（需要联网，约 2–5 分钟，请耐心等待不要关闭窗口），装完后会自动打开浏览器进入 `http://127.0.0.1:8765`。
    - **以后每次使用**：直接双击 `start.bat` 即可秒开；用完关闭黑色窗口即可停止服务。
 
+### Windows（命令行方式）
+
+如果你习惯使用命令行，在 **PowerShell** 中运行：
+
+- **已安装 Git**：
+  ```powershell
+  git clone https://github.com/marlonche/prosody-player.git
+  cd prosody-player
+  .\start.bat
+  ```
+- **未安装 Git（使用系统自带 PowerShell 下载解压）**：
+  ```powershell
+  Invoke-WebRequest -Uri "https://github.com/marlonche/prosody-player/archive/refs/heads/main.zip" -OutFile "prosody-player.zip"
+  Expand-Archive -Path "prosody-player.zip" -DestinationPath "." -Force
+  cd prosody-player-main
+  .\start.bat
+  ```
+
 ### macOS / Ubuntu（命令行）
 
 ```bash
@@ -40,7 +58,29 @@ cd prosody-player
 - **Ubuntu / Linux**：运行 `bash start.sh`
   > 若全新 Ubuntu 提示缺少虚拟环境模块，先执行一次：`sudo apt update && sudo apt install -y python3-venv`
 
-> **提示**：首次下载并分析新节目时，程序会自动从 Hugging Face 下载 `facebook/wav2vec2-base-960h` 语音对齐模型（约 360 MB）并缓存到本地；局域网内供手机/平板访问可运行 `HOST=0.0.0.0 ./start.sh`，然后访问 `http://<本机IP>:8765`。
+### 共享给局域网其他设备访问（手机 / 平板 / 其他电脑）
+
+让服务监听 `0.0.0.0` 即可供同一 Wi-Fi / 局域网下的其他设备访问：
+
+- **Windows（PowerShell）**：
+  ```powershell
+  $env:HOST="0.0.0.0"; .\start.bat
+  ```
+- **Windows（CMD 命令提示符）**：
+  ```cmd
+  set HOST=0.0.0.0 && start.bat
+  ```
+  > 1. 在命令行运行 `ipconfig` 查看本机当前网络的 **IPv4 地址**（如 `192.168.1.100`），其他设备浏览器打开 `http://192.168.1.100:8765` 即可。
+  > 2. 首次启动若弹出 **Windows 防火墙**提示，请勾选「专用网络」并点击 **允许访问**（若未弹窗且无法访问，请在 Windows 防火墙入站规则中放行 TCP `8765` 端口）。
+- **macOS / Ubuntu**：
+  ```bash
+  HOST=0.0.0.0 ./start.sh
+  ```
+  然后在其他设备浏览器打开 `http://<本机局域网IP>:8765`。
+
+> **提示**：
+> - 首次下载并分析新节目时，程序会自动从 Hugging Face 下载 `facebook/wav2vec2-base-960h` 语音对齐模型（约 360 MB）并缓存到本地。
+> - 受浏览器安全限制，非 HTTPS 的局域网地址无法调用麦克风，因此局域网其他设备可正常使用**听力、查词、标绿与 YouTube 播放**，**口语练习（麦克风）**请在本机 `http://127.0.0.1:8765` 使用。
 
 ---
 
