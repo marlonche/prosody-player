@@ -69,7 +69,8 @@ cd prosody-player
 - `static/` — 前端播放器（HTML / CSS / JS）
 - `start.sh` / `start.command` / `start.bat` — 跨平台一键启动脚本
 
-## 致谢
+## 致谢与开源协议
 
 - 离线双语词典数据来源于开源项目 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT License）。
 - 语音强制对齐模型使用 Meta AI 的 `facebook/wav2vec2-base-960h`。
+- 本项目采用最宽松友好的 [MIT License](LICENSE) 开源，可自由使用、修改与分发。
