@@ -799,35 +799,6 @@ html, body {
   background: rgba(255, 78, 69, 0.2);
   color: #ff9c97;
 }
-.yt-bar-sep {
-  width: 1px;
-  height: 12px;
-  background: var(--border-subtle);
-  margin: 0 3px;
-}
-.yt-clean-btn {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 11px;
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
-  cursor: pointer;
-  transition: all 0.14s;
-  white-space: nowrap;
-}
-.yt-clean-btn:hover {
-  color: var(--text-primary);
-}
-.yt-clean-btn.active {
-  background: rgba(92, 225, 230, 0.18);
-  color: var(--cyan);
-}
-.yt-clean-btn.is-baked {
-  background: rgba(107, 229, 164, 0.16);
-  color: var(--mint);
-  cursor: default;
-}
 
 .modal-checkbox {
   display: flex !important;
