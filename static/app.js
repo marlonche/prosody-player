@@ -2815,20 +2815,11 @@
     }
 
     const desiredTop = model.pageScrollTarget;
-    // If jumping across more than ~1.5 screens (e.g. episode resume / large time jump),
-    // snap immediately instead of dragging many screens through smooth scroll!
-    if (Math.abs(desiredTop - model.smoothScrollTop) > viewH * 1.5) {
+    // Direct instant page jump (no scroll animation)
+    if (Math.abs(desiredTop - model.smoothScrollTop) > 0.5 || Math.abs(scrollEl.scrollTop - desiredTop) > 0.5) {
       model.smoothScrollTop = desiredTop;
       scrollEl.scrollTop = desiredTop;
-      return;
     }
-
-    const alpha = 1 - Math.exp(-dtSec * 4.2);
-    model.smoothScrollTop += (desiredTop - model.smoothScrollTop) * alpha;
-    if (Math.abs(desiredTop - model.smoothScrollTop) < 0.35) {
-      model.smoothScrollTop = desiredTop;
-    }
-    scrollEl.scrollTop = model.smoothScrollTop;
   }
 
   // ------------------------------------------------------------------------
