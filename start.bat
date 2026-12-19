@@ -3,7 +3,15 @@ chcp 65001 >nul
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+set "WITH_DEMUCS=0"
+:parse_args
+if "%~1"=="" goto args_done
 if "%~1"=="--lan" set "HOST=0.0.0.0"
+if "%~1"=="--with-demucs" set "WITH_DEMUCS=1"
+shift
+goto parse_args
+:args_done
+
 if defined PORT set "PORT=%PORT: =%"
 if defined HOST set "HOST=%HOST: =%"
 if not defined PORT set "PORT=8765"
@@ -56,6 +64,18 @@ if not exist "%PYTHON_BIN%" (
             echo [Error] 补齐依赖失败，请检查网络连接。
             pause
             exit /b 1
+        )
+    )
+)
+
+rem Optional dependency: Demucs vocal separation (only installed when --with-demucs is passed)
+if "%WITH_DEMUCS%"=="1" (
+    "%PYTHON_BIN%" -c "import demucs" >nul 2>nul
+    if errorlevel 1 (
+        echo 检测到 --with-demucs，正在安装可选依赖 demucs>=4.0...
+        "%PYTHON_BIN%" -m pip install "demucs>=4.0"
+        if errorlevel 1 (
+            echo [Warning] 安装 demucs 失败，已跳过此功能，继续启动主服务...
         )
     )
 )

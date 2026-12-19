@@ -1114,7 +1114,7 @@
         chk.checked = false;
         chk.disabled = true;
         lbl.classList.add("is-disabled");
-        hint.textContent = "本机未安装 demucs（可选：pip install demucs），已自动跳过此功能";
+        hint.textContent = "本机未安装 demucs，通过 .\\start.bat --with-demucs 支持（macOS/Linux: ./start.sh --with-demucs）";
       } else {
         chk.disabled = false;
         lbl.classList.remove("is-disabled");

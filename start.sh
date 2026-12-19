@@ -4,9 +4,13 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PORT="${PORT:-8765}"
 HOST="${HOST:-127.0.0.1}"
-if [ "${1:-}" = "--lan" ]; then
-  HOST="0.0.0.0"
-fi
+WITH_DEMUCS=0
+for arg in "$@"; do
+  case "$arg" in
+    --lan) HOST="0.0.0.0" ;;
+    --with-demucs) WITH_DEMUCS=1 ;;
+  esac
+done
 URL="http://127.0.0.1:${PORT}"
 
 check_deps() {
@@ -57,6 +61,14 @@ PYTHON_BIN="$(find_python)"
 if ! check_deps "$PYTHON_BIN"; then
   echo "正在补齐缺失的 Python 依赖..."
   "$PYTHON_BIN" -m pip install -r "$DIR/requirements.txt"
+fi
+
+# Optional dependency: Demucs vocal separation (only installed when --with-demucs is passed)
+if [ "$WITH_DEMUCS" = "1" ]; then
+  if ! "$PYTHON_BIN" -c "import demucs" >/dev/null 2>&1; then
+    echo "检测到 --with-demucs，正在安装可选依赖 demucs>=4.0..."
+    "$PYTHON_BIN" -m pip install "demucs>=4.0" || echo "⚠️ 安装 demucs 失败，已跳过此功能，继续启动主服务..."
+  fi
 fi
 
 # If an older Prosody Stage server is already running on this port, stop it cleanly first
