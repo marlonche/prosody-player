@@ -6,10 +6,32 @@ cd /d "%~dp0"
 set "WITH_DEMUCS=0"
 :parse_args
 if "%~1"=="" goto args_done
+if "%~1"=="-h" goto show_help
+if "%~1"=="--help" goto show_help
 if "%~1"=="--lan" set "HOST=0.0.0.0"
 if "%~1"=="--with-demucs" set "WITH_DEMUCS=1"
 shift
 goto parse_args
+:show_help
+echo 用法: start.bat [选项]
+echo.
+echo 选项:
+echo   -h, --help      显示此帮助信息并退出
+echo   --lan           监听 0.0.0.0，允许局域网内其他设备通过本机 IP 访问
+echo   --with-demucs   在纯 CPU 机器上强制安装可选依赖 demucs（用于人声/背景音分离）
+echo                   注：检测到 NVIDIA CUDA 或 Apple Silicon MPS 时会自动安装，无需此参数
+echo.
+echo 环境变量（可选）:
+echo   HOST            监听地址，默认 127.0.0.1（传 --lan 时等同于 0.0.0.0）
+echo   PORT            监听端口，默认 8765
+echo   NO_OPEN=1       启动后不自动打开浏览器
+echo.
+echo 示例:
+echo   .\start.bat
+echo   .\start.bat --lan
+echo   .\start.bat --with-demucs
+echo   .\start.bat --lan --with-demucs
+exit /b 0
 :args_done
 
 if defined PORT set "PORT=%PORT: =%"
@@ -68,11 +90,22 @@ if not exist "%PYTHON_BIN%" (
     )
 )
 
-rem Optional dependency: Demucs vocal separation (only installed when --with-demucs is passed)
-if "%WITH_DEMUCS%"=="1" (
-    "%PYTHON_BIN%" -c "import demucs" >nul 2>nul
-    if errorlevel 1 (
-        echo 检测到 --with-demucs，正在安装可选依赖 demucs>=4.0...
+rem Optional dependency: Demucs vocal separation
+rem Auto-installs on CUDA/MPS GPUs (ignoring --with-demucs); on CPU-only machines requires --with-demucs
+"%PYTHON_BIN%" -c "import demucs" >nul 2>nul
+if errorlevel 1 (
+    set "INSTALL_DEMUCS=0"
+    set "DEMUCS_REASON="
+    "%PYTHON_BIN%" -c "import sys, torch; sys.exit(0 if (torch.cuda.is_available() or (hasattr(torch.backends,'mps') and torch.backends.mps.is_available())) else 1)" >nul 2>nul
+    if not errorlevel 1 (
+        set "INSTALL_DEMUCS=1"
+        set "DEMUCS_REASON=检测到 GPU/MPS 加速"
+    ) else if "%WITH_DEMUCS%"=="1" (
+        set "INSTALL_DEMUCS=1"
+        set "DEMUCS_REASON=检测到 --with-demucs"
+    )
+    if "!INSTALL_DEMUCS!"=="1" (
+        echo !DEMUCS_REASON!，正在安装可选依赖 demucs>=4.0...
         "%PYTHON_BIN%" -m pip install "demucs>=4.0"
         if errorlevel 1 (
             echo [Warning] 安装 demucs 失败，已跳过此功能，继续启动主服务...

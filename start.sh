@@ -5,8 +5,32 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 PORT="${PORT:-8765}"
 HOST="${HOST:-127.0.0.1}"
 WITH_DEMUCS=0
+show_help() {
+  cat <<'EOF'
+用法: ./start.sh [选项]
+
+选项:
+  -h, --help      显示此帮助信息并退出
+  --lan           监听 0.0.0.0，允许局域网内其他设备通过本机 IP 访问
+  --with-demucs   在纯 CPU 机器上强制安装可选依赖 demucs（用于人声/背景音分离）
+                  注：检测到 NVIDIA CUDA 或 Apple Silicon MPS 时会自动安装，无需此参数
+
+环境变量（可选）:
+  HOST            监听地址，默认 127.0.0.1（传 --lan 时等同于 0.0.0.0）
+  PORT            监听端口，默认 8765
+  NO_OPEN=1       启动后不自动打开浏览器
+  FORCE_VENV=1    强制创建并使用项目本地 .venv 虚拟环境
+
+示例:
+  ./start.sh
+  ./start.sh --lan
+  ./start.sh --with-demucs
+  ./start.sh --lan --with-demucs
+EOF
+}
 for arg in "$@"; do
   case "$arg" in
+    -h|--help) show_help; exit 0 ;;
     --lan) HOST="0.0.0.0" ;;
     --with-demucs) WITH_DEMUCS=1 ;;
   esac
@@ -63,10 +87,20 @@ if ! check_deps "$PYTHON_BIN"; then
   "$PYTHON_BIN" -m pip install -r "$DIR/requirements.txt"
 fi
 
-# Optional dependency: Demucs vocal separation (only installed when --with-demucs is passed)
-if [ "$WITH_DEMUCS" = "1" ]; then
-  if ! "$PYTHON_BIN" -c "import demucs" >/dev/null 2>&1; then
-    echo "检测到 --with-demucs，正在安装可选依赖 demucs>=4.0..."
+# Optional dependency: Demucs vocal separation
+# Auto-installs on CUDA/MPS GPUs (ignoring --with-demucs); on CPU-only machines requires --with-demucs
+if ! "$PYTHON_BIN" -c "import demucs" >/dev/null 2>&1; then
+  INSTALL_DEMUCS=0
+  DEMUCS_REASON=""
+  if "$PYTHON_BIN" -c "import sys, torch; sys.exit(0 if (torch.cuda.is_available() or (hasattr(torch.backends,'mps') and torch.backends.mps.is_available())) else 1)" >/dev/null 2>&1; then
+    INSTALL_DEMUCS=1
+    DEMUCS_REASON="检测到 GPU/MPS 加速"
+  elif [ "$WITH_DEMUCS" = "1" ]; then
+    INSTALL_DEMUCS=1
+    DEMUCS_REASON="检测到 --with-demucs"
+  fi
+  if [ "$INSTALL_DEMUCS" = "1" ]; then
+    echo "${DEMUCS_REASON}，正在安装可选依赖 demucs>=4.0..."
     "$PYTHON_BIN" -m pip install "demucs>=4.0" || echo "⚠️ 安装 demucs 失败，已跳过此功能，继续启动主服务..."
   fi
 fi
