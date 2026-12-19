@@ -88,6 +88,14 @@
   const transcriptMarkedBtn = $("transcriptMarkedBtn");
   const transcriptList = $("transcriptList");
 
+  const bilingualToggleBtn = $("bilingualToggleBtn");
+  const bilingualDrawer = $("bilingualDrawer");
+  const bilingualSearch = $("bilingualSearch");
+  const bilingualRefreshBtn = $("bilingualRefreshBtn");
+  const bilingualList = $("bilingualList");
+  const bilingualCache = new Map();
+  let bilingualLoadingForId = null;
+
   const youtubeToggleBtn = $("youtubeToggleBtn");
   const youtubeModal = $("youtubeModal");
   const youtubeForm = $("youtubeForm");
@@ -5593,6 +5601,7 @@
 
   function closeAllOverlays() {
     transcriptDrawer.classList.add("hidden");
+    if (bilingualDrawer) bilingualDrawer.classList.add("hidden");
     uploadModal.classList.add("hidden");
     if (youtubeModal) youtubeModal.classList.add("hidden");
     drawerBackdrop.classList.add("hidden");
@@ -5669,6 +5678,131 @@
         el.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
     });
+    updateBilingualActiveSentence();
+  }
+
+  function renderBilingualDrawer() {
+    if (!bilingualList) return;
+    const ep = state.episode;
+    bilingualList.innerHTML = "";
+    if (!ep) {
+      bilingualList.innerHTML = `<div class="catalog-loading">请先加载一集音频或视频</div>`;
+      return;
+    }
+
+    if (bilingualLoadingForId === ep.id) {
+      bilingualList.innerHTML = `<div class="catalog-loading">正在调用 Google 翻译生成英汉对照...</div>`;
+      return;
+    }
+
+    const sentences = bilingualCache.get(ep.id);
+    if (!sentences) {
+      return;
+    }
+
+    const query = (bilingualSearch && bilingualSearch.value || "").trim().toLowerCase();
+    const frag = document.createDocumentFragment();
+    let shown = 0;
+
+    sentences.forEach((sent) => {
+      const en = sent.en || "";
+      const zh = sent.zh || "";
+      if (query && !en.toLowerCase().includes(query) && !zh.toLowerCase().includes(query)) {
+        return;
+      }
+      shown++;
+      const item = document.createElement("div");
+      item.className = "bi-item";
+      item.dataset.start = String(sent.start || 0);
+      item.dataset.end = String(sent.end || sent.start || 0);
+      item.title = `${formatTime(sent.start || 0)} · 点击跳转播放`;
+
+      const enRow = document.createElement("div");
+      enRow.className = "bi-en";
+      enRow.textContent = en;
+
+      const zhRow = document.createElement("div");
+      zhRow.className = "bi-zh";
+      zhRow.textContent = zh || "（暂无译文）";
+
+      item.appendChild(enRow);
+      item.appendChild(zhRow);
+      item.addEventListener("click", () => {
+        seekToTime(Number(sent.start) || 0, true);
+      });
+      frag.appendChild(item);
+    });
+
+    if (shown === 0) {
+      const empty = document.createElement("div");
+      empty.className = "catalog-loading";
+      empty.textContent = query ? "未找到匹配的英文或中文句子" : "本篇暂无可对照的文本";
+      frag.appendChild(empty);
+    }
+
+    bilingualList.appendChild(frag);
+    updateBilingualActiveSentence();
+  }
+
+  function updateBilingualActiveSentence() {
+    if (!bilingualList || !bilingualDrawer || bilingualDrawer.classList.contains("hidden")) return;
+    const t = getMediaTime();
+    const items = bilingualList.querySelectorAll(".bi-item");
+    let activeEl = null;
+    items.forEach((el) => {
+      const s = Number(el.dataset.start) || 0;
+      const e = Number(el.dataset.end) || s;
+      const isAct = t >= s - 0.05 && t <= e + 0.15;
+      el.classList.toggle("is-active", isAct);
+      if (isAct) activeEl = el;
+    });
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  async function loadBilingual(forceRefresh = false) {
+    const ep = state.episode;
+    if (!ep || !bilingualList) {
+      renderBilingualDrawer();
+      return;
+    }
+    if (!forceRefresh && bilingualCache.has(ep.id)) {
+      renderBilingualDrawer();
+      return;
+    }
+    bilingualLoadingForId = ep.id;
+    renderBilingualDrawer();
+    if (bilingualRefreshBtn) bilingualRefreshBtn.disabled = true;
+
+    try {
+      const url = `/api/episodes/${encodeURIComponent(ep.id)}/bilingual${forceRefresh ? "?refresh=1" : ""}`;
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        const msg = await resp.text();
+        throw new Error(msg || `HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (Array.isArray(data.sentences)) {
+        bilingualCache.set(ep.id, data.sentences);
+      }
+    } catch (err) {
+      if (bilingualLoadingForId === ep.id) {
+        bilingualLoadingForId = null;
+        bilingualList.innerHTML = `<div class="catalog-loading">翻译加载失败：${escapeHtml(err.message || String(err))}</div>`;
+      }
+      showToast("英汉对照翻译失败，请稍后重试", true);
+      if (bilingualRefreshBtn) bilingualRefreshBtn.disabled = false;
+      return;
+    }
+
+    if (bilingualLoadingForId === ep.id) {
+      bilingualLoadingForId = null;
+    }
+    if (bilingualRefreshBtn) bilingualRefreshBtn.disabled = false;
+    if (state.episode && state.episode.id === ep.id) {
+      renderBilingualDrawer();
+    }
   }
 
   // ------------------------------------------------------------------------
@@ -6096,6 +6230,20 @@
     openDrawer(transcriptDrawer);
     updateTranscriptActiveLine(state.activeLineIdx);
   });
+  if (bilingualToggleBtn && bilingualDrawer) {
+    bilingualToggleBtn.addEventListener("click", () => {
+      openDrawer(bilingualDrawer);
+      loadBilingual(false);
+    });
+  }
+  if (bilingualSearch) {
+    bilingualSearch.addEventListener("input", renderBilingualDrawer);
+  }
+  if (bilingualRefreshBtn) {
+    bilingualRefreshBtn.addEventListener("click", () => {
+      loadBilingual(true);
+    });
+  }
   if (youtubeToggleBtn && youtubeModal) {
     youtubeToggleBtn.addEventListener("click", () => {
       closeAllOverlays();
@@ -6221,6 +6369,13 @@
       if (transcriptDrawer.classList.contains("hidden")) {
         openDrawer(transcriptDrawer);
         updateTranscriptActiveLine(state.activeLineIdx);
+      } else {
+        closeAllOverlays();
+      }
+    } else if (e.key === "g" || e.key === "G") {
+      if (bilingualDrawer && bilingualDrawer.classList.contains("hidden")) {
+        openDrawer(bilingualDrawer);
+        loadBilingual(false);
       } else {
         closeAllOverlays();
       }

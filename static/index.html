@@ -74,6 +74,17 @@
           </svg>
           <span>全文</span>
         </button>
+        <button id="bilingualToggleBtn" class="icon-btn" title="英汉对照 (G)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 8l6 6"/>
+            <path d="M4 14l6-6 2-3"/>
+            <path d="M2 5h12"/>
+            <path d="M7 2h1"/>
+            <path d="M22 22l-5-10-5 10"/>
+            <path d="M14 18h6"/>
+          </svg>
+          <span>英汉对照</span>
+        </button>
       </div>
     </header>
 
@@ -356,6 +367,22 @@
         <button class="drawer-close" data-close="transcriptDrawer">✕</button>
       </div>
       <div id="transcriptList" class="drawer-body"></div>
+    </aside>
+
+    <!-- Bilingual English-Chinese Drawer -->
+    <aside id="bilingualDrawer" class="drawer bilingual-drawer hidden">
+      <div class="drawer-header">
+        <h3>英汉对照</h3>
+        <input id="bilingualSearch" class="drawer-search" type="text" placeholder="搜索英文或中文..." />
+        <button id="bilingualRefreshBtn" class="mini-icon-btn" title="重新调用 Google 翻译">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="23 4 23 10 17 10"/>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+          </svg>
+        </button>
+        <button class="drawer-close" data-close="bilingualDrawer">✕</button>
+      </div>
+      <div id="bilingualList" class="drawer-body bilingual-body"></div>
     </aside>
 
     <!-- YouTube Import Modal -->

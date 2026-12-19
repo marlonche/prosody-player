@@ -20,6 +20,7 @@ from pathlib import Path
 from aiohttp import web
 
 from dictionary import lookup_word
+from translator import build_bilingual_sentences, translate_sentences
 from npr_fetcher import (
     fetch_npr_catalog,
     fetch_npr_episode,
@@ -43,6 +44,11 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # In-memory background job registry
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+
+# Serialize Google Translate requests globally so nothing runs concurrently
+BILINGUAL_LOCK = threading.Lock()
+BILINGUAL_INFLIGHT: set[str] = set()
+BILINGUAL_INFLIGHT_GUARD = threading.Lock()
 
 
 def _update_job(job_id: str, **kwargs) -> None:
@@ -136,6 +142,7 @@ async def handle_get_prosody(request: web.Request) -> web.Response:
     prosody_path = ep_dir / "prosody.json"
     if not prosody_path.exists():
         raise web.HTTPNotFound(text="Prosody data not found for episode")
+    _start_bilingual_prefetch(ep_id, ep_dir)
     return web.FileResponse(
         prosody_path,
         headers={"Content-Type": "application/json; charset=utf-8"},
@@ -231,6 +238,122 @@ async def handle_get_transcript(request: web.Request) -> web.StreamResponse:
             "Content-Disposition": f'attachment; filename="{ep_id}_transcript.txt"',
         },
     )
+
+
+def _is_bilingual_cache_fresh(ep_dir: Path) -> bool:
+    prosody_path = ep_dir / "prosody.json"
+    cache_path = ep_dir / "bilingual.json"
+    if not prosody_path.exists() or not cache_path.exists():
+        return False
+    try:
+        prosody_mtime = prosody_path.stat().st_mtime
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        return (
+            isinstance(cached, dict)
+            and isinstance(cached.get("sentences"), list)
+            and bool(cached.get("sentences"))
+            and float(cached.get("prosody_mtime") or 0) >= prosody_mtime
+        )
+    except Exception:
+        return False
+
+
+def _load_or_build_bilingual(ep_id: str, ep_dir: Path, refresh: bool = False) -> dict:
+    prosody_path = ep_dir / "prosody.json"
+    if not prosody_path.exists():
+        raise FileNotFoundError("prosody.json not found")
+
+    cache_path = ep_dir / "bilingual.json"
+
+    def read_cached() -> dict | None:
+        if not cache_path.exists():
+            return None
+        try:
+            prosody_mtime = prosody_path.stat().st_mtime
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(cached, dict)
+                and isinstance(cached.get("sentences"), list)
+                and cached.get("sentences")
+                and float(cached.get("prosody_mtime") or 0) >= prosody_mtime
+            ):
+                return {
+                    "id": ep_id,
+                    "sentences": cached["sentences"],
+                    "count": len(cached["sentences"]),
+                    "cached": True,
+                }
+        except Exception:
+            return None
+        return None
+
+    if not refresh:
+        hit = read_cached()
+        if hit is not None:
+            return hit
+
+    with BILINGUAL_LOCK:
+        # Re-check after waiting on the lock (e.g. prefetch just finished)
+        if not refresh:
+            hit = read_cached()
+            if hit is not None:
+                return hit
+
+        prosody_mtime = prosody_path.stat().st_mtime
+        prosody_data = json.loads(prosody_path.read_text(encoding="utf-8"))
+        sentences = build_bilingual_sentences(prosody_data)
+        translate_sentences(sentences, source="en", target="zh-CN")
+
+        payload = {
+            "id": ep_id,
+            "prosody_mtime": prosody_mtime,
+            "updated_at": time.time(),
+            "sentences": sentences,
+        }
+        tmp_path = ep_dir / "bilingual.json.tmp"
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(cache_path)
+
+        return {
+            "id": ep_id,
+            "sentences": sentences,
+            "count": len(sentences),
+            "cached": False,
+        }
+
+
+def _start_bilingual_prefetch(ep_id: str, ep_dir: Path) -> None:
+    """Kick off sequential background Google Translate once audio/prosody is ready."""
+    if _is_bilingual_cache_fresh(ep_dir):
+        return
+    with BILINGUAL_INFLIGHT_GUARD:
+        if ep_id in BILINGUAL_INFLIGHT:
+            return
+        BILINGUAL_INFLIGHT.add(ep_id)
+
+    def _bg():
+        try:
+            _load_or_build_bilingual(ep_id, ep_dir, refresh=False)
+        except Exception:
+            pass
+        finally:
+            with BILINGUAL_INFLIGHT_GUARD:
+                BILINGUAL_INFLIGHT.discard(ep_id)
+
+    threading.Thread(target=_bg, daemon=True, name=f"bilingual-{ep_id}").start()
+
+
+async def handle_get_bilingual(request: web.Request) -> web.Response:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    if not (ep_dir / "prosody.json").exists():
+        raise web.HTTPNotFound(text="Episode not found")
+    refresh = request.query.get("refresh", "0") in ("1", "true", "yes")
+    try:
+        result = await asyncio.to_thread(_load_or_build_bilingual, ep_id, ep_dir, refresh)
+    except Exception as exc:
+        raise web.HTTPBadGateway(text=f"Google Translate request failed: {exc}")
+    return web.json_response(result)
 
 
 async def handle_delete_episode(request: web.Request) -> web.Response:
@@ -348,6 +471,7 @@ async def handle_import_npr(request: web.Request) -> web.Response:
                 progress=1.0,
                 message="完成！正在打开播放器...",
             )
+            _start_bilingual_prefetch(ep_id, ep_dir)
         except Exception as exc:
             _update_job(
                 job_id,
@@ -435,6 +559,7 @@ async def handle_import_youtube(request: web.Request) -> web.Response:
                 progress=1.0,
                 message="YouTube 韵律解析完成！正在打开播放器...",
             )
+            _start_bilingual_prefetch(ep_id, ep_dir)
         except Exception as exc:
             _update_job(
                 job_id,
@@ -539,6 +664,7 @@ async def handle_upload_local(request: web.Request) -> web.Response:
 
             _run_analyze_episode(ep_dir, progress_cb=cb)
             _update_job(job_id, status="done", progress=1.0, message="分析完成！")
+            _start_bilingual_prefetch(ep_id, ep_dir)
         except Exception as exc:
             _update_job(job_id, status="error", error=str(exc), message=f"分析失败: {exc}")
 
@@ -723,6 +849,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/episodes/{ep_id}/audio", handle_get_audio)
     app.router.add_get("/api/episodes/{ep_id}/word-clip", handle_get_word_clip)
     app.router.add_get("/api/episodes/{ep_id}/transcript", handle_get_transcript)
+    app.router.add_get("/api/episodes/{ep_id}/bilingual", handle_get_bilingual)
     app.router.add_get("/api/episodes/{ep_id}/marks", handle_get_marks)
     app.router.add_put("/api/episodes/{ep_id}/marks", handle_put_marks)
     app.router.add_delete("/api/episodes/{ep_id}", handle_delete_episode)

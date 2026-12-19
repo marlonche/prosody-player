@@ -2363,6 +2363,43 @@ html, body {
   color: #86efac;
 }
 
+/* Bilingual English-Chinese Drawer */
+.bilingual-drawer {
+  width: min(600px, 92vw);
+}
+.bilingual-body {
+  padding: 12px 14px 20px;
+  gap: 8px;
+}
+.bi-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  transition: background 0.12s, border-color 0.12s;
+}
+.bi-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.bi-item.is-active {
+  background: rgba(255, 190, 77, 0.11);
+  border-color: rgba(255, 190, 77, 0.35);
+}
+.bi-en {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.bi-zh {
+  margin-top: 4px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: rgba(215, 224, 238, 0.78);
+  word-break: break-word;
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;
