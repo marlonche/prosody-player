@@ -60,23 +60,20 @@ cd prosody-player
 
 ### 共享给局域网其他设备访问（手机 / 平板 / 其他电脑）
 
-让服务监听 `0.0.0.0` 即可供同一 Wi-Fi / 局域网下的其他设备访问：
+三个平台统一加上 **`--lan`** 参数即可（其他参数说明可运行 `-h` 查看）：
 
-- **Windows（最简单：直接加 `--lan` 参数）**：
-  PowerShell or CMD
+- **Windows**（PowerShell 或 CMD）：
   ```cmd
   .\start.bat --lan
   ```
-- **Windows（环境变量方式）**：
-  - PowerShell：`$env:HOST="0.0.0.0"; .\start.bat`
-  - CMD：`set "HOST=0.0.0.0" && .\start.bat`（注意 CMD 里若不加双引号，`&&` 前不要留空格）
-  > 1. 在命令行运行 `ipconfig` 查看本机当前网络的 **IPv4 地址**（如 `192.168.1.100`），其他设备浏览器打开 `http://192.168.1.100:8765` 即可。
-  > 2. 首次启动若弹出 **Windows 防火墙**提示，请勾选「专用网络」并点击 **允许访问**（若未弹窗且无法访问，请在 Windows 防火墙入站规则中放行 TCP `8765` 端口）。
 - **macOS / Ubuntu**：
   ```bash
-  HOST=0.0.0.0 ./start.sh
+  ./start.sh --lan
   ```
-  然后在其他设备浏览器打开 `http://<本机局域网IP>:8765`。
+
+然后在同一 Wi-Fi / 局域网下的其他设备浏览器打开 `http://<本机局域网IP>:8765` 即可：
+> - **Windows 查看 IP**：命令行运行 `ipconfig` 看 **IPv4 地址**；首次启动若弹出防火墙提示，勾选「专用网络」并点击**允许访问**（否则在入站规则中放行 TCP `8765` 端口）。
+> - **macOS / Ubuntu 查看 IP**：终端运行 `ifconfig` 或 `hostname -I`。
 
 > **提示**：
 > - 首次下载并分析新节目时，程序会自动从 Hugging Face 下载 `facebook/wav2vec2-base-960h` 语音对齐模型（约 360 MB）并缓存到本地。
@@ -89,7 +86,7 @@ cd prosody-player
 1. **多来源内容导入**
    - **NPR 自动节目单**：左侧可折叠边栏自动抓取 NPR 五大栏目（All Things Considered、Morning Edition、Weekend Edition Sat/Sun、Fresh Air）最新一期有稿音频，支持搜索、筛选与本地缓存管理（悬停右上角红 `✕` 删除）。
    - **YouTube 内嵌视频 + 韵律字幕**：粘贴带英文字幕（人工或自动）的 YouTube 链接，仅下载轻量化音轨做本地对齐与音高分析，画面通过 YouTube IFrame 播放器同步播放（支持小窗 / 中窗 / 大窗 / 隐藏画面，不支持的倍速自动置灰，默认自动关闭 YouTube 内置字幕，遇禁止嵌入视频自动回退本地音轨）。
-   - **可选去背景音乐（Demucs 人声分离）**：YouTube 导入与本地上传对话框均提供「整轨去除背景音乐」开关（默认关闭）；开启后可在连续播放时随时一键切换 **「纯人声 / 含背景音」**（YouTube 模式下静音原画面并同步播放纯人声音轨）。关闭时，在 Apple Silicon / NVIDIA GPU 且安装了 `demucs` 的电脑上，暂停后点击 YouTube 单个单词仍可按需做 2 秒局部人声分离去 BGM 并缓存（视频下方可随时一键开关「单字去 BGM」；性能不足或未安装 `demucs` 时自动跳过，零负担）。安装命令：`pip install demucs`。
+   - **可选去背景音乐（Demucs 人声分离）**：YouTube 导入与本地上传对话框均提供「整轨去除背景音乐」开关（默认关闭）；开启后可在连续播放时随时一键切换 **「纯人声 / 含背景音」**（YouTube 模式下静音原画面并同步播放纯人声音轨）。关闭时，在已安装 `demucs` 的电脑上，暂停后点击 YouTube 单个单词仍可按需做局部人声分离去 BGM 并缓存（可随时一键开关「单字去 BGM」）。检测到 **NVIDIA CUDA / Apple Silicon MPS** 时启动脚本会自动安装 `demucs`；纯 CPU 机器可用 `.\start.bat --with-demucs`（或 `./start.sh --with-demucs`）按需安装。
    - **本地上传**：支持直接上传本地音频（MP3/WAV/M4A 等）与英文文本。
 
 2. **真实声学分析引擎**
