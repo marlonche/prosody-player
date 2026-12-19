@@ -8,7 +8,11 @@ from typing import Any
 
 import requests
 
-TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+TRANSLATE_ENDPOINTS = (
+    ("single", "https://translate.googleapis.com/translate_a/single", "dict-chrome-ex"),
+    ("clients5", "https://clients5.google.com/translate_a/t", "dict-chrome-ex"),
+    ("single", "https://translate.googleapis.com/translate_a/single", "gtx"),
+)
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 _TERM_PUNCT_RE = re.compile(r"([.!?])[\"'”’)\]]*$")
@@ -140,23 +144,39 @@ def build_bilingual_sentences(prosody_data: dict[str, Any]) -> list[dict[str, An
 
 
 def _google_translate_raw(text: str, source: str = "en", target: str = "zh-CN", timeout: float = 15.0) -> str:
-    resp = requests.get(
-        TRANSLATE_URL,
-        params={
-            "client": "gtx",
-            "sl": source,
-            "tl": target,
-            "dt": "t",
-            "q": text,
-        },
-        headers={"User-Agent": "Mozilla/5.0"},
-        timeout=timeout,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    if not isinstance(data, list) or not data or not isinstance(data[0], list):
-        return ""
-    return "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0])
+    last_err: Exception | None = None
+    for idx, (kind, url, client) in enumerate(TRANSLATE_ENDPOINTS):
+        params: dict[str, str] = {"client": client, "sl": source, "tl": target}
+        if kind == "single":
+            params["dt"] = "t"
+        try:
+            resp = requests.post(
+                url,
+                params=params,
+                data={"q": text},
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=timeout,
+            )
+            if resp.status_code == 429:
+                last_err = RuntimeError(f"HTTP 429 Too Many Requests ({client})")
+                time.sleep(0.8 * (idx + 1))
+                continue
+            resp.raise_for_status()
+            data = resp.json()
+            if kind == "clients5":
+                if isinstance(data, list) and data and isinstance(data[0], str):
+                    return data[0]
+                return ""
+            if not isinstance(data, list) or not data or not isinstance(data[0], list):
+                return ""
+            return "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0])
+        except Exception as exc:
+            last_err = exc
+            if idx + 1 < len(TRANSLATE_ENDPOINTS):
+                time.sleep(0.5)
+    if last_err is not None:
+        raise last_err
+    return ""
 
 
 def _translate_batch(batch: list[str], source: str = "en", target: str = "zh-CN") -> list[str]:
@@ -164,7 +184,7 @@ def _translate_batch(batch: list[str], source: str = "en", target: str = "zh-CN"
         return []
     joined = "\n".join(batch)
     last_err: Exception | None = None
-    for _ in range(2):
+    for attempt in range(2):
         try:
             translated = _google_translate_raw(joined, source=source, target=target)
             parts = [p.strip() for p in translated.split("\n")]
@@ -178,9 +198,12 @@ def _translate_batch(batch: list[str], source: str = "en", target: str = "zh-CN"
                     out.append(t.replace("\n", " "))
                 except Exception:
                     out.append("")
+                time.sleep(0.25)
             return out
         except Exception as exc:
             last_err = exc
+            if attempt == 0:
+                time.sleep(1.5)
     if last_err is not None:
         raise last_err
     return [""] * len(batch)
@@ -191,7 +214,7 @@ def translate_sentences(
     source: str = "en",
     target: str = "zh-CN",
     max_batch_chars: int = 2400,
-    batch_delay: float = 0.35,
+    batch_delay: float = 0.8,
 ) -> list[dict[str, Any]]:
     """Populate `zh` field for each sentence dict using sequential batched Google Translate."""
     if not sentences:

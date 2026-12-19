@@ -95,6 +95,8 @@
   const bilingualList = $("bilingualList");
   const bilingualCache = new Map();
   let bilingualLoadingForId = null;
+  let lastBilingualActiveEl = null;
+  let lastTranscriptActiveEl = null;
 
   const youtubeToggleBtn = $("youtubeToggleBtn");
   const youtubeModal = $("youtubeModal");
@@ -5667,17 +5669,74 @@
     }
 
     transcriptList.appendChild(frag);
+    lastTranscriptActiveEl = null;
+    if (!transcriptDrawer.classList.contains("hidden")) {
+      updateTranscriptActiveLine(state.activeLineIdx, true);
+    }
   }
 
-  function updateTranscriptActiveLine(idx) {
+  function scrollListToSecondSlot(container, activeEl) {
+    if (!container || !activeEl) return;
+    const containerRect = container.getBoundingClientRect();
+    const activeRect = activeEl.getBoundingClientRect();
+    const topPadding = parseFloat(getComputedStyle(container).paddingTop) || 12;
+    const prevEl = activeEl.previousElementSibling;
+
+    // Place the previous item at the top so the active item sits at slot #2.
+    // If previous + active together exceed the viewport height, anchor active at the top instead.
+    let anchorEl = prevEl || activeEl;
+    if (prevEl) {
+      const prevRect = prevEl.getBoundingClientRect();
+      const combinedHeight = activeRect.bottom - prevRect.top;
+      if (combinedHeight + topPadding > containerRect.height) {
+        anchorEl = activeEl;
+      }
+    }
+
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const targetTop = Math.max(
+      0,
+      container.scrollTop + (anchorRect.top - containerRect.top) - topPadding
+    );
+    container.scrollTo({ top: targetTop, behavior: "auto" });
+  }
+
+  function syncPagedActiveItem(container, activeEl, lastActiveEl, forceAnchor) {
+    if (!container || !activeEl) return lastActiveEl;
+    const changed = activeEl !== lastActiveEl;
+    if (forceAnchor) {
+      scrollListToSecondSlot(container, activeEl);
+      return activeEl;
+    }
+    if (!changed) return activeEl;
+
+    const containerRect = container.getBoundingClientRect();
+    const activeRect = activeEl.getBoundingClientRect();
+    const isAbove = activeRect.top < containerRect.top + 4;
+    const isAtBottom = activeRect.bottom > containerRect.bottom - 20;
+
+    if (isAbove || isAtBottom) {
+      scrollListToSecondSlot(container, activeEl);
+    }
+    return activeEl;
+  }
+
+  function updateTranscriptActiveLine(idx, forceAnchor = false) {
     const items = transcriptList.querySelectorAll(".tr-line");
+    let activeEl = null;
     items.forEach((el) => {
       const isAct = Number(el.dataset.lineIdx) === idx;
       el.classList.toggle("is-active", isAct);
-      if (isAct && !transcriptDrawer.classList.contains("hidden")) {
-        el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      }
+      if (isAct) activeEl = el;
     });
+    if (activeEl && !transcriptDrawer.classList.contains("hidden")) {
+      lastTranscriptActiveEl = syncPagedActiveItem(
+        transcriptList,
+        activeEl,
+        lastTranscriptActiveEl,
+        forceAnchor
+      );
+    }
     updateBilingualActiveSentence();
   }
 
@@ -5741,10 +5800,11 @@
     }
 
     bilingualList.appendChild(frag);
-    updateBilingualActiveSentence();
+    lastBilingualActiveEl = null;
+    updateBilingualActiveSentence(true);
   }
 
-  function updateBilingualActiveSentence() {
+  function updateBilingualActiveSentence(forceAnchor = false) {
     if (!bilingualList || !bilingualDrawer || bilingualDrawer.classList.contains("hidden")) return;
     const t = getMediaTime();
     const items = bilingualList.querySelectorAll(".bi-item");
@@ -5756,9 +5816,14 @@
       el.classList.toggle("is-active", isAct);
       if (isAct) activeEl = el;
     });
-    if (activeEl) {
-      activeEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }
+
+    if (!activeEl) return;
+    lastBilingualActiveEl = syncPagedActiveItem(
+      bilingualList,
+      activeEl,
+      lastBilingualActiveEl,
+      forceAnchor
+    );
   }
 
   async function loadBilingual(forceRefresh = false) {
@@ -6228,11 +6293,13 @@
   // Drawers & Modals
   transcriptToggleBtn.addEventListener("click", () => {
     openDrawer(transcriptDrawer);
-    updateTranscriptActiveLine(state.activeLineIdx);
+    lastTranscriptActiveEl = null;
+    updateTranscriptActiveLine(state.activeLineIdx, true);
   });
   if (bilingualToggleBtn && bilingualDrawer) {
     bilingualToggleBtn.addEventListener("click", () => {
       openDrawer(bilingualDrawer);
+      lastBilingualActiveEl = null;
       loadBilingual(false);
     });
   }
@@ -6368,13 +6435,15 @@
     } else if (e.key === "t" || e.key === "T") {
       if (transcriptDrawer.classList.contains("hidden")) {
         openDrawer(transcriptDrawer);
-        updateTranscriptActiveLine(state.activeLineIdx);
+        lastTranscriptActiveEl = null;
+        updateTranscriptActiveLine(state.activeLineIdx, true);
       } else {
         closeAllOverlays();
       }
     } else if (e.key === "g" || e.key === "G") {
       if (bilingualDrawer && bilingualDrawer.classList.contains("hidden")) {
         openDrawer(bilingualDrawer);
+        lastBilingualActiveEl = null;
         loadBilingual(false);
       } else {
         closeAllOverlays();
