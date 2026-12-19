@@ -207,13 +207,13 @@
         player.setOption("captions", "track", {});
         player.setOption("cc", "track", {});
       }
-    } catch (_) {}
+    } catch (_) { }
     try {
       if (typeof player.unloadModule === "function") {
         player.unloadModule("captions");
         player.unloadModule("cc");
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function ensureYouTubeCaptionsOffOnce(markDone = false) {
@@ -263,16 +263,16 @@
     if (yt.playerState === 1) {
       if (audioEl.paused) {
         if (audioEl.readyState >= 1) {
-          try { audioEl.currentTime = curT; } catch (_) {}
+          try { audioEl.currentTime = curT; } catch (_) { }
           audioEl.defaultPlaybackRate = baseRate;
           audioEl.playbackRate = baseRate;
           applyPracticeAudioConfig();
-          audioEl.play().catch(() => {});
+          audioEl.play().catch(() => { });
         }
       } else {
         const drift = audioEl.currentTime - curT;
         if (forceSnap || Math.abs(drift) > 0.16) {
-          try { audioEl.currentTime = curT; } catch (_) {}
+          try { audioEl.currentTime = curT; } catch (_) { }
           audioEl.playbackRate = baseRate;
         } else if (Math.abs(drift) > 0.035) {
           // Gentle pitch-preserving micro-nudge to maintain tight lip-sync with YouTube video
@@ -284,7 +284,7 @@
     } else {
       if (!audioEl.paused) audioEl.pause();
       if (forceSnap && audioEl.readyState >= 1) {
-        try { audioEl.currentTime = curT; } catch (_) {}
+        try { audioEl.currentTime = curT; } catch (_) { }
       }
     }
   }
@@ -315,7 +315,7 @@
       try {
         const cur = yt.player.getCurrentTime();
         if (Number.isFinite(cur) && cur >= 0) raw = cur;
-      } catch (_) {}
+      } catch (_) { }
 
       const now = performance.now();
       // YouTube IFrame API returns 0 from getCurrentTime() while a video is CUED/UNSTARTED
@@ -366,7 +366,7 @@
       try {
         const d = yt.player.getDuration();
         if (Number.isFinite(d) && d > 0) return d;
-      } catch (_) {}
+      } catch (_) { }
     }
     return Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : 0;
   }
@@ -386,7 +386,7 @@
         applyPracticeAudioConfig();
         try {
           yt.player.playVideo();
-        } catch (_) {}
+        } catch (_) { }
         return Promise.resolve();
       }
       showToast("YouTube 播放器正在加载，请稍候片刻");
@@ -401,7 +401,7 @@
       if (yt.player && yt.ready && typeof yt.player.pauseVideo === "function") {
         try {
           yt.player.pauseVideo();
-        } catch (_) {}
+        } catch (_) { }
       }
       return;
     }
@@ -420,10 +420,10 @@
       if (yt.player && yt.ready && typeof yt.player.seekTo === "function") {
         try {
           yt.player.seekTo(target, true);
-        } catch (_) {}
+        } catch (_) { }
       }
       if (isYtVocalsSynced() && audioEl.readyState >= 1) {
-        try { audioEl.currentTime = target; } catch (_) {}
+        try { audioEl.currentTime = target; } catch (_) { }
       }
       return;
     }
@@ -515,7 +515,7 @@
         const u = new URL(audioEl.src, window.location.origin);
         currentPath = u.pathname + u.search;
       }
-    } catch (_) {}
+    } catch (_) { }
 
     const swapSeq = ++state.audioSwapSeq;
     const applyReady = () => {
@@ -526,7 +526,7 @@
         return;
       }
       if (Math.abs((audioEl.currentTime || 0) - targetTime) > 0.05) {
-        try { audioEl.currentTime = targetTime; } catch (_) {}
+        try { audioEl.currentTime = targetTime; } catch (_) { }
       }
       state.audioPendingUntil = 0;
       applyPlaybackRate(rate);
@@ -539,7 +539,7 @@
         if (state.appMode === "speak") {
           startSpeakingPlay();
         } else {
-          audioEl.play().catch(() => {});
+          audioEl.play().catch(() => { });
         }
       }
     };
@@ -597,7 +597,7 @@
               const u = new URL(audioEl.src, window.location.origin);
               curPath = u.pathname + u.search;
             }
-          } catch (_) {}
+          } catch (_) { }
           if (curPath !== vocalsPath) {
             audioEl.preload = "auto";
             audioEl.src = vocalsPath;
@@ -634,7 +634,7 @@
       const prevReady = window.onYouTubeIframeAPIReady;
       window.onYouTubeIframeAPIReady = () => {
         if (typeof prevReady === "function") {
-          try { prevReady(); } catch (_) {}
+          try { prevReady(); } catch (_) { }
         }
         if (!settled) {
           settled = true;
@@ -673,7 +673,7 @@
         } else if (typeof yt.player.pauseVideo === "function") {
           yt.player.pauseVideo();
         }
-      } catch (_) {}
+      } catch (_) { }
     }
   }
 
@@ -786,7 +786,7 @@
               if (Array.isArray(avail) && avail.length) {
                 yt.supportedRates = avail;
               }
-            } catch (_) {}
+            } catch (_) { }
             syncSpeedOptionsForMedia(false);
             applyPracticeAudioConfig();
             ensureYouTubeCaptionsOffOnce(false);
@@ -808,7 +808,7 @@
                 if (Array.isArray(avail) && avail.length) {
                   yt.supportedRates = avail;
                 }
-              } catch (_) {}
+              } catch (_) { }
               syncSpeedOptionsForMedia(false);
               applyPracticeAudioConfig();
               try {
@@ -826,7 +826,7 @@
                     yt.lastKnownTime = cur;
                   }
                 }
-              } catch (_) {}
+              } catch (_) { }
 
               // If user clicked Play directly inside YouTube iframe while in Speaking Practice mode
               if (state.appMode === "speak") {
@@ -867,7 +867,7 @@
                     yt.lastKnownTime = cur;
                   }
                 }
-              } catch (_) {}
+              } catch (_) { }
               if (state.appMode === "speak") {
                 practice.lastTickPerfMs = 0;
                 stopPracticeTakeRecorder(true);
@@ -908,7 +908,7 @@
                 if (Array.isArray(avail) && avail.length) {
                   yt.supportedRates = avail;
                 }
-              } catch (_) {}
+              } catch (_) { }
               syncSpeedOptionsForMedia(false);
               applyPracticeAudioConfig();
               ensureYouTubeCaptionsOffOnce(false);
@@ -1081,12 +1081,12 @@
             state.audioPendingUntil = 0;
             return;
           }
-          try { audioEl.currentTime = curT; } catch (_) {}
+          try { audioEl.currentTime = curT; } catch (_) { }
           state.audioPendingUntil = 0;
           applyPlaybackRate(rate);
           applyPracticeAudioConfig();
           if (wasPlaying) {
-            audioEl.play().catch(() => {});
+            audioEl.play().catch(() => { });
           }
           updatePlayIcons();
         },
@@ -1114,7 +1114,7 @@
         chk.checked = false;
         chk.disabled = true;
         lbl.classList.add("is-disabled");
-        hint.textContent = "本机未安装 demucs，通过 .\\start.bat --with-demucs 支持（macOS/Linux: ./start.sh --with-demucs）";
+        hint.textContent = "本机未安装 demucs，通过 .\\start.bat --with-demucs 安装（macOS/Linux: ./start.sh --with-demucs）";
       } else {
         chk.disabled = false;
         lbl.classList.remove("is-disabled");
@@ -1172,12 +1172,12 @@
         state.demucsCaps = data.demucs;
         syncDemucsUi();
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function clearCleanWordClipCache() {
     cleanWordClipCache.forEach((url) => {
-      try { URL.revokeObjectURL(url); } catch (_) {}
+      try { URL.revokeObjectURL(url); } catch (_) { }
     });
     cleanWordClipCache.clear();
   }
@@ -1211,7 +1211,7 @@
   function stopWordClip() {
     wordClip.seq++;
     if (wordClip.abortCtrl) {
-      try { wordClip.abortCtrl.abort(); } catch (_) {}
+      try { wordClip.abortCtrl.abort(); } catch (_) { }
       wordClip.abortCtrl = null;
     }
     if (wordClip.intervalId) {
@@ -1225,10 +1225,10 @@
     try {
       wordClipAudio.muted = true;
       wordClipAudio.pause();
-    } catch (_) {}
+    } catch (_) { }
     try {
       cleanWordClipAudio.pause();
-    } catch (_) {}
+    } catch (_) { }
     clearAuditioningWordClass();
   }
 
@@ -1279,7 +1279,7 @@
       if (wordClip.seq !== mySeq) return;
       try {
         wordClipAudio.currentTime = clipStart;
-      } catch (_) {}
+      } catch (_) { }
 
       const startWatcher = () => {
         if (wordClip.seq !== mySeq) return;
@@ -1425,7 +1425,7 @@
           state.episodeProgress = parsed;
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   async function syncProgressFromServer() {
@@ -1451,9 +1451,9 @@
       if (changed) {
         try {
           localStorage.setItem(PROGRESS_KEY, JSON.stringify(state.episodeProgress));
-        } catch (_) {}
+        } catch (_) { }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function getSavedEpisodeProgress(epId, duration = 0) {
@@ -1480,14 +1480,14 @@
     state.episodeProgress[epId] = { time: cleanT, updatedAt: now };
     try {
       localStorage.setItem(PROGRESS_KEY, JSON.stringify(state.episodeProgress));
-    } catch (_) {}
+    } catch (_) { }
 
     fetch("/api/progress", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ episode_id: epId, time: cleanT, updatedAt: now }),
       keepalive: Boolean(keepalive),
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   function deleteEpisodeProgress(epId) {
@@ -1495,12 +1495,12 @@
     delete state.episodeProgress[epId];
     try {
       localStorage.setItem(PROGRESS_KEY, JSON.stringify(state.episodeProgress));
-    } catch (_) {}
+    } catch (_) { }
     fetch("/api/progress", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ episode_id: epId, delete: true }),
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   // ------------------------------------------------------------------------
@@ -1537,7 +1537,7 @@
         ids.forEach((id) => state.markedWords.add(Number(id)));
         localUpdatedAt = Number((parsed && parsed.updatedAt) || 0);
       }
-    } catch (_) {}
+    } catch (_) { }
     updateMarkedCountUi();
 
     // Sync from portable episode marks.json on disk (if newer)
@@ -1551,13 +1551,13 @@
           state.markedWords = new Set(srvIds.map((x) => Number(x)));
           try {
             localStorage.setItem(marksStorageKey(epId), JSON.stringify({ word_ids: srvIds, updatedAt: srvTime }));
-          } catch (_) {}
+          } catch (_) { }
           updateMarkedCountUi();
           applyMarkedClassesInDom();
           renderTranscriptDrawer();
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }
 
   function saveEpisodeMarks() {
@@ -1570,7 +1570,7 @@
     };
     try {
       localStorage.setItem(marksStorageKey(epId), JSON.stringify(payload));
-    } catch (_) {}
+    } catch (_) { }
 
     clearTimeout(marksSyncTimer);
     marksSyncTimer = setTimeout(() => {
@@ -1578,7 +1578,7 @@
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      }).catch(() => {});
+      }).catch(() => { });
     }, 220);
   }
 
@@ -1816,7 +1816,7 @@
     if (slot && slot.anim) {
       try {
         slot.anim.cancel();
-      } catch (_) {}
+      } catch (_) { }
       slot.anim = null;
     }
   }
@@ -2037,9 +2037,8 @@
       cancelSlotAnimation(prev.bottomSlot);
     }
     state.renderedLineKey = `${styleKey}|${topIdx}|${bottomIdx}|${activeSlot}`;
-    linesContainer.className = `lines-container mode-2${
-      state.appMode === "speak" ? " mode-speak" : ""
-    }${state.showSyllables ? " show-syllables" : ""}`;
+    linesContainer.className = `lines-container mode-2${state.appMode === "speak" ? " mode-speak" : ""
+      }${state.showSyllables ? " show-syllables" : ""}`;
     linesContainer.innerHTML = "";
     state.renderedWordEls.clear();
     state.currentLineModel = null;
@@ -2119,9 +2118,8 @@
     if (!force && key === state.renderedLineKey) return;
     state.renderedLineKey = key;
 
-    linesContainer.className = `lines-container mode-1${
-      state.appMode === "speak" ? " mode-speak" : ""
-    }${state.showSyllables ? " show-syllables" : ""}`;
+    linesContainer.className = `lines-container mode-1${state.appMode === "speak" ? " mode-speak" : ""
+      }${state.showSyllables ? " show-syllables" : ""}`;
     linesContainer.innerHTML = "";
     state.renderedWordEls.clear();
     state.currentLineModel = null;
@@ -2183,7 +2181,7 @@
       if (state.appMode === "speak") {
         startSpeakingPlay();
       } else {
-        mediaPlay().catch(() => {});
+        mediaPlay().catch(() => { });
       }
     }
   }
@@ -2499,9 +2497,8 @@
     const prevExpandedPad = canPreservePrev ? !!prev.hasExpandedBottomPad : false;
 
     state.renderedLineKey = styleKey;
-    linesContainer.className = `lines-container mode-dictation${
-      state.appMode === "speak" ? " mode-speak" : ""
-    }${state.showSyllables ? " show-syllables" : ""}`;
+    linesContainer.className = `lines-container mode-dictation${state.appMode === "speak" ? " mode-speak" : ""
+      }${state.showSyllables ? " show-syllables" : ""}`;
     linesContainer.innerHTML = "";
     state.renderedWordEls.clear();
     state.currentLineModel = null;
@@ -2867,8 +2864,8 @@
     // Preserve exact camera lag offset across seamless virtualized window shifts (0.00px jump!)
     const preservedLag =
       isContinuousShift &&
-      curModel.displayScrollX !== null &&
-      curModel.lastTargetX !== null
+        curModel.displayScrollX !== null &&
+        curModel.lastTargetX !== null
         ? curModel.displayScrollX - curModel.lastTargetX
         : null;
     const preservedPerfMs = isContinuousShift ? curModel.lastScrollPerfMs : 0;
@@ -2890,9 +2887,8 @@
       state.flatCompare ? 1 : 0,
     ].join("|");
 
-    linesContainer.className = `lines-container mode-scroll${
-      state.appMode === "speak" ? " mode-speak" : ""
-    }${state.showSyllables ? " show-syllables" : ""}`;
+    linesContainer.className = `lines-container mode-scroll${state.appMode === "speak" ? " mode-speak" : ""
+      }${state.showSyllables ? " show-syllables" : ""}`;
     linesContainer.innerHTML = "";
     state.renderedWordEls.clear();
     state.currentLineModel = null;
@@ -4457,7 +4453,7 @@
       if (isYtVocalsSynced()) {
         // Muted YouTube video + local pre-separated vocals track!
         if (yt.player && yt.ready && typeof yt.player.mute === "function") {
-          try { yt.player.mute(); } catch (_) {}
+          try { yt.player.mute(); } catch (_) { }
         }
         audioEl.muted = wantMuted;
         audioEl.volume = wantVol;
@@ -4474,7 +4470,7 @@
                 yt.player.setVolume(Math.round(wantVol * 100));
               }
             }
-          } catch (_) {}
+          } catch (_) { }
         }
       }
     } else {
@@ -4555,9 +4551,8 @@
     }
 
     scoreTotalVal.textContent = `${score.total}%`;
-    scoreTotalVal.className = `score-total ${
-      score.total >= 78 ? "grade-high" : score.total >= 52 ? "grade-mid" : "grade-low"
-    }`;
+    scoreTotalVal.className = `score-total ${score.total >= 78 ? "grade-high" : score.total >= 52 ? "grade-mid" : "grade-low"
+      }`;
     scorePitchVal.textContent = `${score.pitch}%`;
     scoreRhythmVal.textContent = `${score.rhythm}%`;
     scoreSyncVal.textContent = `${score.sync}%`;
@@ -4611,7 +4606,7 @@
       practice.micStream = null;
     }
     if (practice.audioCtx) {
-      practice.audioCtx.close().catch(() => {});
+      practice.audioCtx.close().catch(() => { });
       practice.audioCtx = null;
     }
     practice.analyser = null;
@@ -4686,7 +4681,7 @@
           practice.recorder.onstop = null;
         }
         practice.recorder.stop();
-      } catch (_) {}
+      } catch (_) { }
     }
     practice.recorder = null;
     practice.isRecordingActive = false;
@@ -4988,7 +4983,7 @@
       if (state.appMode === "speak") {
         startSpeakingPlay();
       } else {
-        mediaPlay().catch(() => {});
+        mediaPlay().catch(() => { });
       }
     }
   }
@@ -5016,7 +5011,7 @@
         replayAudioEl.play().then(() => {
           updatePlayIcons();
           replayTick();
-        }).catch(() => {});
+        }).catch(() => { });
       } else {
         replayAudioEl.pause();
         updatePlayIcons();
@@ -5240,7 +5235,7 @@
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
             // Clean up saved green word marks & playback progress for this episode
-            try { localStorage.removeItem(marksStorageKey(it.id)); } catch (_) {}
+            try { localStorage.removeItem(marksStorageKey(it.id)); } catch (_) { }
             deleteEpisodeProgress(it.id);
 
             // If deleting the currently open episode, cleanly stop playback & reset stage
@@ -5365,7 +5360,7 @@
                 "loadedmetadata",
                 () => {
                   if (state.episode && state.episode.id === epId) {
-                    try { audioEl.currentTime = resumeTime; } catch (_) {}
+                    try { audioEl.currentTime = resumeTime; } catch (_) { }
                   }
                 },
                 { once: true }
@@ -5398,7 +5393,7 @@
             "loadedmetadata",
             () => {
               if (state.episode && state.episode.id === epId && !isUsingYouTube()) {
-                try { audioEl.currentTime = resumeTime; } catch (_) {}
+                try { audioEl.currentTime = resumeTime; } catch (_) { }
                 syncWordHighlight(resumeTime, true);
                 curTimeLabel.textContent = formatTime(resumeTime);
                 drawTimeline(resumeTime);
@@ -5714,7 +5709,7 @@
     const cfg = collectSettings();
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(cfg));
-    } catch (_) {}
+    } catch (_) { }
 
     clearTimeout(settingsSyncTimer);
     settingsSyncTimer = setTimeout(() => {
@@ -5722,7 +5717,7 @@
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(cfg),
-      }).catch(() => {});
+      }).catch(() => { });
     }, 220);
   }
 
@@ -5998,7 +5993,7 @@
       if (yt.player && yt.ready && typeof yt.player.setPlaybackRate === "function") {
         try {
           yt.player.setPlaybackRate(ytRate);
-        } catch (_) {}
+        } catch (_) { }
       }
     }
   }
@@ -6282,7 +6277,7 @@
       } else if (localStorage.getItem("prosody_sidebar_collapsed") === "1") {
         applySettings({ sidebarCollapsed: true });
       }
-    } catch (_) {}
+    } catch (_) { }
 
     // 2. Also load portable server-side data/_settings.json (survives browser/computer switches)
     try {
@@ -6297,7 +6292,7 @@
           }
         }
       }
-    } catch (_) {}
+    } catch (_) { }
 
     // 3. Load local downloaded episodes & merge server-side playback progress before opening
     const [localItems] = await Promise.all([
