@@ -2327,6 +2327,12 @@
 
   function syncDictationActionsBar(model = state.currentLineModel) {
     if (!model || !model.isDictationMode || !model.actionsBarEl) return;
+    if (model.isSpeakMode) {
+      if (model.replayActionBtn) model.replayActionBtn.classList.add("hidden");
+      if (model.resetActionBtn) model.resetActionBtn.classList.add("hidden");
+      model.actionsBarEl.classList.add("hidden");
+      return;
+    }
     const isPlaying = state.isReplayingPractice
       ? !replayAudioEl.paused && !replayAudioEl.ended
       : !isMediaPaused();
@@ -2799,7 +2805,17 @@
     state.currentLineModel = model;
 
     // Preserve already-dictated words if user simply tweaked a slider or resized window!
-    if (!clearAll) {
+    if (model.isSpeakMode) {
+      ensureDictationWordsMounted(model, ep.words.length, true);
+      if (prevExpandedPad && scrollEl.clientHeight > 20) {
+        const neededPad = Math.max(120, Math.round(scrollEl.clientHeight - fontSize - 24));
+        scrollEl.style.paddingBottom = `${neededPad}px`;
+        model.hasExpandedBottomPad = true;
+      }
+      if (prevScrollTop > 0) {
+        scrollEl.scrollTop = prevScrollTop;
+      }
+    } else if (!clearAll) {
       if (state.dictationReplayMode || state.dictationFinished) {
         ensureDictationWordsMounted(model, ep.words.length, true);
       } else if (prevMountedCount > 0) {
@@ -2826,8 +2842,9 @@
 
     let targetWordIdx = -1;
 
-    // 1. Mount newly reached words (starts completely blank at t = 0!)
-    if (state.dictationReplayMode || state.dictationFinished) {
+    // 1. Mount newly reached words (starts completely blank at t = 0 in Listen mode;
+    //    shows all words fully deformed right away in Speak mode / replay / finished!)
+    if (model.isSpeakMode || state.dictationReplayMode || state.dictationFinished) {
       ensureDictationWordsMounted(model, ep.words.length, true);
       targetWordIdx = findGlobalWordIndexAtTime(t);
     } else {
@@ -2902,7 +2919,10 @@
     // Also update live Speaking Practice learner cyan overlay if in Speak mode
     if (model.isSpeakMode) {
       const activeOverlays = getActivePracticeOverlays();
-      for (let i = Math.max(0, model.words.length - 40); i < model.words.length; i++) {
+      const centerIdx = targetWordIdx >= 0 ? targetWordIdx : findGlobalWordIndexAtTime(t);
+      const ovStart = force ? 0 : Math.max(0, centerIdx - 35);
+      const ovEnd = force ? model.words.length : Math.min(model.words.length, centerIdx + 12);
+      for (let i = ovStart; i < ovEnd; i++) {
         const wm = model.words[i];
         for (let ci = 0; ci < wm.chars.length; ci++) {
           const c = wm.chars[ci];
@@ -2927,7 +2947,7 @@
 
     // Caret & floating action bar visibility
     if (model.caretEl) {
-      model.caretEl.style.display = (state.dictationReplayMode || state.dictationFinished) ? "none" : "";
+      model.caretEl.style.display = (model.isSpeakMode || state.dictationReplayMode || state.dictationFinished) ? "none" : "";
     }
     syncDictationActionsBar(model);
 
