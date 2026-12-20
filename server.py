@@ -883,8 +883,9 @@ async def handle_convert_episode_myvoice(request: web.Request) -> web.Response:
     st = get_my_voice_status()
     if not st["has_voice"]:
         raise web.HTTPBadRequest(text="尚未提取个人音色，请先在「口语练习」中录制 10~30 秒人声并点击「提取我的音色」")
-    if not st["seed_vc_available"]:
-        raise web.HTTPBadRequest(text="未找到 Seed-VC 模型目录（models/seed-vc）")
+    if not st["engine_available"]:
+        label = st.get("engine_label") or st.get("engine")
+        raise web.HTTPBadRequest(text=f"未检测到 {label} 模型权重，请重新运行 ./start.sh 下载")
 
     # Deduplicate active job for same episode
     with JOBS_LOCK:
@@ -892,13 +893,14 @@ async def handle_convert_episode_myvoice(request: web.Request) -> web.Response:
             if jdata.get("type") == "myvoice" and jdata.get("episode_id") == ep_id and jdata.get("status") == "running":
                 return web.json_response({"job_id": jid, "episode_id": ep_id, "already_ready": False})
         job_id = uuid.uuid4().hex[:10]
+        label = st.get("engine_label") or st.get("engine")
         JOBS[job_id] = {
             "id": job_id,
             "type": "myvoice",
             "episode_id": ep_id,
             "status": "running",
             "progress": 0.05,
-            "message": "正在启动 Seed-VC 音色转换...",
+            "message": f"正在启动 {label} 音色转换...",
             "error": "",
             "created_at": time.time(),
             "updated_at": time.time(),

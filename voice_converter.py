@@ -1,14 +1,18 @@
-"""Local zero-shot voice conversion (Seed-VC) for Prosody Player.
+"""Local zero-shot voice conversion for Prosody Player.
 
-Extracts the user's voiceprint reference sample from speaking practice recordings
-(`data/_my_voice.wav`), and converts episode audio to the user's timbre while
-preserving the original speaker's F0 pitch contour, rhythm, and timing
-(`data/<ep_id>/myvoice.m4a`).
+Supports two backends:
+- `openvoice` (default, speed-first): OpenVoice V2 Tone Color Converter (~125 MB).
+- `seedvc` (quality-first): Seed-VC with F0 conditioning (~2.3 GB).
+
+The chosen engine is persisted in `data/_vc_engine` (updated whenever the user
+explicitly passes `--openvoice` / `--seedvc` / `--vc=...` to `start.sh` / `start.bat`).
+If never specified, defaults to `openvoice`.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -18,19 +22,28 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+import numpy as np
+
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
+
 SEED_VC_DIR = BASE_DIR / "models" / "seed-vc"
 SEED_VC_SCRIPT = SEED_VC_DIR / "inference.py"
 
+OPENVOICE_DIR = BASE_DIR / "models" / "openvoice"
+OPENVOICE_CONVERTER_DIR = OPENVOICE_DIR / "checkpoints_v2" / "converter"
+
 MY_VOICE_WAV = DATA_DIR / "_my_voice.wav"
 MY_VOICE_META = DATA_DIR / "_my_voice.json"
+VC_ENGINE_FILE = DATA_DIR / "_vc_engine"
 
 TARGET_SR = 24000
 MAX_REF_SECONDS = 25.0
 MIN_REF_SECONDS = 2.0
 
 VC_LOCK = threading.Lock()
+_OV_MODEL_LOCK = threading.Lock()
+_OV_MODEL_CACHE: dict = {}
 
 
 def _resolve_ffmpeg_exe() -> str:
@@ -45,12 +58,36 @@ def _resolve_ffmpeg_exe() -> str:
         raise RuntimeError("未找到 ffmpeg，无法处理音频") from exc
 
 
+def get_active_vc_engine() -> str:
+    env_val = (os.environ.get("VC_ENGINE") or "").strip().lower()
+    if env_val in ("openvoice", "seedvc"):
+        return env_val
+    if VC_ENGINE_FILE.exists():
+        try:
+            saved = VC_ENGINE_FILE.read_text(encoding="utf-8").strip().lower()
+            if saved in ("openvoice", "seedvc"):
+                return saved
+        except Exception:
+            pass
+    return "openvoice"
+
+
 def is_seed_vc_available() -> bool:
     return SEED_VC_DIR.exists() and SEED_VC_SCRIPT.exists()
 
 
+def is_openvoice_available() -> bool:
+    cfg = OPENVOICE_CONVERTER_DIR / "config.json"
+    ckpt = OPENVOICE_CONVERTER_DIR / "checkpoint.pth"
+    return (
+        (OPENVOICE_DIR / "openvoice" / "models.py").exists()
+        and cfg.exists()
+        and ckpt.exists()
+        and ckpt.stat().st_size > 10_000_000
+    )
+
+
 def _probe_duration_sec(audio_path: Path) -> float:
-    """Measure audio duration by decoding raw PCM length via ffmpeg."""
     try:
         import wave
 
@@ -75,11 +112,21 @@ def get_my_voice_status() -> dict:
     duration = float(meta.get("duration") or 0.0)
     if has_voice and duration <= 0:
         duration = _probe_duration_sec(MY_VOICE_WAV)
+
+    engine = get_active_vc_engine()
+    ov_ok = is_openvoice_available()
+    sv_ok = is_seed_vc_available()
+    engine_ok = sv_ok if engine == "seedvc" else ov_ok
+
     return {
         "has_voice": has_voice,
         "duration": round(duration, 2),
         "updated_at": meta.get("updated_at") or (MY_VOICE_WAV.stat().st_mtime if has_voice else 0),
-        "seed_vc_available": is_seed_vc_available(),
+        "engine": engine,
+        "engine_label": "Seed-VC" if engine == "seedvc" else "OpenVoice V2",
+        "engine_available": engine_ok,
+        "openvoice_available": ov_ok,
+        "seed_vc_available": sv_ok,
     }
 
 
@@ -98,7 +145,6 @@ def save_my_voice_sample(raw_bytes: bytes, ext_hint: str = "webm") -> dict:
         in_path.write_bytes(raw_bytes)
 
         trimmed_path = tmp / "trimmed.wav"
-        # Convert to mono 24kHz PCM, trim leading/trailing silence, cap at MAX_REF_SECONDS
         cmd = [
             ffmpeg,
             "-nostdin",
@@ -123,7 +169,6 @@ def save_my_voice_sample(raw_bytes: bytes, ext_hint: str = "webm") -> dict:
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0 or not trimmed_path.exists() or trimmed_path.stat().st_size < 4000:
-            # Retry without aggressive silence removal in case recording is quiet
             cmd_fallback = [
                 ffmpeg,
                 "-nostdin",
@@ -166,22 +211,26 @@ def save_my_voice_sample(raw_bytes: bytes, ext_hint: str = "webm") -> dict:
     return {"ok": True, **get_my_voice_status()}
 
 
-def is_episode_myvoice_fresh(ep_dir: Path) -> bool:
+def is_episode_myvoice_fresh(ep_dir: Path, engine: Optional[str] = None) -> bool:
     out_audio = ep_dir / "myvoice.m4a"
     meta_path = ep_dir / "myvoice.meta.json"
     if not MY_VOICE_WAV.exists() or not out_audio.exists() or out_audio.stat().st_size < 1000:
         return False
     if not meta_path.exists():
         return False
+    active_engine = engine or get_active_vc_engine()
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        return float(meta.get("voice_mtime") or 0) >= MY_VOICE_WAV.stat().st_mtime
+        meta_engine = (meta.get("engine") or "seedvc").strip().lower()
+        return (
+            float(meta.get("voice_mtime") or 0) >= MY_VOICE_WAV.stat().st_mtime
+            and meta_engine == active_engine
+        )
     except Exception:
         return False
 
 
 def _pick_episode_source_audio(ep_dir: Path) -> Optional[Path]:
-    # Prefer Demucs pure vocal track if available so BGM doesn't get distorted
     for name in ("vocals.m4a", "vocals.mp3", "vocals.wav", "vocals.ogg"):
         cand = ep_dir / name
         if cand.exists():
@@ -193,16 +242,245 @@ def _pick_episode_source_audio(ep_dir: Path) -> Optional[Path]:
     return None
 
 
+def _get_openvoice_model():
+    """Lazy-load OpenVoice V2 Tone Color Converter without importing openvoice.text."""
+    with _OV_MODEL_LOCK:
+        if "model" in _OV_MODEL_CACHE:
+            return (
+                _OV_MODEL_CACHE["model"],
+                _OV_MODEL_CACHE["hps"],
+                _OV_MODEL_CACHE["device"],
+                _OV_MODEL_CACHE["spec_fn"],
+            )
+
+        import torch
+
+        if str(OPENVOICE_DIR) not in sys.path:
+            sys.path.insert(0, str(OPENVOICE_DIR))
+
+        from openvoice import utils
+        from openvoice.mel_processing import spectrogram_torch
+        from openvoice.models import SynthesizerTrn
+
+        cfg_path = OPENVOICE_CONVERTER_DIR / "config.json"
+        ckpt_path = OPENVOICE_CONVERTER_DIR / "checkpoint.pth"
+        if not cfg_path.exists() or not ckpt_path.exists():
+            raise RuntimeError("未找到 OpenVoice V2 模型权重（请重新运行 ./start.sh 或 python3 setup_openvoice.py）")
+
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+
+        hps = utils.get_hparams_from_file(str(cfg_path))
+        model = SynthesizerTrn(
+            len(getattr(hps, "symbols", [])),
+            hps.data.filter_length // 2 + 1,
+            n_speakers=hps.data.n_speakers,
+            **hps.model,
+        ).to(device)
+        model.eval()
+        checkpoint_dict = torch.load(str(ckpt_path), map_location=device)
+        model.load_state_dict(checkpoint_dict["model"], strict=False)
+
+        _OV_MODEL_CACHE["model"] = model
+        _OV_MODEL_CACHE["hps"] = hps
+        _OV_MODEL_CACHE["device"] = device
+        _OV_MODEL_CACHE["spec_fn"] = spectrogram_torch
+        return model, hps, device, spectrogram_torch
+
+
+def _convert_with_openvoice(
+    src_wav: Path,
+    ref_wav: Path,
+    out_wav: Path,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> None:
+    import librosa
+    import soundfile as sf
+    import torch
+
+    if progress_cb:
+        progress_cb("正在加载 OpenVoice V2 音色转换模型...", 0.18)
+
+    model, hps, device, spectrogram_torch = _get_openvoice_model()
+    sr = int(hps.data.sampling_rate)
+
+    def _run_on(dev: str) -> None:
+        m = model.to(dev)
+        ref_audio, _ = librosa.load(str(ref_wav), sr=sr)
+        src_audio, _ = librosa.load(str(src_wav), sr=sr)
+
+        with torch.no_grad():
+            y_ref = torch.from_numpy(ref_audio).float().unsqueeze(0).to(dev)
+            ref_spec = spectrogram_torch(
+                y_ref,
+                hps.data.filter_length,
+                sr,
+                hps.data.hop_length,
+                hps.data.win_length,
+                center=False,
+            ).to(dev)
+            tgt_se = m.ref_enc(ref_spec.transpose(1, 2)).unsqueeze(-1).detach()
+
+            # Compute source speaker embedding from up to 30s of source audio
+            max_se_samples = sr * 30
+            y_src_for_se = torch.from_numpy(src_audio[:max_se_samples]).float().unsqueeze(0).to(dev)
+            src_se_spec = spectrogram_torch(
+                y_src_for_se,
+                hps.data.filter_length,
+                sr,
+                hps.data.hop_length,
+                hps.data.win_length,
+                center=False,
+            ).to(dev)
+            src_se = m.ref_enc(src_se_spec.transpose(1, 2)).unsqueeze(-1).detach()
+
+            # Process in 25s chunks with 0.25s linear crossfade to stay memory-light
+            chunk_samples = sr * 25
+            fade_samples = int(sr * 0.25)
+            total = len(src_audio)
+            if total <= chunk_samples:
+                y_c = torch.from_numpy(src_audio).float().unsqueeze(0).to(dev)
+                spec = spectrogram_torch(
+                    y_c,
+                    hps.data.filter_length,
+                    sr,
+                    hps.data.hop_length,
+                    hps.data.win_length,
+                    center=False,
+                ).to(dev)
+                spec_len = torch.LongTensor([spec.size(-1)]).to(dev)
+                if progress_cb:
+                    progress_cb("OpenVoice V2 正在转换音色...", 0.55)
+                out_audio = m.voice_conversion(spec, spec_len, sid_src=src_se, sid_tgt=tgt_se, tau=0.3)[0][0, 0].cpu().float().numpy()
+            else:
+                out_buf = np.zeros(total, dtype=np.float32)
+                weight_buf = np.zeros(total, dtype=np.float32)
+                step = max(1, chunk_samples - fade_samples)
+                starts = list(range(0, total, step))
+                for idx, s0 in enumerate(starts):
+                    s1 = min(total, s0 + chunk_samples)
+                    seg = src_audio[s0:s1]
+                    if len(seg) < hps.data.filter_length * 2:
+                        continue
+                    y_c = torch.from_numpy(seg).float().unsqueeze(0).to(dev)
+                    spec = spectrogram_torch(
+                        y_c,
+                        hps.data.filter_length,
+                        sr,
+                        hps.data.hop_length,
+                        hps.data.win_length,
+                        center=False,
+                    ).to(dev)
+                    spec_len = torch.LongTensor([spec.size(-1)]).to(dev)
+                    conv = m.voice_conversion(spec, spec_len, sid_src=src_se, sid_tgt=tgt_se, tau=0.3)[0][0, 0].cpu().float().numpy()
+                    seg_len = min(len(conv), s1 - s0)
+                    w = np.ones(seg_len, dtype=np.float32)
+                    fl = min(fade_samples, seg_len // 4)
+                    if fl > 0 and s0 > 0:
+                        w[:fl] = np.linspace(0.0, 1.0, fl, dtype=np.float32)
+                    if fl > 0 and s1 < total:
+                        w[-fl:] = np.linspace(1.0, 0.0, fl, dtype=np.float32)
+                    out_buf[s0 : s0 + seg_len] += conv[:seg_len] * w
+                    weight_buf[s0 : s0 + seg_len] += w
+                    if progress_cb:
+                        frac = 0.25 + 0.60 * ((idx + 1) / len(starts))
+                        progress_cb(f"OpenVoice V2 转换中 ({idx + 1}/{len(starts)})...", frac)
+                out_audio = np.where(weight_buf > 1e-6, out_buf / np.maximum(weight_buf, 1e-6), 0.0)
+
+        sf.write(str(out_wav), out_audio, sr)
+
+    try:
+        _run_on(device)
+    except Exception:
+        if device == "cpu":
+            raise
+        # Graceful CPU fallback if any MPS op fails
+        _OV_MODEL_CACHE["device"] = "cpu"
+        _run_on("cpu")
+
+
+def _convert_with_seedvc(
+    src_wav: Path,
+    ref_wav: Path,
+    out_dir: Path,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> Path:
+    if not is_seed_vc_available():
+        raise RuntimeError("未找到 Seed-VC 模型目录（models/seed-vc）")
+
+    if progress_cb:
+        progress_cb("正在用 Seed-VC 替换音色（保留原音调与节奏）...", 0.25)
+
+    cmd_vc = [
+        sys.executable,
+        str(SEED_VC_SCRIPT),
+        "--source",
+        str(src_wav),
+        "--target",
+        str(ref_wav),
+        "--output",
+        str(out_dir),
+        "--diffusion-steps",
+        "25",
+        "--length-adjust",
+        "1.0",
+        "--inference-cfg-rate",
+        "0.7",
+        "--f0-condition",
+        "True",
+        "--auto-f0-adjust",
+        "False",
+        "--semi-tone-shift",
+        "0",
+        "--fp16",
+        "False",
+    ]
+    proc = subprocess.Popen(
+        cmd_vc,
+        cwd=str(SEED_VC_DIR),
+        env={**os.environ, "HF_HUB_DISABLE_XET": "1"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    tail_lines: list[str] = []
+    assert proc.stdout is not None
+    for raw_line in proc.stdout:
+        line = raw_line.strip()
+        if not line:
+            continue
+        tail_lines.append(line)
+        if len(tail_lines) > 25:
+            tail_lines.pop(0)
+        if progress_cb and ("%" in line or "Loading" in line or "Downloading" in line):
+            progress_cb(f"Seed-VC: {line[:80]}", 0.55)
+    ret = proc.wait()
+    wav_files = sorted(out_dir.glob("*.wav"))
+    if ret != 0 or not wav_files:
+        detail = "\n".join(tail_lines[-8:])
+        raise RuntimeError(f"Seed-VC 转换失败（code {ret}）：{detail}")
+    return wav_files[0]
+
+
 def convert_episode_to_my_voice(
     ep_id: str,
     ep_dir: Path,
     progress_cb: Optional[Callable[[str, float], None]] = None,
 ) -> Path:
-    """Run Seed-VC zero-shot voice conversion preserving source pitch & rhythm."""
+    """Convert episode audio to the user's timbre using the active VC engine."""
     if not MY_VOICE_WAV.exists():
         raise RuntimeError("尚未提取个人音色，请先在「口语练习」中录制 10~30 秒人声并点击「提取我的音色」")
-    if not is_seed_vc_available():
-        raise RuntimeError("未找到 Seed-VC 模型目录（models/seed-vc）")
+
+    engine = get_active_vc_engine()
+    if engine == "seedvc" and not is_seed_vc_available():
+        raise RuntimeError("未找到 Seed-VC（请运行 ./start.sh --seedvc）")
+    if engine == "openvoice" and not is_openvoice_available():
+        raise RuntimeError("未找到 OpenVoice V2（请运行 ./start.sh --openvoice 或 python3 setup_openvoice.py）")
 
     src_audio = _pick_episode_source_audio(ep_dir)
     if src_audio is None:
@@ -213,22 +491,22 @@ def convert_episode_to_my_voice(
     voice_mtime = MY_VOICE_WAV.stat().st_mtime
 
     with VC_LOCK:
-        if is_episode_myvoice_fresh(ep_dir):
+        if is_episode_myvoice_fresh(ep_dir, engine=engine):
             if progress_cb:
                 progress_cb("已有最新音色转换缓存", 1.0)
             return out_audio
 
+        label = "Seed-VC" if engine == "seedvc" else "OpenVoice V2"
         if progress_cb:
-            progress_cb("正在准备音频与 Seed-VC 音色转换（首次需下载模型权重）...", 0.12)
+            progress_cb(f"正在准备音频与 {label} 音色转换...", 0.12)
 
         ffmpeg = _resolve_ffmpeg_exe()
-        with tempfile.TemporaryDirectory(prefix=f"seedvc_{ep_id}_") as tmp_dir:
+        with tempfile.TemporaryDirectory(prefix=f"vc_{ep_id}_") as tmp_dir:
             tmp = Path(tmp_dir)
             src_wav = tmp / "source.wav"
             out_dir = tmp / "results"
             out_dir.mkdir(parents=True, exist_ok=True)
 
-            # Decode episode audio to clean mono 24kHz WAV for Seed-VC
             cmd_dec = [
                 ffmpeg,
                 "-nostdin",
@@ -250,61 +528,12 @@ def convert_episode_to_my_voice(
             if res_dec.returncode != 0 or not src_wav.exists():
                 raise RuntimeError(f"源音频解码失败：{res_dec.stderr.strip()}")
 
-            if progress_cb:
-                progress_cb("正在用 Seed-VC 替换音色（保留原音调与节奏）...", 0.25)
+            if engine == "seedvc":
+                vc_wav = _convert_with_seedvc(src_wav, MY_VOICE_WAV, out_dir, progress_cb=progress_cb)
+            else:
+                vc_wav = out_dir / "openvoice_out.wav"
+                _convert_with_openvoice(src_wav, MY_VOICE_WAV, vc_wav, progress_cb=progress_cb)
 
-            # Run Seed-VC in speech-to-speech mode with F0 conditioning enabled
-            # and auto-f0-adjust disabled so the original pitch contour stays locked!
-            cmd_vc = [
-                sys.executable,
-                str(SEED_VC_SCRIPT),
-                "--source",
-                str(src_wav),
-                "--target",
-                str(MY_VOICE_WAV),
-                "--output",
-                str(out_dir),
-                "--diffusion-steps",
-                "25",
-                "--length-adjust",
-                "1.0",
-                "--inference-cfg-rate",
-                "0.7",
-                "--f0-condition",
-                "True",
-                "--auto-f0-adjust",
-                "False",
-                "--semi-tone-shift",
-                "0",
-                "--fp16",
-                "False",
-            ]
-            proc = subprocess.Popen(
-                cmd_vc,
-                cwd=str(SEED_VC_DIR),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
-            tail_lines: list[str] = []
-            assert proc.stdout is not None
-            for raw_line in proc.stdout:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                tail_lines.append(line)
-                if len(tail_lines) > 25:
-                    tail_lines.pop(0)
-                if progress_cb and ("%" in line or "Loading" in line or "Downloading" in line):
-                    progress_cb(f"Seed-VC: {line[:80]}", 0.55)
-            ret = proc.wait()
-            wav_files = sorted(out_dir.glob("*.wav"))
-            if ret != 0 or not wav_files:
-                detail = "\n".join(tail_lines[-8:])
-                raise RuntimeError(f"Seed-VC 转换失败（code {ret}）：{detail}")
-
-            vc_wav = wav_files[0]
             if progress_cb:
                 progress_cb("正在编码为 m4a 音频...", 0.90)
 
@@ -333,6 +562,7 @@ def convert_episode_to_my_voice(
 
     meta = {
         "id": ep_id,
+        "engine": engine,
         "source": src_audio.name,
         "voice_mtime": voice_mtime,
         "updated_at": time.time(),
@@ -342,5 +572,5 @@ def convert_episode_to_my_voice(
     tmp_meta.replace(meta_path)
 
     if progress_cb:
-        progress_cb("我的音色转换完成！", 1.0)
+        progress_cb(f"{label} 音色转换完成！", 1.0)
     return out_audio

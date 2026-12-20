@@ -1,6 +1,7 @@
 # Large speech alignment model (>100MB GitHub limit; auto-downloaded on first analysis)
 models/wav2vec2-base-960h/
 models/seed-vc/
+models/openvoice/
 
 # Local downloaded episodes, cache & user settings
 data/

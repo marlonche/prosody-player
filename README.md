@@ -77,7 +77,7 @@ cd prosody-player
 
 > **提示**：
 > - 首次下载并分析新节目时，程序会自动从 Hugging Face 下载 `facebook/wav2vec2-base-960h` 语音对齐模型（约 360 MB）并缓存到本地。
-> - 检测到 **NVIDIA CUDA / Apple Silicon MPS** 时，`start.sh` / `start.bat` 会自动克隆 [Seed-VC](https://github.com/Plachtaa/seed-vc)、安装轻量依赖并预下载 **「我的音色」** 所需模型权重（支持断点续传；若直连较慢可加上 `HF_ENDPOINT=https://hf-mirror.com`，纯 CPU 机器可用 `--with-seedvc` 开启，临时跳过可用 `--skip-seedvc`）。
+> - **「我的音色」默认使用轻量快速的 OpenVoice V2（约 125 MB）**，如需更高音质可运行 `./start.sh --seedvc`（Windows：`.\start.bat --seedvc`）切换到 **Seed-VC（约 2.3 GB）**；一旦显式指定过 `--openvoice` 或 `--seedvc`，后续不带参数启动会沿用上次选择，直到再次显式指定（临时跳过检查可加 `--skip-vc`）。
 > - 受浏览器安全限制，非 HTTPS 的局域网地址无法调用麦克风，因此局域网其他设备可正常使用**听力、查词、标绿与 YouTube 播放**，**口语练习（麦克风）**请在本机 `http://127.0.0.1:8765` 使用。
 
 ---
@@ -110,9 +110,9 @@ cd prosody-player
    - **生词标绿（盲听友好）**：右键单词、`Option + 点击`，或闭眼盲听时直接按 **`M`** 键将当前词标绿（再次操作取消）；可在全文导航（`T`）中一键筛选「已标绿」句子集中复盘。
    - **倍速与循环**：支持 `0.25x`–`1.5x` 多档倍速（含 `0.35x` 等精听慢速）与单行循环（`L`）。
 
-5. **口语跟读练习与「我的音色」替换（Seed-VC）**
+5. **口语跟读练习与「我的音色」替换（OpenVoice V2 / Seed-VC）**
    - **实时韵律跟读**：预先呈现原文韵律形态，麦克风实时采集你的语调与时长，以半透明青色波形和字母变形叠加对比，并按语调起伏、音节长短与跟读同步实时打分；支持「录制声音 / 静音 / 原声轻声伴读」切换及录音同步回放。
-   - **提取我的音色 & 全局音色切换**：在「口语练习」中录制一段清晰人声（建议 10~30 秒），点击 **「提取我的音色」** 即可保存为本地音色参考（每次提取覆盖更新，方便随时切换不同人的音色）。之后在顶部工具栏 **「原文 / 音标」** 右侧全局切换 **「原声 / 我的音色」**，后台通过 **Seed-VC**（启用 `--f0-condition True` 锁定原音调与节奏，只替换音色，优先使用 Demucs 纯人声轨）转换并缓存为 `data/<ep_id>/myvoice.m4a`。
+   - **提取我的音色 & 全局音色切换**：在「口语练习」中录制一段清晰人声（建议 10~30 秒），点击 **「提取我的音色」** 即可保存为本地音色参考（每次提取覆盖更新，方便随时切换不同人的音色）。之后在顶部工具栏 **「原文 / 音标」** 右侧全局切换 **「原声 / 我的音色」**，优先使用 Demucs 纯人声轨转换并缓存为 `data/<ep_id>/myvoice.m4a`。默认使用轻量快速的 **OpenVoice V2**，也可通过 `./start.sh --seedvc` 切换并记住更高音质的 **Seed-VC**。
 
 ---
 
@@ -125,8 +125,9 @@ cd prosody-player
 - `dictionary.py` — 离线英汉双语词典与离线 IPA 音标查询模块
 - `translator.py` — 完整英文句子合并与后台顺序 Google Translate 翻译模块
 - `vocal_separator.py` — 可选 Demucs 离线人声分离模块（整轨/单字去 BGM）
-- `voice_converter.py` — 基于 Seed-VC 的个人音色提取与零样本音色转换模块
-- `setup_seed_vc.py` — Seed-VC 仓库、依赖与模型权重预下载脚本（由 `start.sh` / `start.bat` 自动调用）
+- `voice_converter.py` — 个人音色提取与双引擎零样本音色转换模块（OpenVoice V2 / Seed-VC）
+- `setup_openvoice.py` — OpenVoice V2 轻量模型预下载脚本（默认引擎，约 125 MB）
+- `setup_seed_vc.py` — Seed-VC 模型预下载脚本（`--seedvc` 音质优先引擎，约 2.3 GB）
 - `models/ecdict.sqlite` — 40 万词离线精简英汉词典（46 MB，源自开源 ECDICT）
 - `static/` — 前端播放器（HTML / CSS / JS）
 - `start.sh` / `start.command` / `start.bat` — 跨平台一键启动脚本
@@ -135,5 +136,5 @@ cd prosody-player
 
 - 离线双语词典数据来源于开源项目 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT License）。
 - 语音强制对齐模型使用 Meta AI 的 `facebook/wav2vec2-base-960h`。
-- 零样本音色转换使用开源项目 [Seed-VC](https://github.com/Plachtaa/seed-vc)。
+- 零样本音色转换使用开源项目 [OpenVoice V2](https://github.com/myshell-ai/OpenVoice)（默认，速度优先）与 [Seed-VC](https://github.com/Plachtaa/seed-vc)（可选，音质优先）。
 - 本项目采用最宽松友好的 [MIT License](LICENSE) 开源，可自由使用、修改与分发。

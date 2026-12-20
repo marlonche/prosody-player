@@ -163,7 +163,9 @@
     voiceMode: "original", // "original" | "myvoice" (global)
     hasMyVoice: false,
     myVoiceDuration: 0,
-    seedVcAvailable: false,
+    vcEngine: "openvoice",
+    vcEngineLabel: "OpenVoice V2",
+    vcEngineAvailable: false,
     myVoiceReadyEps: new Set(), // epIds with fresh myvoice.m4a
     myVoiceConvertingEp: null,
     ipaCache: new Map(), // epId -> { cleanKey: ipaStr }
@@ -1808,7 +1810,9 @@
       const data = await resp.json();
       state.hasMyVoice = Boolean(data.has_voice);
       state.myVoiceDuration = Number(data.duration || 0);
-      state.seedVcAvailable = Boolean(data.seed_vc_available);
+      state.vcEngine = data.engine || "openvoice";
+      state.vcEngineLabel = data.engine_label || (state.vcEngine === "seedvc" ? "Seed-VC" : "OpenVoice V2");
+      state.vcEngineAvailable = Boolean(data.engine_available != null ? data.engine_available : data.seed_vc_available);
       if (epId) {
         if (data.ep_has_myvoice) state.myVoiceReadyEps.add(epId);
         else state.myVoiceReadyEps.delete(epId);
@@ -1863,8 +1867,8 @@
       saveSettings();
       return false;
     }
-    if (st && !st.seed_vc_available) {
-      showToast("未检测到 Seed-VC 模型目录（models/seed-vc）", true);
+    if (st && !st.engine_available && !st.seed_vc_available) {
+      showToast(`未检测到 ${state.vcEngineLabel} 模型权重，请重新运行 ./start.sh 下载`, true);
       state.voiceMode = "original";
       setVoiceModeButtons("original");
       saveSettings();
@@ -1885,9 +1889,9 @@
     if (voiceMyBtn) {
       voiceMyBtn.disabled = true;
       voiceMyBtn.textContent = "转换中...";
-      voiceMyBtn.title = "正在后台用 Seed-VC 转换我的音色...";
+      voiceMyBtn.title = `正在后台用 ${state.vcEngineLabel} 转换我的音色...`;
     }
-    showToast("正在后台用 Seed-VC 转换「我的音色」（首次需下载模型，请稍候）...");
+    showToast(`正在后台用 ${state.vcEngineLabel} 转换「我的音色」，请稍候...`);
 
     const resetVoiceBtn = () => {
       if (voiceMyBtn) {
@@ -5857,7 +5861,7 @@
         if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
           if (st && st.ep_has_myvoice) {
             swapActiveAudioSource(data);
-          } else if (st && st.has_voice && st.seed_vc_available) {
+          } else if (st && st.has_voice && st.engine_available) {
             ensureEpisodeMyVoiceConverted(data);
           }
         }
