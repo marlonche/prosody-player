@@ -54,6 +54,8 @@
   const mode2Btn = $("mode2Btn");
   const modeScrollBtn = $("modeScrollBtn");
   const modeDictationBtn = $("modeDictationBtn");
+  const textOriginalBtn = $("textOriginalBtn");
+  const textIpaBtn = $("textIpaBtn");
   const widthGainSlider = $("widthGainSlider");
   const widthGainVal = $("widthGainVal");
   const heightGainSlider = $("heightGainSlider");
@@ -154,8 +156,11 @@
     episode: null, // full prosody.json
     speakerColors: new Map(),
     displayMode: "2", // "1" | "2" | "scroll" | "dictation"
+    textMode: "original", // "original" | "ipa"
+    ipaCache: new Map(), // epId -> { cleanKey: ipaStr }
     dictationReplayMode: false, // true when replaying full deformed dictation transcript from start
     dictationFinished: false,   // true when episode playback reached end in dictation mode
+    dictationAnchorByEp: new Map(), // epId -> offsetTopInView preserved across switches/episodes
     widthGain: 1.0,
     heightGain: 1.0,
     showRibbon: true,
@@ -1766,6 +1771,130 @@
     }
   }
 
+  function setTextModeButtons(mode) {
+    if (textOriginalBtn) textOriginalBtn.classList.toggle("active", mode === "original");
+    if (textIpaBtn) textIpaBtn.classList.toggle("active", mode === "ipa");
+  }
+
+  function splitWordPunct(raw) {
+    const s = String(raw || "");
+    const m = s.match(/^([^A-Za-z0-9']*)(.*?)([^A-Za-z0-9']*)$/);
+    if (!m) return { lead: "", core: s, trail: "" };
+    return { lead: m[1] || "", core: m[2] || "", trail: m[3] || "" };
+  }
+
+  function splitIpaGlyphs(ipaStr) {
+    const raw = Array.from(String(ipaStr || ""));
+    const units = [];
+    let pendingPrefix = "";
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === "ˈ" || ch === "ˌ") {
+        pendingPrefix += ch;
+        continue;
+      }
+      if (ch === "ː" && units.length > 0) {
+        units[units.length - 1] += ch;
+        continue;
+      }
+      units.push(pendingPrefix + ch);
+      pendingPrefix = "";
+    }
+    if (pendingPrefix) {
+      if (units.length > 0) units[units.length - 1] += pendingPrefix;
+      else units.push(pendingPrefix);
+    }
+    return units;
+  }
+
+  function getWordIpaMap() {
+    const ep = state.episode;
+    if (!ep) return null;
+    return state.ipaCache.get(ep.id) || null;
+  }
+
+  function getDisplayWordText(w) {
+    if (state.textMode !== "ipa") return w.text;
+    const map = getWordIpaMap();
+    if (!map) return w.text;
+    const key = cleanDictKey(w.text);
+    const ipa = key ? map[key] : "";
+    if (!ipa) return w.text;
+    const { lead, trail } = splitWordPunct(w.text);
+    return `${lead}${ipa}${trail}`;
+  }
+
+  function getDisplayChars(w) {
+    if (state.textMode !== "ipa") return w.chars;
+    const map = getWordIpaMap();
+    if (!map) return w.chars;
+    const key = cleanDictKey(w.text);
+    const ipa = key ? map[key] : "";
+    if (!ipa) return w.chars;
+
+    if (w._ipaCacheKey === ipa && Array.isArray(w._ipaChars)) {
+      return w._ipaChars;
+    }
+
+    const { lead, trail } = splitWordPunct(w.text);
+    const units = [
+      ...Array.from(lead),
+      ...splitIpaGlyphs(ipa),
+      ...Array.from(trail),
+    ];
+    const srcChars = Array.isArray(w.chars) && w.chars.length ? w.chars : [];
+    if (!units.length || !srcChars.length) return w.chars;
+
+    const wStart = Number(w.start != null ? w.start : srcChars[0].t0) || 0;
+    const wEnd = Math.max(wStart + 0.02, Number(w.end != null ? w.end : srcChars[srcChars.length - 1].t1) || wStart + 0.02);
+    const dur = wEnd - wStart;
+    const n = units.length;
+    const mapped = units.map((u, i) => {
+      const pos = n > 1 ? (i / (n - 1)) * (srcChars.length - 1) : 0;
+      const src = srcChars[Math.round(pos)];
+      return {
+        c: u,
+        t0: wStart + (i / n) * dur,
+        t1: wStart + ((i + 1) / n) * dur,
+        syl: src.syl || 0,
+        st: src.st || 0,
+        hz: src.hz || 0,
+        dr: src.dr != null ? src.dr : 1.0,
+        db: src.db != null ? src.db : 0.5,
+      };
+    });
+    w._ipaCacheKey = ipa;
+    w._ipaChars = mapped;
+    return mapped;
+  }
+
+  function isDisplayGlyphAlnum(chStr) {
+    if (state.textMode === "ipa") {
+      return /[^\s.,!?;:"'”’()\[\]—–-]/.test(chStr);
+    }
+    return /[A-Za-z0-9]/.test(chStr);
+  }
+
+  async function ensureIpaLoaded(epId, rerender = true) {
+    if (!epId) return false;
+    if (state.ipaCache.has(epId)) return true;
+    try {
+      const resp = await fetch(`/api/episodes/${encodeURIComponent(epId)}/ipa`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (data && data.map && typeof data.map === "object") {
+        state.ipaCache.set(epId, data.map);
+        if (rerender && state.episode && state.episode.id === epId && state.textMode === "ipa") {
+          renderStageLines(true);
+        }
+        return true;
+      }
+    } catch (err) {
+      showToast("音标数据加载失败，已回退原文", true);
+    }
+    return false;
+  }
+
   function getLinePromoteTime(line) {
     const ep = state.episode;
     if (!ep || !line) return Infinity;
@@ -2286,9 +2415,10 @@
     let wordMorphedW = 0;
     let wordMaxSy = model.baseSy;
 
-    w.chars.forEach((ch, ci) => {
-      const isSylBoundary = ci > 0 && ch.syl !== w.chars[ci - 1].syl;
-      const isAlnum = /[A-Za-z0-9]/.test(ch.c);
+    const displayChars = getDisplayChars(w);
+    displayChars.forEach((ch, ci) => {
+      const isSylBoundary = ci > 0 && ch.syl !== displayChars[ci - 1].syl;
+      const isAlnum = isDisplayGlyphAlnum(ch.c);
       const { sx: targetSx, sy: targetSy } = computeCharScales(ch, model.baseSy, false);
       const natW = measureCharWidth(ch.c, model.fontSize);
       const scaledAdv = natW * targetSx;
@@ -2389,7 +2519,7 @@
     const ovSy = clamp(wordMaxSy, 1.0, 2.6);
     const textOverlayEl = document.createElement("span");
     textOverlayEl.className = "p-word-text";
-    textOverlayEl.textContent = w.text;
+    textOverlayEl.textContent = getDisplayWordText(w);
     textOverlayEl.style.transform = `scale(${ovSx.toFixed(3)}, ${ovSy.toFixed(3)})`;
     wordEl.appendChild(textOverlayEl);
 
@@ -2477,6 +2607,63 @@
     }
   }
 
+  const DICT_ANCHOR_KEY = "prosody_stage_dict_anchors_v1";
+  try {
+    const rawAnchors = localStorage.getItem(DICT_ANCHOR_KEY);
+    if (rawAnchors) {
+      const parsed = JSON.parse(rawAnchors);
+      if (parsed && typeof parsed === "object") {
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (Number.isFinite(v)) state.dictationAnchorByEp.set(k, v);
+        });
+      }
+    }
+  } catch (_) { }
+
+  function persistDictationAnchors() {
+    try {
+      const obj = {};
+      state.dictationAnchorByEp.forEach((v, k) => {
+        if (Number.isFinite(v)) obj[k] = Math.round(v * 10) / 10;
+      });
+      localStorage.setItem(DICT_ANCHOR_KEY, JSON.stringify(obj));
+    } catch (_) { }
+  }
+
+  function getDictationAnchor(epId) {
+    if (!epId || !state.dictationAnchorByEp.has(epId)) return null;
+    const v = state.dictationAnchorByEp.get(epId);
+    return Number.isFinite(v) ? v : null;
+  }
+
+  function setDictationAnchor(epId, offset) {
+    if (!epId) return;
+    if (Number.isFinite(offset)) {
+      state.dictationAnchorByEp.set(epId, offset);
+    } else {
+      state.dictationAnchorByEp.delete(epId);
+    }
+    persistDictationAnchors();
+  }
+
+  function captureDictationAnchor(epId, tOverride) {
+    const pm = state.currentLineModel;
+    if (!epId || !pm || !pm.isDictationMode || pm.epId !== epId || !pm.scrollEl || !pm.flowEl) return null;
+    const curT = Number.isFinite(tOverride) ? tOverride : getMediaTime();
+    const aid = findActiveWordIdGlobal(curT);
+    let prevEl = null;
+    if (aid !== -1 && state.renderedWordEls.has(aid)) {
+      prevEl = state.renderedWordEls.get(aid).el;
+    } else if (pm.words && pm.words.length > 0) {
+      const idxAtT = clamp(findGlobalWordIndexAtTime(curT), 0, pm.words.length - 1);
+      prevEl = pm.words[idxAtT] ? pm.words[idxAtT].el : null;
+    }
+    if (!prevEl) return null;
+    const offset = (pm.flowEl.offsetTop || 0) + prevEl.offsetTop - pm.scrollEl.scrollTop;
+    setDictationAnchor(epId, offset);
+    return offset;
+  }
+
   function renderDictationStage(t, force = false, clearAll = false) {
     const ep = state.episode;
     if (!ep || !ep.words || !ep.words.length) return;
@@ -2485,6 +2672,7 @@
       "dictation",
       ep.id,
       state.appMode,
+      state.textMode,
       state.isReplayingPractice ? "rep" : "live",
       state.widthGain.toFixed(2),
       state.heightGain.toFixed(2),
@@ -2505,6 +2693,17 @@
     const prevScrollTop = canPreservePrev && prev.scrollEl ? prev.scrollEl.scrollTop : 0;
     const prevPageTarget = canPreservePrev && Number.isFinite(prev.pageScrollTarget) ? prev.pageScrollTarget : prevScrollTop;
     const prevExpandedPad = canPreservePrev ? !!prev.hasExpandedBottomPad : false;
+
+    // Remember the current line's exact vertical offset in the viewport per episode
+    // so switching 原文/音标, display modes, sliders, OR episodes keeps it right where it was!
+    let preservedAnchorOffset = null;
+    if (clearAll) {
+      setDictationAnchor(ep.id, null);
+    } else if (canPreservePrev) {
+      preservedAnchorOffset = captureDictationAnchor(ep.id, t);
+    } else {
+      preservedAnchorOffset = getDictationAnchor(ep.id);
+    }
 
     state.renderedLineKey = styleKey;
     linesContainer.className = `lines-container mode-dictation${state.appMode === "speak" ? " mode-speak" : ""
@@ -2581,6 +2780,7 @@
       hasExpandedBottomPad: false,
       lastScrollPerfMs: 0,
       userScrollLockUntil: 0,
+      pendingPreserveOffset: preservedAnchorOffset,
     };
 
     // Pause auto-scroll briefly whenever user manually wheels/drags the scrollbar
@@ -2799,7 +2999,11 @@
 
     if (snapScroll) {
       let targetTop;
-      if (lineBottom <= viewH - bottomMargin) {
+      if (Number.isFinite(model.pendingPreserveOffset)) {
+        const keepOffset = clamp(model.pendingPreserveOffset, topClearance, Math.max(topClearance, viewH - lineH - bottomMargin));
+        targetTop = clamp(lineTop - keepOffset, 0, maxScroll);
+        model.pendingPreserveOffset = null;
+      } else if (lineBottom <= viewH - bottomMargin) {
         targetTop = 0;
       } else if (!state.dictationReplayMode && anchorIdx >= model.words.length - 4) {
         // Scrubbed forward to the frontier: place destination line at top with blank space below
@@ -2813,6 +3017,8 @@
       scrollEl.scrollTop = targetTop;
       return;
     }
+
+    model.pendingPreserveOffset = null;
 
     model.pageScrollTarget = clamp(model.pageScrollTarget, 0, maxScroll);
 
@@ -3017,9 +3223,10 @@
       let initWordW = 0;
       let initMaxSy = baseSy;
 
-      w.chars.forEach((ch, ci) => {
-        const isSylBoundary = ci > 0 && ch.syl !== w.chars[ci - 1].syl;
-        const isAlnum = /[A-Za-z0-9]/.test(ch.c);
+      const displayChars = getDisplayChars(w);
+      displayChars.forEach((ch, ci) => {
+        const isSylBoundary = ci > 0 && ch.syl !== displayChars[ci - 1].syl;
+        const isAlnum = isDisplayGlyphAlnum(ch.c);
         const { sx: targetSx, sy: targetSy } = computeCharScales(ch, baseSy, true);
         const natW = measureCharWidth(ch.c, fontSize);
         const initSx = isSpeakMode ? targetSx : 1.0;
@@ -3085,7 +3292,7 @@
       const initOvSy = clamp(initMaxSy, 1.0, 2.6);
       const textOverlayEl = document.createElement("span");
       textOverlayEl.className = "p-word-text";
-      textOverlayEl.textContent = w.text;
+      textOverlayEl.textContent = getDisplayWordText(w);
       textOverlayEl.style.transform = `scale(${initOvSx.toFixed(3)}, ${initOvSy.toFixed(3)})`;
       wordEl.appendChild(textOverlayEl);
 
@@ -3263,7 +3470,7 @@
     // Precompute target scale ratios and peak intermediate width during progressive morphing.
     let maxSyInLine = baseSy;
     const wordLayoutData = words.map((w) => {
-      const charData = w.chars.map((c) => {
+      const charData = getDisplayChars(w).map((c) => {
         const { sx, sy } = computeCharScales(c, baseSy, isSingleHero);
         if (sy > maxSyInLine) maxSyInLine = sy;
         const natW = measureCharWidth(c.c, baseFontSize);
@@ -3434,7 +3641,7 @@
       wl.charData.forEach((cd, ci) => {
         const ch = cd.c;
         const isSylBoundary = ci > 0 && ch.syl !== wl.charData[ci - 1].c.syl;
-        const isAlnum = /[A-Za-z0-9]/.test(ch.c);
+        const isAlnum = isDisplayGlyphAlnum(ch.c);
         const natW = cd.fittedNatW;
         const initSx = revealAll ? cd.sx : 1.0;
         const initSy = revealAll ? cd.sy : baseSy;
@@ -3499,7 +3706,7 @@
       const initOvSy = clamp(initMaxSy, 1.0, 2.6);
       const textOverlayEl = document.createElement("span");
       textOverlayEl.className = "p-word-text";
-      textOverlayEl.textContent = w.text;
+      textOverlayEl.textContent = getDisplayWordText(w);
       textOverlayEl.style.transform = `scale(${initOvSx.toFixed(3)}, ${initOvSy.toFixed(3)})`;
       wordEl.appendChild(textOverlayEl);
 
@@ -5304,6 +5511,7 @@
       if (state.episode && state.episode.id && state.episode.id !== epId) {
         const prevT = state.isReplayingPractice ? practice.replay.savedMediaTime : getMediaTime();
         saveEpisodeProgress(state.episode.id, prevT, true);
+        captureDictationAnchor(state.episode.id, prevT);
       }
 
       const resp = await fetch(`/api/episodes/${encodeURIComponent(epId)}/prosody`);
@@ -5312,6 +5520,9 @@
 
       state.episode = data;
       state.ytFallbackToAudio = false;
+      if (state.textMode === "ipa") {
+        await ensureIpaLoaded(epId, false);
+      }
       // Default both BGM buttons OFF on episode load:
       //  - has_vocals=true  -> "含背景音" OFF (playVocalsOnly = true)
       //  - has_vocals=false -> "单字去 BGM" OFF (cleanWordBgm = false)
@@ -5395,7 +5606,13 @@
             () => {
               if (state.episode && state.episode.id === epId && !isUsingYouTube()) {
                 try { audioEl.currentTime = resumeTime; } catch (_) { }
-                syncWordHighlight(resumeTime, true);
+                if (state.displayMode === "dictation" && state.currentLineModel && state.currentLineModel.isDictationMode) {
+                  const savedOffset = getDictationAnchor(epId);
+                  if (Number.isFinite(savedOffset)) {
+                    state.currentLineModel.pendingPreserveOffset = savedOffset;
+                  }
+                }
+                syncWordHighlight(resumeTime, true, true);
                 curTimeLabel.textContent = formatTime(resumeTime);
                 drawTimeline(resumeTime);
               }
@@ -5430,7 +5647,17 @@
       syncDemucsUi();
       renderTranscriptDrawer();
       renderCatalogSidebar();
-      renderStageLines(true);
+      if (state.displayMode === "dictation") {
+        renderDictationStage(resumeTime, true);
+      } else {
+        renderStageLines(true);
+      }
+      if (state.displayMode === "dictation" && state.currentLineModel && state.currentLineModel.isDictationMode) {
+        const savedOffset = getDictationAnchor(epId);
+        if (Number.isFinite(savedOffset)) {
+          state.currentLineModel.pendingPreserveOffset = savedOffset;
+        }
+      }
       syncWordHighlight(resumeTime, true, true);
       drawTimeline(resumeTime);
       updatePlayIcons();
@@ -5438,6 +5665,10 @@
       requestAnimationFrame(() => {
         if (!state.episode || state.episode.id !== epId) return;
         if (state.displayMode === "dictation" && state.currentLineModel && state.currentLineModel.isDictationMode) {
+          const savedOffset = getDictationAnchor(epId);
+          if (Number.isFinite(savedOffset)) {
+            state.currentLineModel.pendingPreserveOffset = savedOffset;
+          }
           syncWordHighlight(resumeTime, true, true);
         } else {
           renderStageLines(true);
@@ -5879,6 +6110,7 @@
   function collectSettings() {
     return {
       displayMode: state.displayMode,
+      textMode: state.textMode,
       widthGainPct: Math.round(state.widthGain * 100),
       heightGainPct: Math.round(state.heightGain * 100),
       showRibbon: state.showRibbon,
@@ -5925,6 +6157,11 @@
     } else if (cfg.displayLines === 1 || cfg.displayLines === 2) {
       state.displayMode = String(cfg.displayLines);
       setDisplayModeButtons(state.displayMode);
+    }
+
+    if (cfg.textMode === "original" || cfg.textMode === "ipa") {
+      state.textMode = cfg.textMode;
+      setTextModeButtons(state.textMode);
     }
 
     if (Number.isFinite(cfg.widthGainPct)) {
@@ -6085,6 +6322,9 @@
     btn.addEventListener("click", () => {
       const m = btn.dataset.mode;
       if (!["1", "2", "scroll", "dictation"].includes(m)) return;
+      if (state.displayMode === "dictation" && m !== "dictation" && state.episode) {
+        captureDictationAnchor(state.episode.id);
+      }
       state.displayMode = m;
       if (m === "dictation") {
         state.dictationReplayMode = false;
@@ -6092,6 +6332,21 @@
       }
       setDisplayModeButtons(m);
       saveSettings();
+      renderStageLines(true);
+    });
+  });
+
+  // Original text / IPA phonetic switcher
+  [textOriginalBtn, textIpaBtn].filter(Boolean).forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const m = btn.dataset.textmode;
+      if (!["original", "ipa"].includes(m) || m === state.textMode) return;
+      state.textMode = m;
+      setTextModeButtons(m);
+      saveSettings();
+      if (m === "ipa" && state.episode) {
+        await ensureIpaLoaded(state.episode.id, false);
+      }
       renderStageLines(true);
     });
   });
@@ -6472,6 +6727,7 @@
     if (state.episode && state.episode.id) {
       const t = state.isReplayingPractice ? practice.replay.savedMediaTime : getMediaTime();
       saveEpisodeProgress(state.episode.id, t, true, true);
+      captureDictationAnchor(state.episode.id, t);
     }
   };
   window.addEventListener("pagehide", flushCurrentProgressOnLeave);

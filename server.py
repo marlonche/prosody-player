@@ -19,7 +19,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from dictionary import lookup_word
+from dictionary import get_words_ipa_map, lookup_word
 from translator import build_bilingual_sentences, translate_sentences
 from npr_fetcher import (
     fetch_npr_catalog,
@@ -772,6 +772,23 @@ async def handle_dict_lookup(request: web.Request) -> web.Response:
     return web.json_response(entry)
 
 
+async def handle_get_episode_ipa(request: web.Request) -> web.Response:
+    ep_id = request.match_info["ep_id"]
+    ep_dir = _safe_episode_dir(ep_id)
+    prosody_path = ep_dir / "prosody.json"
+    if not prosody_path.exists():
+        raise web.HTTPNotFound(text="Episode not found")
+
+    def _build() -> dict:
+        data = json.loads(prosody_path.read_text(encoding="utf-8"))
+        words = [w.get("text") or "" for w in (data.get("words") or [])]
+        ipa_map = get_words_ipa_map(words)
+        return {"id": ep_id, "map": ipa_map, "count": len(ipa_map)}
+
+    result = await asyncio.to_thread(_build)
+    return web.json_response(result)
+
+
 async def handle_get_marks(request: web.Request) -> web.Response:
     ep_id = request.match_info["ep_id"]
     ep_dir = _safe_episode_dir(ep_id)
@@ -850,6 +867,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/episodes/{ep_id}/word-clip", handle_get_word_clip)
     app.router.add_get("/api/episodes/{ep_id}/transcript", handle_get_transcript)
     app.router.add_get("/api/episodes/{ep_id}/bilingual", handle_get_bilingual)
+    app.router.add_get("/api/episodes/{ep_id}/ipa", handle_get_episode_ipa)
     app.router.add_get("/api/episodes/{ep_id}/marks", handle_get_marks)
     app.router.add_put("/api/episodes/{ep_id}/marks", handle_put_marks)
     app.router.add_delete("/api/episodes/{ep_id}", handle_delete_episode)

@@ -336,3 +336,182 @@ def _lookup_uncached(cleaned: str, key: str, db_path: Path) -> dict:
         "lemma": lemma if lemma.lower() != key else "",
         "form": form_note,
     }
+
+
+_CONTRACTION_IPA: Dict[str, str] = {
+    "i'm": "aɪm",
+    "i've": "aɪv",
+    "i'll": "aɪl",
+    "i'd": "aɪd",
+    "you're": "jʊər",
+    "you've": "juːv",
+    "you'll": "juːl",
+    "you'd": "juːd",
+    "he's": "hiːz",
+    "she's": "ʃiːz",
+    "it's": "ɪts",
+    "we're": "wɪər",
+    "we've": "wiːv",
+    "we'll": "wiːl",
+    "we'd": "wiːd",
+    "they're": "ðeər",
+    "they've": "ðeɪv",
+    "they'll": "ðeɪl",
+    "they'd": "ðeɪd",
+    "that's": "ðæts",
+    "there's": "ðeəz",
+    "here's": "hɪəz",
+    "what's": "wɒts",
+    "who's": "huːz",
+    "where's": "weəz",
+    "when's": "wenz",
+    "how's": "haʊz",
+    "let's": "lets",
+    "don't": "dəʊnt",
+    "doesn't": "ˈdʌznt",
+    "didn't": "ˈdɪdnt",
+    "won't": "wəʊnt",
+    "wouldn't": "ˈwʊdnt",
+    "can't": "kɑːnt",
+    "couldn't": "ˈkʊdnt",
+    "shouldn't": "ˈʃʊdnt",
+    "isn't": "ˈɪznt",
+    "aren't": "ɑːnt",
+    "wasn't": "ˈwɒznt",
+    "weren't": "wɜːnt",
+    "haven't": "ˈhævnt",
+    "hasn't": "ˈhæznt",
+    "hadn't": "ˈhædnt",
+    "ain't": "eɪnt",
+    "gonna": "ˈɡɒnə",
+    "wanna": "ˈwɒnə",
+    "gotta": "ˈɡɒtə",
+    "kinda": "ˈkaɪndə",
+    "sorta": "ˈsɔːtə",
+}
+
+
+def _normalize_ipa(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    # Take the first pronunciation if multiple variants are listed
+    s = s.split(",")[0].split(";")[0].strip()
+    s = s.strip("/")
+    # Remove optional parenthetical markers like ju(:)'krein -> juː'krein
+    s = re.sub(r"\(([^)]*)\)", r"\1", s)
+    # Normalize ecdict characters to standard IPA symbols
+    s = (
+        s.replace("\u04d9", "ə")  # Cyrillic schwa -> IPA schwa
+        .replace("\u025c", "ɜ")
+        .replace("'", "ˈ")
+        .replace(".", "ˌ")
+        .replace(":", "ː")
+        .replace("g", "ɡ")
+        .replace("ә", "ə")
+    )
+    return s.strip()
+
+
+def _append_s_ipa(base_ipa: str) -> str:
+    if not base_ipa:
+        return ""
+    if base_ipa.endswith(("s", "z", "ʃ", "ʒ", "tʃ", "dʒ")):
+        return base_ipa + "ɪz"
+    if base_ipa.endswith(("p", "t", "k", "f", "θ")):
+        return base_ipa + "s"
+    return base_ipa + "z"
+
+
+def _append_ed_ipa(base_ipa: str) -> str:
+    if not base_ipa:
+        return ""
+    if base_ipa.endswith(("t", "d")):
+        return base_ipa + "ɪd"
+    if base_ipa.endswith(("p", "k", "f", "s", "ʃ", "tʃ", "θ")):
+        return base_ipa + "t"
+    return base_ipa + "d"
+
+
+def _inflect_ipa(word_key: str, lemma_key: str, lemma_ipa: str) -> str:
+    if not lemma_ipa:
+        return ""
+    if word_key.endswith("'s"):
+        return _append_s_ipa(lemma_ipa)
+    if word_key.endswith("ing") and not lemma_key.endswith("ing"):
+        return lemma_ipa + "ɪŋ"
+    if word_key.endswith("ed") and not lemma_key.endswith("ed"):
+        return _append_ed_ipa(lemma_ipa)
+    if word_key.endswith("est") and not lemma_key.endswith("est"):
+        return lemma_ipa + "ɪst"
+    if word_key.endswith("er") and not lemma_key.endswith("er"):
+        return lemma_ipa + "ə"
+    if word_key.endswith("ly") and not lemma_key.endswith("ly"):
+        return lemma_ipa + "li"
+    if word_key.endswith("s") and not lemma_key.endswith("s"):
+        return _append_s_ipa(lemma_ipa)
+    return lemma_ipa
+
+
+def _get_word_ipa_with_conn(conn: Optional[sqlite3.Connection], raw: str) -> str:
+    cleaned = _clean_word(raw)
+    if not cleaned:
+        return ""
+    key = cleaned.lower()
+
+    if key in _CONTRACTION_IPA:
+        return _CONTRACTION_IPA[key]
+
+    if conn is None:
+        return ""
+
+    # 1. Exact lookup
+    row = _query_row(conn, key)
+    if row:
+        ipa = _normalize_ipa(row[1] or "")
+        if ipa:
+            return ipa
+        lemma, _ = _parse_exchange_lemma(row[4])
+        if lemma and lemma.lower() != key:
+            lrow = _query_row(conn, lemma.lower())
+            if lrow and lrow[1]:
+                return _inflect_ipa(key, lemma.lower(), _normalize_ipa(lrow[1]))
+
+    # 2. Possessive fallback (e.g. "world's")
+    if key.endswith("'s") and len(key) > 2:
+        base = key[:-2]
+        base_ipa = _get_word_ipa_with_conn(conn, base)
+        if base_ipa:
+            return _append_s_ipa(base_ipa)
+
+    # 3. Morphological lemma fallback
+    for cand, _ in _guess_lemma_candidates(key):
+        if cand == key:
+            continue
+        lrow = _query_row(conn, cand)
+        if lrow and lrow[1]:
+            return _inflect_ipa(key, cand, _normalize_ipa(lrow[1]))
+
+    # 4. Hyphenated compound fallback
+    if "-" in key:
+        parts = [p for p in key.split("-") if p]
+        if 2 <= len(parts) <= 4:
+            part_ipas = [_get_word_ipa_with_conn(conn, p) for p in parts]
+            if all(part_ipas):
+                return "-".join(part_ipas)
+
+    return ""
+
+
+def get_words_ipa_map(words: List[str], db_path: Path = DEFAULT_DB_PATH) -> Dict[str, str]:
+    """Return a clean-key -> normalized IPA mapping for a list of word tokens."""
+    conn = _get_conn(db_path)
+    out: Dict[str, str] = {}
+    for raw in words:
+        key = _clean_word(raw).lower()
+        if not key or key in out:
+            continue
+        ipa = _get_word_ipa_with_conn(conn, key)
+        if ipa:
+            out[key] = ipa
+    return out

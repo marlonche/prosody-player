@@ -263,6 +263,11 @@
                 <button id="modeDictationBtn" class="seg-btn" data-mode="dictation" title="听写模式：初始空白，逐词/逐音节浮现变形文字并平缓滚动，播完可保持变形从头重播">听写</button>
               </div>
 
+              <div class="seg-control" role="group" aria-label="文字显示">
+                <button id="textOriginalBtn" class="seg-btn active" data-textmode="original" title="显示英文原文">原文</button>
+                <button id="textIpaBtn" class="seg-btn" data-textmode="ipa" title="将各单词替换为对应音标">音标</button>
+              </div>
+
               <div class="slider-group">
                 <label for="widthGainSlider">宽度幅度 <strong id="widthGainVal">100%</strong></label>
                 <input id="widthGainSlider" type="range" min="0" max="240" step="5" value="100" />
