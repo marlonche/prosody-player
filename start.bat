@@ -4,12 +4,16 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 set "WITH_DEMUCS=0"
+set "WITH_SEEDVC=0"
+set "SKIP_SEEDVC=0"
 :parse_args
 if "%~1"=="" goto args_done
 if "%~1"=="-h" goto show_help
 if "%~1"=="--help" goto show_help
 if "%~1"=="--lan" set "HOST=0.0.0.0"
 if "%~1"=="--with-demucs" set "WITH_DEMUCS=1"
+if "%~1"=="--with-seedvc" set "WITH_SEEDVC=1"
+if "%~1"=="--skip-seedvc" set "SKIP_SEEDVC=1"
 shift
 goto parse_args
 :show_help
@@ -20,11 +24,15 @@ echo   -h, --help      显示此帮助信息并退出
 echo   --lan           监听 0.0.0.0，允许局域网内其他设备通过本机 IP 访问
 echo   --with-demucs   在纯 CPU 机器上强制安装可选依赖 demucs（用于人声/背景音分离）
 echo                   注：检测到 NVIDIA CUDA 或 Apple Silicon MPS 时会自动安装，无需此参数
+echo   --with-seedvc   在纯 CPU 机器上强制安装 Seed-VC 依赖并预下载「我的音色」模型权重
+echo                   注：检测到 NVIDIA CUDA 或 Apple Silicon MPS 时会自动检查并下载
+echo   --skip-seedvc   跳过 Seed-VC 模型检查与下载，直接启动主服务
 echo.
 echo 环境变量（可选）:
 echo   HOST            监听地址，默认 127.0.0.1（传 --lan 时等同于 0.0.0.0）
 echo   PORT            监听端口，默认 8765
 echo   NO_OPEN=1       启动后不自动打开浏览器
+echo   HF_ENDPOINT     Hugging Face 镜像地址（如 https://hf-mirror.com）
 echo.
 echo 示例:
 echo   .\start.bat
@@ -109,6 +117,30 @@ if errorlevel 1 (
         "%PYTHON_BIN%" -m pip install "demucs>=4.0"
         if errorlevel 1 (
             echo [Warning] 安装 demucs 失败，已跳过此功能，继续启动主服务...
+        )
+    )
+)
+
+rem Optional feature: Seed-VC zero-shot voice conversion ("我的音色")
+if not "%SKIP_SEEDVC%"=="1" if exist "%~dp0setup_seed_vc.py" (
+    "%PYTHON_BIN%" "%~dp0setup_seed_vc.py" --check >nul 2>nul
+    if errorlevel 1 (
+        set "INSTALL_SEEDVC=0"
+        set "SEEDVC_REASON="
+        "%PYTHON_BIN%" -c "import sys, torch; sys.exit(0 if (torch.cuda.is_available() or (hasattr(torch.backends,'mps') and torch.backends.mps.is_available())) else 1)" >nul 2>nul
+        if not errorlevel 1 (
+            set "INSTALL_SEEDVC=1"
+            set "SEEDVC_REASON=检测到 GPU/MPS 加速"
+        ) else if "%WITH_SEEDVC%"=="1" (
+            set "INSTALL_SEEDVC=1"
+            set "SEEDVC_REASON=检测到 --with-seedvc"
+        )
+        if "!INSTALL_SEEDVC!"=="1" (
+            echo !SEEDVC_REASON!，正在检查并预下载 Seed-VC（「我的音色」）模型...
+            "%PYTHON_BIN%" "%~dp0setup_seed_vc.py"
+            if errorlevel 1 (
+                echo [Warning] Seed-VC 下载未完成（下次启动会断点续传，也可加 --skip-seedvc 跳过或设置 HF_ENDPOINT 镜像），继续启动主服务...
+            )
         )
     )
 )

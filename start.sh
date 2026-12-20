@@ -5,6 +5,8 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 PORT="${PORT:-8765}"
 HOST="${HOST:-127.0.0.1}"
 WITH_DEMUCS=0
+WITH_SEEDVC=0
+SKIP_SEEDVC=0
 show_help() {
   cat <<'EOF'
 用法: ./start.sh [选项]
@@ -14,18 +16,22 @@ show_help() {
   --lan           监听 0.0.0.0，允许局域网内其他设备通过本机 IP 访问
   --with-demucs   在纯 CPU 机器上强制安装可选依赖 demucs（用于人声/背景音分离）
                   注：检测到 NVIDIA CUDA 或 Apple Silicon MPS 时会自动安装，无需此参数
+  --with-seedvc   在纯 CPU 机器上强制安装 Seed-VC 依赖并预下载「我的音色」模型权重
+                  注：检测到 NVIDIA CUDA 或 Apple Silicon MPS 时会自动检查并下载
+  --skip-seedvc   跳过 Seed-VC 模型检查与下载，直接启动主服务
 
 环境变量（可选）:
   HOST            监听地址，默认 127.0.0.1（传 --lan 时等同于 0.0.0.0）
   PORT            监听端口，默认 8765
   NO_OPEN=1       启动后不自动打开浏览器
   FORCE_VENV=1    强制创建并使用项目本地 .venv 虚拟环境
+  HF_ENDPOINT     Hugging Face 镜像地址（如 https://hf-mirror.com）
 
 示例:
   ./start.sh
   ./start.sh --lan
   ./start.sh --with-demucs
-  ./start.sh --lan --with-demucs
+  HF_ENDPOINT=https://hf-mirror.com ./start.sh
 EOF
 }
 for arg in "$@"; do
@@ -33,6 +39,8 @@ for arg in "$@"; do
     -h|--help) show_help; exit 0 ;;
     --lan) HOST="0.0.0.0" ;;
     --with-demucs) WITH_DEMUCS=1 ;;
+    --with-seedvc) WITH_SEEDVC=1 ;;
+    --skip-seedvc) SKIP_SEEDVC=1 ;;
   esac
 done
 URL="http://127.0.0.1:${PORT}"
@@ -102,6 +110,26 @@ if ! "$PYTHON_BIN" -c "import demucs" >/dev/null 2>&1; then
   if [ "$INSTALL_DEMUCS" = "1" ]; then
     echo "${DEMUCS_REASON}，正在安装可选依赖 demucs>=4.0..."
     "$PYTHON_BIN" -m pip install "demucs>=4.0" || echo "⚠️ 安装 demucs 失败，已跳过此功能，继续启动主服务..."
+  fi
+fi
+
+# Optional feature: Seed-VC zero-shot voice conversion ("我的音色")
+# Auto-downloads repo, lightweight deps, and model weights on CUDA/MPS GPUs (skip with --skip-seedvc)
+if [ "$SKIP_SEEDVC" != "1" ] && [ -f "$DIR/setup_seed_vc.py" ]; then
+  if ! "$PYTHON_BIN" "$DIR/setup_seed_vc.py" --check >/dev/null 2>&1; then
+    INSTALL_SEEDVC=0
+    SEEDVC_REASON=""
+    if "$PYTHON_BIN" -c "import sys, torch; sys.exit(0 if (torch.cuda.is_available() or (hasattr(torch.backends,'mps') and torch.backends.mps.is_available())) else 1)" >/dev/null 2>&1; then
+      INSTALL_SEEDVC=1
+      SEEDVC_REASON="检测到 GPU/MPS 加速"
+    elif [ "$WITH_SEEDVC" = "1" ]; then
+      INSTALL_SEEDVC=1
+      SEEDVC_REASON="检测到 --with-seedvc"
+    fi
+    if [ "$INSTALL_SEEDVC" = "1" ]; then
+      echo "${SEEDVC_REASON}，正在检查并预下载 Seed-VC（「我的音色」）模型..."
+      "$PYTHON_BIN" "$DIR/setup_seed_vc.py" || echo "⚠️ Seed-VC 下载未完成（下次启动会断点续传，也可加 --skip-seedvc 跳过或设置 HF_ENDPOINT 镜像），继续启动主服务..."
+    fi
   fi
 fi
 

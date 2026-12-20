@@ -229,6 +229,9 @@
                 <button id="replayPracticeBtn" class="practice-btn" disabled title="回放刚才录制的练习声音并同步重演对比变形">
                   ▶ 回放练习
                 </button>
+                <button id="extractVoiceBtn" class="practice-btn" disabled title="从刚才录制的口语练习中提取并保存你的音色样本（建议 10~30 秒清晰人声）">
+                  提取我的音色
+                </button>
                 <button id="resetPracticeBtn" class="practice-btn ghost" title="清空本轮得分与录音，重新开始">
                   重置本轮
                 </button>
@@ -266,6 +269,11 @@
               <div class="seg-control" role="group" aria-label="文字显示">
                 <button id="textOriginalBtn" class="seg-btn active" data-textmode="original" title="显示英文原文">原文</button>
                 <button id="textIpaBtn" class="seg-btn" data-textmode="ipa" title="将各单词替换为对应音标">音标</button>
+              </div>
+
+              <div class="seg-control" role="group" aria-label="音色选择">
+                <button id="voiceOriginalBtn" class="seg-btn active" data-voicemode="original" title="播放原音频说话人音色">原声</button>
+                <button id="voiceMyBtn" class="seg-btn" data-voicemode="myvoice" title="使用提取的我的音色替换原说话人音色（保留原音调与节奏，全局有效）">我的音色</button>
               </div>
 
               <div class="slider-group">
