@@ -60,6 +60,9 @@ def _ensure_python_deps() -> None:
     if missing:
         print(f"[Seed-VC] 正在安装依赖: {', '.join(missing)} ...")
         subprocess.check_call([sys.executable, "-m", "pip", "install", *missing])
+    if importlib.util.find_spec("dac") is None:
+        print("[Seed-VC] 正在安装 descript-audio-codec（--no-deps）...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-deps", "descript-audio-codec"])
 
 
 def _is_hf_file_cached(repo_id: str, filename: str, cache_dir: Path) -> bool:
@@ -350,7 +353,7 @@ def is_fully_ready() -> bool:
     """Fast local check (no network)."""
     if not (SEED_VC_DIR / "inference.py").exists():
         return False
-    for p in ("torchaudio", "munch", "soundfile", "librosa"):
+    for p in ("torchaudio", "munch", "soundfile", "librosa", "dac"):
         if importlib.util.find_spec(p) is None:
             return False
     try:

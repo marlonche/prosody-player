@@ -415,8 +415,55 @@ def _convert_with_seedvc(
     if progress_cb:
         progress_cb("正在用 Seed-VC 替换音色（保留原音调与节奏）...", 0.25)
 
+    # Run inference.py with a lightweight namespace shim for `dac`/`dac.nn` so
+    # `from dac.nn.quantize import VectorQuantize` works without pulling in
+    # training-only packages (tensorboard, gradio, protobuf<3.20, etc.).
+    shim_code = (
+        "import importlib.util, pathlib, runpy, sys, types\n"
+        "spec = importlib.util.find_spec('dac')\n"
+        "if spec and spec.origin:\n"
+        "    dac_dir = pathlib.Path(spec.origin).parent\n"
+        "    for n, d in (('dac', dac_dir), ('dac.nn', dac_dir / 'nn')):\n"
+        "        m = types.ModuleType(n)\n"
+        "        m.__path__ = [str(d)]\n"
+        "        sys.modules[n] = m\n"
+        "import huggingface_hub.hub_mixin as _hm\n"
+        "import numpy as _np, soundfile as _sf, torch as _torch, torchaudio as _ta\n"
+        "def _sf_save(uri, src, sample_rate, **kw):\n"
+        "    arr = src.detach().cpu().float().numpy()\n"
+        "    if arr.ndim == 2:\n"
+        "        arr = arr.T\n"
+        "    _sf.write(str(uri), arr, int(sample_rate))\n"
+        "_ta.save = _sf_save\n"
+        "if hasattr(_torch.backends, 'mps') and _torch.backends.mps.is_available():\n"
+        "    _orig_fn = _torch.from_numpy\n"
+        "    def _mps_fn(arr):\n"
+        "        if isinstance(arr, _np.ndarray) and arr.dtype == _np.float64:\n"
+        "            arr = arr.astype(_np.float32)\n"
+        "        return _orig_fn(arr)\n"
+        "    _torch.from_numpy = _mps_fn\n"
+        "_orig_fp = _hm.PyTorchModelHubMixin._from_pretrained.__func__\n"
+        "try:\n"
+        "    sys.path.insert(0, '.')\n"
+        "    from modules.bigvgan import bigvgan as _bv\n"
+        "    _orig_bv_fp = _bv.BigVGAN._from_pretrained.__func__\n"
+        "    @classmethod\n"
+        "    def _compat_bv_fp(cls, **kw):\n"
+        "        kw.setdefault('proxies', None)\n"
+        "        kw.setdefault('resume_download', False)\n"
+        "        kw.setdefault('local_files_only', True)\n"
+        "        return _orig_bv_fp(cls, **kw)\n"
+        "    _bv.BigVGAN._from_pretrained = _compat_bv_fp\n"
+        "except Exception:\n"
+        "    pass\n"
+        "script = sys.argv[1]\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(script, run_name='__main__')\n"
+    )
     cmd_vc = [
         sys.executable,
+        "-c",
+        shim_code,
         str(SEED_VC_SCRIPT),
         "--source",
         str(src_wav),
@@ -439,10 +486,17 @@ def _convert_with_seedvc(
         "--fp16",
         "False",
     ]
+    seedvc_hf_cache = str(SEED_VC_DIR / "checkpoints" / "hf_cache")
     proc = subprocess.Popen(
         cmd_vc,
         cwd=str(SEED_VC_DIR),
-        env={**os.environ, "HF_HUB_DISABLE_XET": "1"},
+        env={
+            **os.environ,
+            "HF_HUB_DISABLE_XET": "1",
+            "HF_HUB_CACHE": seedvc_hf_cache,
+            "TRANSFORMERS_CACHE": seedvc_hf_cache,
+            "HF_HUB_OFFLINE": "1",
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
