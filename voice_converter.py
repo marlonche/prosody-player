@@ -46,6 +46,8 @@ TARGET_SR = 24000
 MAX_REF_SECONDS = 25.0
 MIN_REF_SECONDS = 2.0
 
+VC_PIPELINE_VERSION = 3  # v3: per-speaker F0 + cross-gender formant shift + per-chunk OV src_se
+
 VC_LOCK = threading.Lock()
 _OV_MODEL_LOCK = threading.Lock()
 _OV_MODEL_CACHE: dict = {}
@@ -347,6 +349,7 @@ def is_episode_myvoice_fresh(ep_dir: Path, voice_id: str = "", engine: Optional[
             float(meta.get("voice_mtime") or 0) >= ref_wav.stat().st_mtime
             and meta_engine == active_engine
             and (meta.get("voice_id") or vid) == vid
+            and int(meta.get("pipeline_version") or 1) >= VC_PIPELINE_VERSION
         )
     except Exception:
         return False
@@ -497,8 +500,15 @@ def _convert_with_openvoice(
                         hps.data.win_length,
                         center=False,
                     ).to(dev)
+                    # Extract per-chunk source timbre so multi-speaker dialogues (e.g. male host
+                    # + female reporter) subtract the actual current speaker's timbre.
+                    chunk_src_se = (
+                        m.ref_enc(spec.transpose(1, 2)).unsqueeze(-1).detach()
+                        if len(seg) >= sr * 3
+                        else src_se
+                    )
                     spec_len = torch.LongTensor([spec.size(-1)]).to(dev)
-                    conv = m.voice_conversion(spec, spec_len, sid_src=src_se, sid_tgt=tgt_se, tau=0.3)[0][0, 0].cpu().float().numpy()
+                    conv = m.voice_conversion(spec, spec_len, sid_src=chunk_src_se, sid_tgt=tgt_se, tau=0.3)[0][0, 0].cpu().float().numpy()
                     seg_len = min(len(conv), s1 - s0)
                     w = np.ones(seg_len, dtype=np.float32)
                     fl = min(fade_samples, seg_len // 4)
@@ -523,6 +533,178 @@ def _convert_with_openvoice(
         # Graceful CPU fallback if any MPS op fails
         _OV_MODEL_CACHE["device"] = "cpu"
         _run_on("cpu")
+
+
+def _align_pitch_per_speaker(
+    src_wav: Path,
+    ref_wav: Path,
+    ep_dir: Path,
+    out_wav: Path,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> Path:
+    """Shift each speaker's median F0 to match the target voice's natural pitch range
+    while preserving 100% of relative semitone intonation, rhythm, and timing.
+    """
+    try:
+        import parselmouth
+        from parselmouth.praat import call
+    except Exception:
+        return src_wav
+
+    try:
+        ref_snd = parselmouth.Sound(str(ref_wav))
+        ref_pitch = ref_snd.to_pitch(time_step=0.01, pitch_floor=65.0, pitch_ceiling=500.0)
+        ref_f0 = ref_pitch.selected_array["frequency"]
+        ref_voiced = ref_f0[(ref_f0 >= 65.0) & (ref_f0 <= 500.0)]
+        if len(ref_voiced) < 10:
+            return src_wav
+        target_med = float(np.median(ref_voiced))
+
+        src_snd = parselmouth.Sound(str(src_wav))
+        total_dur = float(src_snd.get_total_duration())
+        if total_dur <= 0.1:
+            return src_wav
+
+        src_pitch = src_snd.to_pitch(time_step=0.01, pitch_floor=65.0, pitch_ceiling=500.0)
+        src_times = src_pitch.xs()
+        src_f0 = src_pitch.selected_array["frequency"]
+
+        # Build contiguous speaker intervals from prosody.json
+        segments: list[tuple[str, float, float]] = []
+        prosody_path = ep_dir / "prosody.json"
+        if prosody_path.exists():
+            try:
+                pdata = json.loads(prosody_path.read_text(encoding="utf-8"))
+                lines = pdata.get("lines") or []
+                for ln in lines:
+                    spk = (ln.get("canon_speaker") or ln.get("speaker") or "SPEAKER").strip() or "SPEAKER"
+                    s0 = max(0.0, float(ln.get("start") or 0.0))
+                    s1 = min(total_dur, float(ln.get("end") or s0))
+                    if s1 <= s0:
+                        continue
+                    if segments and segments[-1][0] == spk and s0 - segments[-1][2] <= 1.5:
+                        segments[-1] = (spk, segments[-1][1], max(segments[-1][2], s1))
+                    else:
+                        segments.append((spk, s0, s1))
+            except Exception:
+                segments = []
+
+        if not segments:
+            segments = [("SPEAKER", 0.0, total_dur)]
+
+        # Expand segment boundaries slightly to cover midpoints of silences between speakers
+        expanded: list[tuple[str, float, float]] = []
+        for idx, (spk, s0, s1) in enumerate(segments):
+            left = 0.0 if idx == 0 else (segments[idx - 1][2] + s0) * 0.5
+            right = total_dur if idx == len(segments) - 1 else (s1 + segments[idx + 1][1]) * 0.5
+            if right > left:
+                expanded.append((spk, left, right))
+
+        # Compute median F0 per speaker across all their segments
+        spk_f0_vals: dict[str, list[np.ndarray]] = {}
+        for spk, s0, s1 in expanded:
+            mask = (src_times >= s0) & (src_times <= s1) & (src_f0 >= 65.0) & (src_f0 <= 500.0)
+            if np.any(mask):
+                spk_f0_vals.setdefault(spk, []).append(src_f0[mask])
+
+        spk_ratio: dict[str, float] = {}
+        for spk, chunks in spk_f0_vals.items():
+            vals = np.concatenate(chunks)
+            if len(vals) < 10:
+                continue
+            med = float(np.median(vals))
+            if med <= 0:
+                continue
+            # Clamp shift to ~[-11, +11] semitones to keep PSOLA clean and natural
+            ratio = float(np.clip(target_med / med, 0.52, 1.92))
+            if abs(ratio - 1.0) >= 0.04:
+                spk_ratio[spk] = ratio
+
+        if not spk_ratio:
+            return src_wav
+
+        if progress_cb:
+            progress_cb("正在按说话人对齐基准音域与共振峰（保留原相对语调起伏）...", 0.16)
+
+        sr = int(round(float(src_snd.sampling_frequency)))
+        raw_samples = src_snd.values[0].astype(np.float32, copy=False)
+        total_samples = len(raw_samples)
+        out_buf = np.zeros(total_samples, dtype=np.float32)
+        weight_buf = np.zeros(total_samples, dtype=np.float32)
+        fade_samples = int(sr * 0.015)  # 15ms crossfade at speaker boundaries
+        pad_sec = 0.04
+
+        for idx, (spk, s0, s1) in enumerate(expanded):
+            i0 = max(0, int(round(s0 * sr)))
+            i1 = min(total_samples, int(round(s1 * sr)))
+            if i1 <= i0:
+                continue
+            ratio = spk_ratio.get(spk)
+            seg_len = i1 - i0
+
+            if ratio is None or seg_len < int(sr * 0.12):
+                proc_seg = raw_samples[i0:i1]
+            else:
+                # Apply gentle vocal-tract formant scaling for cross-gender shifts
+                # (e.g. female 210Hz -> male 135Hz: ratio=0.64 -> formant_shift=0.85)
+                formant_shift = (
+                    float(np.clip(ratio ** 0.36, 0.82, 1.18))
+                    if (ratio < 0.86 or ratio > 1.16)
+                    else 1.0
+                )
+                p0 = max(0.0, s0 - pad_sec)
+                p1 = min(total_dur, s1 + pad_sec)
+                seg_snd = src_snd.extract_part(from_time=p0, to_time=p1, preserve_times=False)
+                try:
+                    if formant_shift != 1.0:
+                        seg_pitch = seg_snd.to_pitch(time_step=0.01, pitch_floor=65.0, pitch_ceiling=500.0)
+                        seg_f0 = seg_pitch.selected_array["frequency"]
+                        seg_voiced = seg_f0[(seg_f0 >= 65.0) & (seg_f0 <= 500.0)]
+                        new_med = float(np.median(seg_voiced)) * ratio if len(seg_voiced) >= 5 else target_med
+                        new_med = float(np.clip(new_med, 70.0, 450.0))
+                        resynth_seg = call(
+                            seg_snd,
+                            "Change gender",
+                            65.0,
+                            500.0,
+                            formant_shift,
+                            new_med,
+                            1.0,
+                            1.0,
+                        )
+                    else:
+                        manip = call(seg_snd, "To Manipulation", 0.01, 65.0, 500.0)
+                        pt = call(manip, "Extract pitch tier")
+                        call(pt, "Multiply frequencies", 0.0, float(seg_snd.get_total_duration()), float(ratio))
+                        call([pt, manip], "Replace pitch tier")
+                        resynth_seg = call(manip, "Get resynthesis (overlap-add)")
+
+                    vals = resynth_seg.values[0].astype(np.float32, copy=False)
+                    lead = int(round((s0 - p0) * sr))
+                    proc_seg = vals[lead : lead + seg_len]
+                    if len(proc_seg) < seg_len:
+                        proc_seg = np.pad(proc_seg, (0, seg_len - len(proc_seg)))
+                except Exception:
+                    proc_seg = raw_samples[i0:i1]
+
+            w = np.ones(seg_len, dtype=np.float32)
+            fl = min(fade_samples, seg_len // 4)
+            if fl > 0 and idx > 0:
+                w[:fl] = np.linspace(0.0, 1.0, fl, dtype=np.float32)
+            if fl > 0 and idx < len(expanded) - 1:
+                w[-fl:] = np.linspace(1.0, 0.0, fl, dtype=np.float32)
+            out_buf[i0:i1] += proc_seg[:seg_len] * w
+            weight_buf[i0:i1] += w
+
+        final_samples = np.where(weight_buf > 1e-6, out_buf / np.maximum(weight_buf, 1e-6), raw_samples)
+        import soundfile as sf
+
+        sf.write(str(out_wav), final_samples, sr)
+        if out_wav.exists() and out_wav.stat().st_size > 4000:
+            return out_wav
+    except Exception:
+        pass
+    return src_wav
 
 
 def _convert_with_seedvc(
@@ -634,7 +816,7 @@ def _convert_with_seedvc(
         "--length-adjust",
         "1.0",
         "--inference-cfg-rate",
-        "0.7",
+        "0.8",
         "--f0-condition",
         "True",
         "--auto-f0-adjust",
@@ -742,11 +924,21 @@ def convert_episode_to_my_voice(
             if res_dec.returncode != 0 or not src_wav.exists():
                 raise RuntimeError(f"源音频解码失败：{res_dec.stderr.strip()}")
 
+            # Align each speaker's median F0 to the target voice's natural pitch range
+            # while keeping relative intonation (rises/falls/stress) and timing intact.
+            aligned_wav = _align_pitch_per_speaker(
+                src_wav,
+                ref_wav,
+                ep_dir,
+                tmp / "source_pitch_aligned.wav",
+                progress_cb=progress_cb,
+            )
+
             if engine == "seedvc":
-                vc_wav = _convert_with_seedvc(src_wav, ref_wav, out_dir, progress_cb=progress_cb)
+                vc_wav = _convert_with_seedvc(aligned_wav, ref_wav, out_dir, progress_cb=progress_cb)
             else:
                 vc_wav = out_dir / "openvoice_out.wav"
-                _convert_with_openvoice(src_wav, ref_wav, vc_wav, progress_cb=progress_cb)
+                _convert_with_openvoice(aligned_wav, ref_wav, vc_wav, progress_cb=progress_cb)
 
             if progress_cb:
                 progress_cb("正在编码为 m4a 音频...", 0.90)
@@ -780,6 +972,7 @@ def convert_episode_to_my_voice(
         "id": ep_id,
         "voice_id": vid,
         "engine": engine,
+        "pipeline_version": VC_PIPELINE_VERSION,
         "source": src_audio.name,
         "voice_mtime": voice_mtime,
         "updated_at": time.time(),
