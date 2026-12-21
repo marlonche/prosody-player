@@ -168,6 +168,7 @@
     vcEngineAvailable: false,
     myVoiceReadyEps: new Set(), // epIds with fresh myvoice.m4a
     myVoiceConvertingEp: null,
+    myVoiceCacheVer: Date.now(),
     ipaCache: new Map(), // epId -> { cleanKey: ipaStr }
     dictationReplayMode: false, // true when replaying full deformed dictation transcript from start
     dictationFinished: false,   // true when episode playback reached end in dictation mode
@@ -1797,7 +1798,7 @@
   function getEpisodeAudioQuery(ep) {
     if (!ep) return "";
     if (state.voiceMode === "myvoice" && state.myVoiceReadyEps.has(ep.id)) {
-      return "?myvoice=1";
+      return `?myvoice=1&v=${state.myVoiceCacheVer || 0}`;
     }
     return ep.has_vocals && state.playVocalsOnly ? "?vocals=1" : "";
   }
@@ -1856,6 +1857,62 @@
     );
   }
 
+  function resetVoiceMyBtn() {
+    if (voiceMyBtn) {
+      voiceMyBtn.disabled = false;
+      voiceMyBtn.textContent = "我的音色";
+      voiceMyBtn.title = "使用提取的我的音色替换原说话人音色（保留原音调与节奏，全局有效）";
+    }
+  }
+
+  function pollMyVoiceJob(ep, jobId) {
+    const epId = ep.id;
+    state.myVoiceConvertingEp = epId;
+    if (voiceMyBtn) {
+      voiceMyBtn.disabled = true;
+      voiceMyBtn.textContent = "转换中...";
+      voiceMyBtn.title = `正在后台用 ${state.vcEngineLabel} 转换我的音色...`;
+    }
+    const poll = async () => {
+      try {
+        const jr = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+        if (!jr.ok) throw new Error(`HTTP ${jr.status}`);
+        const job = await jr.json();
+        if (job.status === "done") {
+          state.myVoiceReadyEps.add(epId);
+          state.myVoiceCacheVer = Date.now();
+          state.myVoiceConvertingEp = null;
+          resetVoiceMyBtn();
+          showToast("「我的音色」转换完成，已切换！");
+          if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
+            swapActiveAudioSource(ep);
+          }
+          return;
+        }
+        if (job.status === "error") {
+          state.myVoiceConvertingEp = null;
+          resetVoiceMyBtn();
+          if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
+            state.voiceMode = "original";
+            setVoiceModeButtons("original");
+            saveSettings();
+          }
+          showToast(`音色转换失败：${job.error || job.message}`, true);
+          return;
+        }
+        if (voiceMyBtn && job.message) {
+          voiceMyBtn.title = job.message;
+        }
+        setTimeout(poll, 1800);
+      } catch (err) {
+        state.myVoiceConvertingEp = null;
+        resetVoiceMyBtn();
+        showToast(`音色转换状态查询失败：${err.message}`, true);
+      }
+    };
+    setTimeout(poll, 1500);
+  }
+
   async function ensureEpisodeMyVoiceConverted(ep) {
     if (!ep) return false;
     const epId = ep.id;
@@ -1880,6 +1937,11 @@
       }
       return true;
     }
+    if (st && st.active_job_id) {
+      showToast("当前节目正在后台转换「我的音色」，请稍候...");
+      pollMyVoiceJob(ep, st.active_job_id);
+      return false;
+    }
     if (state.myVoiceConvertingEp === epId) {
       showToast("当前节目正在后台转换「我的音色」，请稍候...");
       return false;
@@ -1893,14 +1955,6 @@
     }
     showToast(`正在后台用 ${state.vcEngineLabel} 转换「我的音色」，请稍候...`);
 
-    const resetVoiceBtn = () => {
-      if (voiceMyBtn) {
-        voiceMyBtn.disabled = false;
-        voiceMyBtn.textContent = "我的音色";
-        voiceMyBtn.title = "使用提取的我的音色替换原说话人音色（保留原音调与节奏，全局有效）";
-      }
-    };
-
     try {
       const resp = await fetch(`/api/episodes/${encodeURIComponent(epId)}/myvoice/convert`, {
         method: "POST",
@@ -1912,50 +1966,22 @@
       const data = await resp.json();
       if (data.already_ready) {
         state.myVoiceReadyEps.add(epId);
+        state.myVoiceCacheVer = Date.now();
         state.myVoiceConvertingEp = null;
-        resetVoiceBtn();
+        resetVoiceMyBtn();
         if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
           swapActiveAudioSource(ep);
         }
         return true;
       }
 
-      const jobId = data.job_id;
-      const poll = async () => {
-        try {
-          const jr = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-          if (!jr.ok) throw new Error(`HTTP ${jr.status}`);
-          const job = await jr.json();
-          if (job.status === "done") {
-            state.myVoiceReadyEps.add(epId);
-            state.myVoiceConvertingEp = null;
-            resetVoiceBtn();
-            showToast("「我的音色」转换完成，已切换！");
-            if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
-              swapActiveAudioSource(ep);
-            }
-            return;
-          }
-          if (job.status === "error") {
-            state.myVoiceConvertingEp = null;
-            resetVoiceBtn();
-            showToast(`音色转换失败：${job.error || job.message}`, true);
-            return;
-          }
-          if (voiceMyBtn && job.message) {
-            voiceMyBtn.title = job.message;
-          }
-          setTimeout(poll, 1800);
-        } catch (err) {
-          state.myVoiceConvertingEp = null;
-          resetVoiceBtn();
-          showToast(`音色转换状态查询失败：${err.message}`, true);
-        }
-      };
-      setTimeout(poll, 1500);
+      pollMyVoiceJob(ep, data.job_id);
     } catch (err) {
       state.myVoiceConvertingEp = null;
-      resetVoiceBtn();
+      resetVoiceMyBtn();
+      state.voiceMode = "original";
+      setVoiceModeButtons("original");
+      saveSettings();
       showToast(`音色转换启动失败：${err.message}`, true);
       return false;
     }

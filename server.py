@@ -845,6 +845,16 @@ async def handle_get_voice_status(request: web.Request) -> web.Response:
         try:
             ep_dir = _safe_episode_dir(ep_id)
             status["ep_has_myvoice"] = is_episode_myvoice_fresh(ep_dir)
+            with JOBS_LOCK:
+                for jid, jdata in JOBS.items():
+                    if (
+                        jdata.get("type") == "myvoice"
+                        and jdata.get("episode_id") == ep_id
+                        and jdata.get("status") == "running"
+                    ):
+                        status["active_job_id"] = jid
+                        status["active_job_message"] = jdata.get("message") or ""
+                        break
         except Exception:
             status["ep_has_myvoice"] = False
     return web.json_response(status)

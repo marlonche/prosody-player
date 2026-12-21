@@ -415,6 +415,42 @@ def _convert_with_seedvc(
     if progress_cb:
         progress_cb("正在用 Seed-VC 替换音色（保留原音调与节奏）...", 0.25)
 
+    # Seed-VC uses a 30s context window shared between reference prompt and source chunk:
+    # max_source_window = 30s - len(ref). A 25s reference leaves only ~5s per chunk (very slow!).
+    # Trimming the reference copy passed to Seed-VC to 9s expands each source chunk to ~21s (~4x faster)
+    # with virtually identical timbre fidelity while keeping `data/_my_voice.wav` untouched.
+    prompt_ref_wav = ref_wav
+    try:
+        ffmpeg = _resolve_ffmpeg_exe()
+        short_ref = out_dir.parent / "ref_prompt_9s.wav"
+        res_ref = subprocess.run(
+            [
+                ffmpeg,
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(ref_wav),
+                "-t",
+                "9",
+                "-ac",
+                "1",
+                "-ar",
+                str(TARGET_SR),
+                "-c:a",
+                "pcm_s16le",
+                str(short_ref),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res_ref.returncode == 0 and short_ref.exists() and short_ref.stat().st_size > 10000:
+            prompt_ref_wav = short_ref
+    except Exception:
+        prompt_ref_wav = ref_wav
+
     # Run inference.py with a lightweight namespace shim for `dac`/`dac.nn` so
     # `from dac.nn.quantize import VectorQuantize` works without pulling in
     # training-only packages (tensorboard, gradio, protobuf<3.20, etc.).
@@ -468,11 +504,11 @@ def _convert_with_seedvc(
         "--source",
         str(src_wav),
         "--target",
-        str(ref_wav),
+        str(prompt_ref_wav),
         "--output",
         str(out_dir),
         "--diffusion-steps",
-        "25",
+        "20",
         "--length-adjust",
         "1.0",
         "--inference-cfg-rate",
@@ -591,7 +627,7 @@ def convert_episode_to_my_voice(
             if progress_cb:
                 progress_cb("正在编码为 m4a 音频...", 0.90)
 
-            tmp_m4a = ep_dir / "myvoice.m4a.tmp"
+            tmp_m4a = ep_dir / "myvoice.tmp.m4a"
             cmd_enc = [
                 ffmpeg,
                 "-nostdin",
@@ -605,6 +641,8 @@ def convert_episode_to_my_voice(
                 "aac",
                 "-b:a",
                 "128k",
+                "-f",
+                "mp4",
                 "-movflags",
                 "+faststart",
                 str(tmp_m4a),
