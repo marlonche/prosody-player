@@ -23,8 +23,10 @@ from dictionary import get_words_ipa_map, lookup_word
 from translator import build_bilingual_sentences, translate_sentences
 from voice_converter import (
     convert_episode_to_my_voice,
+    get_episode_myvoice_paths,
     get_my_voice_status,
     is_episode_myvoice_fresh,
+    resolve_voice_id,
     save_my_voice_sample,
 )
 from npr_fetcher import (
@@ -172,8 +174,11 @@ async def handle_get_audio(request: web.Request) -> web.StreamResponse:
     ep_id = request.match_info["ep_id"]
     ep_dir = _safe_episode_dir(ep_id)
     prefer_myvoice = request.query.get("myvoice", "0") in ("1", "true", "yes")
-    if prefer_myvoice and is_episode_myvoice_fresh(ep_dir):
-        return web.FileResponse(ep_dir / "myvoice.m4a")
+    if prefer_myvoice:
+        voice_id = resolve_voice_id(request.query.get("voice_id") or "")
+        if voice_id and is_episode_myvoice_fresh(ep_dir, voice_id=voice_id):
+            out_audio, _ = get_episode_myvoice_paths(ep_dir, voice_id)
+            return web.FileResponse(out_audio)
     prefer_vocals = request.query.get("vocals", "0") in ("1", "true", "yes")
     cand = _find_episode_audio(ep_dir, prefer_vocals=prefer_vocals)
     if cand is not None:
@@ -839,17 +844,20 @@ async def handle_health(request: web.Request) -> web.Response:
 
 
 async def handle_get_voice_status(request: web.Request) -> web.Response:
-    status = get_my_voice_status()
+    req_voice_id = (request.query.get("voice_id") or "").strip()
+    status = get_my_voice_status(req_voice_id)
+    active_vid = status.get("active_voice_id") or ""
     ep_id = (request.query.get("ep_id") or "").strip()
     if ep_id:
         try:
             ep_dir = _safe_episode_dir(ep_id)
-            status["ep_has_myvoice"] = is_episode_myvoice_fresh(ep_dir)
+            status["ep_has_myvoice"] = bool(active_vid and is_episode_myvoice_fresh(ep_dir, voice_id=active_vid))
             with JOBS_LOCK:
                 for jid, jdata in JOBS.items():
                     if (
                         jdata.get("type") == "myvoice"
                         and jdata.get("episode_id") == ep_id
+                        and (jdata.get("voice_id") or "") == active_vid
                         and jdata.get("status") == "running"
                     ):
                         status["active_job_id"] = jid
@@ -864,16 +872,18 @@ async def handle_extract_my_voice(request: web.Request) -> web.Response:
     reader = await request.multipart()
     raw_bytes = b""
     ext_hint = "webm"
+    voice_name = ""
     async for field in reader:
         if field.name == "audio":
             if field.filename and "." in field.filename:
                 ext_hint = field.filename.rsplit(".", 1)[-1]
             raw_bytes = await field.read(decode=False)
-            break
+        elif field.name == "name":
+            voice_name = (await field.text()).strip()
     if not raw_bytes:
         raise web.HTTPBadRequest(text="未收到音频数据")
     try:
-        result = await asyncio.to_thread(save_my_voice_sample, raw_bytes, ext_hint)
+        result = await asyncio.to_thread(save_my_voice_sample, raw_bytes, ext_hint, voice_name)
     except ValueError as exc:
         raise web.HTTPBadRequest(text=str(exc))
     except Exception as exc:
@@ -887,27 +897,42 @@ async def handle_convert_episode_myvoice(request: web.Request) -> web.Response:
     if not ep_dir.exists():
         raise web.HTTPNotFound(text="Episode not found")
 
-    if is_episode_myvoice_fresh(ep_dir):
-        return web.json_response({"already_ready": True, "episode_id": ep_id})
+    req_voice_id = (request.query.get("voice_id") or "").strip()
+    if not req_voice_id and request.can_read_body:
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                req_voice_id = str(body.get("voice_id") or "").strip()
+        except Exception:
+            pass
 
-    st = get_my_voice_status()
-    if not st["has_voice"]:
+    st = get_my_voice_status(req_voice_id)
+    voice_id = st.get("active_voice_id") or ""
+    if not st["has_voice"] or not voice_id:
         raise web.HTTPBadRequest(text="尚未提取个人音色，请先在「口语练习」中录制 10~30 秒人声并点击「提取我的音色」")
+    if is_episode_myvoice_fresh(ep_dir, voice_id=voice_id):
+        return web.json_response({"already_ready": True, "episode_id": ep_id, "voice_id": voice_id})
     if not st["engine_available"]:
         label = st.get("engine_label") or st.get("engine")
         raise web.HTTPBadRequest(text=f"未检测到 {label} 模型权重，请重新运行 ./start.sh 下载")
 
-    # Deduplicate active job for same episode
+    # Deduplicate active job for same (episode, voice_id)
     with JOBS_LOCK:
         for jid, jdata in JOBS.items():
-            if jdata.get("type") == "myvoice" and jdata.get("episode_id") == ep_id and jdata.get("status") == "running":
-                return web.json_response({"job_id": jid, "episode_id": ep_id, "already_ready": False})
+            if (
+                jdata.get("type") == "myvoice"
+                and jdata.get("episode_id") == ep_id
+                and (jdata.get("voice_id") or "") == voice_id
+                and jdata.get("status") == "running"
+            ):
+                return web.json_response({"job_id": jid, "episode_id": ep_id, "voice_id": voice_id, "already_ready": False})
         job_id = uuid.uuid4().hex[:10]
         label = st.get("engine_label") or st.get("engine")
         JOBS[job_id] = {
             "id": job_id,
             "type": "myvoice",
             "episode_id": ep_id,
+            "voice_id": voice_id,
             "status": "running",
             "progress": 0.05,
             "message": f"正在启动 {label} 音色转换...",
@@ -921,7 +946,7 @@ async def handle_convert_episode_myvoice(request: web.Request) -> web.Response:
             _update_job(job_id, message=msg, progress=round(float(prog), 3))
 
         try:
-            convert_episode_to_my_voice(ep_id, ep_dir, progress_cb=cb)
+            convert_episode_to_my_voice(ep_id, ep_dir, voice_id=voice_id, progress_cb=cb)
             _update_job(
                 job_id,
                 status="done",
@@ -936,8 +961,8 @@ async def handle_convert_episode_myvoice(request: web.Request) -> web.Response:
                 message=f"音色转换失败：{exc}",
             )
 
-    threading.Thread(target=worker, daemon=True, name=f"myvoice-{ep_id}").start()
-    return web.json_response({"job_id": job_id, "episode_id": ep_id, "already_ready": False})
+    threading.Thread(target=worker, daemon=True, name=f"myvoice-{ep_id}-{voice_id}").start()
+    return web.json_response({"job_id": job_id, "episode_id": ep_id, "voice_id": voice_id, "already_ready": False})
 
 
 async def handle_capabilities(request: web.Request) -> web.Response:

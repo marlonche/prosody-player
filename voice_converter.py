@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -35,7 +37,10 @@ OPENVOICE_CONVERTER_DIR = OPENVOICE_DIR / "checkpoints_v2" / "converter"
 
 MY_VOICE_WAV = DATA_DIR / "_my_voice.wav"
 MY_VOICE_META = DATA_DIR / "_my_voice.json"
+VOICES_DIR = DATA_DIR / "_voices"
 VC_ENGINE_FILE = DATA_DIR / "_vc_engine"
+
+_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,48}$")
 
 TARGET_SR = 24000
 MAX_REF_SECONDS = 25.0
@@ -101,17 +106,103 @@ def _probe_duration_sec(audio_path: Path) -> float:
     return 0.0
 
 
-def get_my_voice_status() -> dict:
-    has_voice = MY_VOICE_WAV.exists() and MY_VOICE_WAV.stat().st_size > 1000
+def _ensure_migrated_legacy_voice() -> None:
+    """One-time migration of legacy data/_my_voice.wav into data/_voices/default.wav."""
+    if not MY_VOICE_WAV.exists() or MY_VOICE_WAV.stat().st_size <= 1000:
+        return
+    VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    if any(VOICES_DIR.glob("*.wav")):
+        return
+    dst_wav = VOICES_DIR / "default.wav"
+    dst_meta = VOICES_DIR / "default.json"
+    shutil.copyfile(MY_VOICE_WAV, dst_wav)
     meta: dict = {}
-    if has_voice and MY_VOICE_META.exists():
+    if MY_VOICE_META.exists():
         try:
             meta = json.loads(MY_VOICE_META.read_text(encoding="utf-8"))
         except Exception:
             meta = {}
-    duration = float(meta.get("duration") or 0.0)
-    if has_voice and duration <= 0:
-        duration = _probe_duration_sec(MY_VOICE_WAV)
+    duration = float(meta.get("duration") or 0.0) or _probe_duration_sec(dst_wav)
+    out_meta = {
+        "id": "default",
+        "name": "我的音色",
+        "duration": round(duration, 2),
+        "updated_at": meta.get("updated_at") or dst_wav.stat().st_mtime,
+        "voice_mtime": dst_wav.stat().st_mtime,
+    }
+    dst_meta.write_text(json.dumps(out_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _safe_voice_id(voice_id: str) -> str:
+    vid = (voice_id or "").strip()
+    if not vid or not _VOICE_ID_RE.match(vid):
+        return ""
+    return vid
+
+
+def list_voice_profiles() -> list[dict]:
+    _ensure_migrated_legacy_voice()
+    if not VOICES_DIR.exists():
+        return []
+    profiles: list[dict] = []
+    for wav_path in VOICES_DIR.glob("*.wav"):
+        if wav_path.stat().st_size <= 1000:
+            continue
+        vid = wav_path.stem
+        if not _VOICE_ID_RE.match(vid):
+            continue
+        meta_path = VOICES_DIR / f"{vid}.json"
+        meta: dict = {}
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                meta = {}
+        duration = float(meta.get("duration") or 0.0)
+        if duration <= 0:
+            duration = _probe_duration_sec(wav_path)
+        profiles.append(
+            {
+                "id": vid,
+                "name": (meta.get("name") or vid).strip() or vid,
+                "duration": round(duration, 2),
+                "updated_at": float(meta.get("updated_at") or wav_path.stat().st_mtime),
+            }
+        )
+    profiles.sort(key=lambda x: x["updated_at"], reverse=True)
+    return profiles
+
+
+def resolve_voice_id(requested_id: str = "") -> str:
+    profiles = list_voice_profiles()
+    if not profiles:
+        return ""
+    safe = _safe_voice_id(requested_id)
+    if safe:
+        for p in profiles:
+            if p["id"] == safe:
+                return safe
+    return profiles[0]["id"]
+
+
+def get_voice_wav_path(voice_id: str = "") -> Optional[Path]:
+    vid = resolve_voice_id(voice_id)
+    if not vid:
+        return None
+    p = VOICES_DIR / f"{vid}.wav"
+    return p if p.exists() and p.stat().st_size > 1000 else None
+
+
+def get_episode_myvoice_paths(ep_dir: Path, voice_id: str = "") -> tuple[Path, Path]:
+    vid = resolve_voice_id(voice_id) or "default"
+    return ep_dir / f"myvoice_{vid}.m4a", ep_dir / f"myvoice_{vid}.meta.json"
+
+
+def get_my_voice_status(voice_id: str = "") -> dict:
+    profiles = list_voice_profiles()
+    active_vid = resolve_voice_id(voice_id)
+    active_profile = next((p for p in profiles if p["id"] == active_vid), None)
+    has_voice = active_profile is not None
 
     engine = get_active_vc_engine()
     ov_ok = is_openvoice_available()
@@ -120,8 +211,10 @@ def get_my_voice_status() -> dict:
 
     return {
         "has_voice": has_voice,
-        "duration": round(duration, 2),
-        "updated_at": meta.get("updated_at") or (MY_VOICE_WAV.stat().st_mtime if has_voice else 0),
+        "voices": profiles,
+        "active_voice_id": active_vid,
+        "duration": active_profile["duration"] if active_profile else 0.0,
+        "updated_at": active_profile["updated_at"] if active_profile else 0,
         "engine": engine,
         "engine_label": "Seed-VC" if engine == "seedvc" else "OpenVoice V2",
         "engine_available": engine_ok,
@@ -130,12 +223,29 @@ def get_my_voice_status() -> dict:
     }
 
 
-def save_my_voice_sample(raw_bytes: bytes, ext_hint: str = "webm") -> dict:
-    """Normalize uploaded speaking-practice audio into a clean reference WAV."""
+def save_my_voice_sample(raw_bytes: bytes, ext_hint: str = "webm", name: str = "") -> dict:
+    """Normalize uploaded speaking-practice audio into a named reference WAV in data/_voices/."""
     if not raw_bytes or len(raw_bytes) < 1024:
         raise ValueError("录音数据过短，请先在口语练习中录制一段清晰人声（建议 10~30 秒）")
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_migrated_legacy_voice()
+    VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    clean_name = re.sub(r"[\r\n\t]+", " ", (name or "").strip())[:32] or "我的音色"
+
+    # Reuse existing profile ID if user gave the exact same name (updates in place)
+    existing = list_voice_profiles()
+    voice_id = ""
+    for p in existing:
+        if p["name"].lower() == clean_name.lower():
+            voice_id = p["id"]
+            break
+    if not voice_id:
+        ascii_slug = re.sub(r"[^A-Za-z0-9_\-]+", "_", clean_name).strip("_")[:24].lower()
+        cand = ascii_slug if (ascii_slug and _VOICE_ID_RE.match(ascii_slug)) else f"v_{uuid.uuid4().hex[:8]}"
+        if (VOICES_DIR / f"{cand}.wav").exists():
+            cand = f"{cand[:16]}_{uuid.uuid4().hex[:6]}"
+        voice_id = cand
+
     ffmpeg = _resolve_ffmpeg_exe()
     safe_ext = "".join(ch for ch in (ext_hint or "webm").lower() if ch.isalnum())[:8] or "webm"
 
@@ -196,35 +306,47 @@ def save_my_voice_sample(raw_bytes: bytes, ext_hint: str = "webm") -> dict:
         if duration < MIN_REF_SECONDS:
             raise ValueError(f"有效人声过短（{duration:.1f} 秒），建议录制 10~30 秒清晰朗读后再提取")
 
-        tmp_out = DATA_DIR / "_my_voice.wav.tmp"
+        dst_wav = VOICES_DIR / f"{voice_id}.wav"
+        tmp_out = VOICES_DIR / f"{voice_id}.wav.tmp"
         shutil.copyfile(trimmed_path, tmp_out)
-        tmp_out.replace(MY_VOICE_WAV)
+        tmp_out.replace(dst_wav)
 
     meta = {
+        "id": voice_id,
+        "name": clean_name,
         "duration": round(duration, 2),
         "updated_at": time.time(),
-        "voice_mtime": MY_VOICE_WAV.stat().st_mtime,
+        "voice_mtime": dst_wav.stat().st_mtime,
     }
-    tmp_meta = DATA_DIR / "_my_voice.json.tmp"
+    dst_meta = VOICES_DIR / f"{voice_id}.json"
+    tmp_meta = VOICES_DIR / f"{voice_id}.json.tmp"
     tmp_meta.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp_meta.replace(MY_VOICE_META)
-    return {"ok": True, **get_my_voice_status()}
+    tmp_meta.replace(dst_meta)
+    return {
+        "ok": True,
+        "voice": {"id": voice_id, "name": clean_name, "duration": meta["duration"], "updated_at": meta["updated_at"]},
+        **get_my_voice_status(voice_id),
+    }
 
 
-def is_episode_myvoice_fresh(ep_dir: Path, engine: Optional[str] = None) -> bool:
-    out_audio = ep_dir / "myvoice.m4a"
-    meta_path = ep_dir / "myvoice.meta.json"
-    if not MY_VOICE_WAV.exists() or not out_audio.exists() or out_audio.stat().st_size < 1000:
+def is_episode_myvoice_fresh(ep_dir: Path, voice_id: str = "", engine: Optional[str] = None) -> bool:
+    vid = resolve_voice_id(voice_id)
+    if not vid:
         return False
-    if not meta_path.exists():
+    ref_wav = VOICES_DIR / f"{vid}.wav"
+    if not ref_wav.exists():
+        return False
+    out_audio, meta_path = get_episode_myvoice_paths(ep_dir, vid)
+    if not out_audio.exists() or out_audio.stat().st_size < 1000 or not meta_path.exists():
         return False
     active_engine = engine or get_active_vc_engine()
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         meta_engine = (meta.get("engine") or "seedvc").strip().lower()
         return (
-            float(meta.get("voice_mtime") or 0) >= MY_VOICE_WAV.stat().st_mtime
+            float(meta.get("voice_mtime") or 0) >= ref_wav.stat().st_mtime
             and meta_engine == active_engine
+            and (meta.get("voice_id") or vid) == vid
         )
     except Exception:
         return False
@@ -560,10 +682,13 @@ def _convert_with_seedvc(
 def convert_episode_to_my_voice(
     ep_id: str,
     ep_dir: Path,
+    voice_id: str = "",
     progress_cb: Optional[Callable[[str, float], None]] = None,
 ) -> Path:
-    """Convert episode audio to the user's timbre using the active VC engine."""
-    if not MY_VOICE_WAV.exists():
+    """Convert episode audio to the chosen voice profile using the active VC engine."""
+    vid = resolve_voice_id(voice_id)
+    ref_wav = get_voice_wav_path(vid)
+    if not vid or ref_wav is None:
         raise RuntimeError("尚未提取个人音色，请先在「口语练习」中录制 10~30 秒人声并点击「提取我的音色」")
 
     engine = get_active_vc_engine()
@@ -576,12 +701,11 @@ def convert_episode_to_my_voice(
     if src_audio is None:
         raise FileNotFoundError("未找到该节目的源音频文件")
 
-    out_audio = ep_dir / "myvoice.m4a"
-    meta_path = ep_dir / "myvoice.meta.json"
-    voice_mtime = MY_VOICE_WAV.stat().st_mtime
+    out_audio, meta_path = get_episode_myvoice_paths(ep_dir, vid)
+    voice_mtime = ref_wav.stat().st_mtime
 
     with VC_LOCK:
-        if is_episode_myvoice_fresh(ep_dir, engine=engine):
+        if is_episode_myvoice_fresh(ep_dir, voice_id=vid, engine=engine):
             if progress_cb:
                 progress_cb("已有最新音色转换缓存", 1.0)
             return out_audio
@@ -591,7 +715,7 @@ def convert_episode_to_my_voice(
             progress_cb(f"正在准备音频与 {label} 音色转换...", 0.12)
 
         ffmpeg = _resolve_ffmpeg_exe()
-        with tempfile.TemporaryDirectory(prefix=f"vc_{ep_id}_") as tmp_dir:
+        with tempfile.TemporaryDirectory(prefix=f"vc_{ep_id}_{vid}_") as tmp_dir:
             tmp = Path(tmp_dir)
             src_wav = tmp / "source.wav"
             out_dir = tmp / "results"
@@ -619,15 +743,15 @@ def convert_episode_to_my_voice(
                 raise RuntimeError(f"源音频解码失败：{res_dec.stderr.strip()}")
 
             if engine == "seedvc":
-                vc_wav = _convert_with_seedvc(src_wav, MY_VOICE_WAV, out_dir, progress_cb=progress_cb)
+                vc_wav = _convert_with_seedvc(src_wav, ref_wav, out_dir, progress_cb=progress_cb)
             else:
                 vc_wav = out_dir / "openvoice_out.wav"
-                _convert_with_openvoice(src_wav, MY_VOICE_WAV, vc_wav, progress_cb=progress_cb)
+                _convert_with_openvoice(src_wav, ref_wav, vc_wav, progress_cb=progress_cb)
 
             if progress_cb:
                 progress_cb("正在编码为 m4a 音频...", 0.90)
 
-            tmp_m4a = ep_dir / "myvoice.tmp.m4a"
+            tmp_m4a = ep_dir / f"myvoice_{vid}.tmp.m4a"
             cmd_enc = [
                 ffmpeg,
                 "-nostdin",
@@ -654,12 +778,13 @@ def convert_episode_to_my_voice(
 
     meta = {
         "id": ep_id,
+        "voice_id": vid,
         "engine": engine,
         "source": src_audio.name,
         "voice_mtime": voice_mtime,
         "updated_at": time.time(),
     }
-    tmp_meta = ep_dir / "myvoice.meta.json.tmp"
+    tmp_meta = ep_dir / f"myvoice_{vid}.meta.json.tmp"
     tmp_meta.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_meta.replace(meta_path)
 

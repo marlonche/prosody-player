@@ -273,7 +273,7 @@
 
               <div class="seg-control" role="group" aria-label="音色选择">
                 <button id="voiceOriginalBtn" class="seg-btn active" data-voicemode="original" title="播放原音频说话人音色">原声</button>
-                <button id="voiceMyBtn" class="seg-btn" data-voicemode="myvoice" title="使用提取的我的音色替换原说话人音色（保留原音调与节奏，全局有效）">我的音色</button>
+                <button id="voiceMyBtn" class="seg-btn" data-voicemode="myvoice" title="点击选择已保存的音色进行替换（全局有效）">我的音色 ▾</button>
               </div>
 
               <div class="slider-group">
@@ -297,6 +297,9 @@
 
           <!-- Word Acoustic Hover Tooltip -->
           <div id="wordTooltip" class="word-tooltip hidden"></div>
+
+          <!-- Voice Profile Dropdown Menu -->
+          <div id="voiceProfileMenu" class="voice-menu hidden" role="menu" aria-label="选择已保存的音色"></div>
         </main>
 
         <!-- Bottom Transport Bar -->

@@ -58,6 +58,7 @@
   const textIpaBtn = $("textIpaBtn");
   const voiceOriginalBtn = $("voiceOriginalBtn");
   const voiceMyBtn = $("voiceMyBtn");
+  const voiceProfileMenu = $("voiceProfileMenu");
   const extractVoiceBtn = $("extractVoiceBtn");
   const widthGainSlider = $("widthGainSlider");
   const widthGainVal = $("widthGainVal");
@@ -161,13 +162,15 @@
     displayMode: "2", // "1" | "2" | "scroll" | "dictation"
     textMode: "original", // "original" | "ipa"
     voiceMode: "original", // "original" | "myvoice" (global)
+    selectedVoiceId: "",
+    voiceProfiles: [], // [{ id, name, duration, updated_at }]
     hasMyVoice: false,
     myVoiceDuration: 0,
     vcEngine: "openvoice",
     vcEngineLabel: "OpenVoice V2",
     vcEngineAvailable: false,
-    myVoiceReadyEps: new Set(), // epIds with fresh myvoice.m4a
-    myVoiceConvertingEp: null,
+    myVoiceReadyEps: new Set(), // `${epId}:${voiceId}` keys with fresh m4a
+    myVoiceConvertingKey: null,
     myVoiceCacheVer: Date.now(),
     ipaCache: new Map(), // epId -> { cleanKey: ipaStr }
     dictationReplayMode: false, // true when replaying full deformed dictation transcript from start
@@ -1790,41 +1793,131 @@
     if (textIpaBtn) textIpaBtn.classList.toggle("active", mode === "ipa");
   }
 
+  function updateVoiceMyBtnLabel() {
+    if (!voiceMyBtn) return;
+    if (state.myVoiceConvertingKey) {
+      voiceMyBtn.textContent = "转换中...";
+      return;
+    }
+    if (state.voiceMode === "myvoice" && state.selectedVoiceId) {
+      const prof = state.voiceProfiles.find((v) => v.id === state.selectedVoiceId);
+      if (prof && prof.name) {
+        const shortName = prof.name.length > 8 ? `${prof.name.slice(0, 8)}…` : prof.name;
+        voiceMyBtn.textContent = `${shortName} ▾`;
+        return;
+      }
+    }
+    voiceMyBtn.textContent = "我的音色 ▾";
+  }
+
   function setVoiceModeButtons(mode) {
     if (voiceOriginalBtn) voiceOriginalBtn.classList.toggle("active", mode === "original");
     if (voiceMyBtn) voiceMyBtn.classList.toggle("active", mode === "myvoice");
+    updateVoiceMyBtnLabel();
+  }
+
+  function closeVoiceProfileMenu() {
+    if (voiceProfileMenu) voiceProfileMenu.classList.add("hidden");
+  }
+
+  function openVoiceProfileMenu() {
+    if (!voiceProfileMenu || !voiceMyBtn) return;
+    const list = Array.isArray(state.voiceProfiles) ? state.voiceProfiles : [];
+    if (!list.length) {
+      closeVoiceProfileMenu();
+      return;
+    }
+    voiceProfileMenu.innerHTML = "";
+    list.forEach((v) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      const isSelected = state.voiceMode === "myvoice" && state.selectedVoiceId === v.id;
+      item.className = `voice-menu-item${isSelected ? " is-selected" : ""}`;
+      item.setAttribute("role", "menuitem");
+      item.innerHTML = `<span>${escapeHtml(v.name)}</span><span class="voice-menu-dur">${Number(v.duration || 0).toFixed(0)}s</span>`;
+      item.addEventListener("click", async () => {
+        closeVoiceProfileMenu();
+        state.selectedVoiceId = v.id;
+        state.voiceMode = "myvoice";
+        setVoiceModeButtons("myvoice");
+        saveSettings();
+        if (state.episode) {
+          await ensureEpisodeMyVoiceConverted(state.episode);
+        }
+      });
+      voiceProfileMenu.appendChild(item);
+    });
+
+    voiceProfileMenu.classList.remove("hidden");
+    const btnRect = voiceMyBtn.getBoundingClientRect();
+    const menuRect = voiceProfileMenu.getBoundingClientRect();
+    let left = btnRect.left;
+    if (left + menuRect.width > window.innerWidth - 10) {
+      left = Math.max(10, window.innerWidth - menuRect.width - 10);
+    }
+    // Prefer opening directly below the button; flip above only if clipped off-screen
+    let top = btnRect.bottom + 6;
+    if (top + menuRect.height > window.innerHeight - 8) {
+      const aboveTop = btnRect.top - menuRect.height - 6;
+      if (aboveTop >= 8) top = aboveTop;
+    }
+    voiceProfileMenu.style.left = `${Math.round(left)}px`;
+    voiceProfileMenu.style.top = `${Math.round(top)}px`;
+  }
+
+  function renderVoiceProfileSelect() {
+    updateVoiceMyBtnLabel();
+  }
+
+  function getMyVoiceKey(epId, voiceId) {
+    return `${epId}:${voiceId || state.selectedVoiceId || ""}`;
   }
 
   function getEpisodeAudioQuery(ep) {
     if (!ep) return "";
-    if (state.voiceMode === "myvoice" && state.myVoiceReadyEps.has(ep.id)) {
-      return `?myvoice=1&v=${state.myVoiceCacheVer || 0}`;
+    const vid = state.selectedVoiceId || "";
+    if (state.voiceMode === "myvoice" && vid && state.myVoiceReadyEps.has(getMyVoiceKey(ep.id, vid))) {
+      return `?myvoice=1&voice_id=${encodeURIComponent(vid)}&v=${state.myVoiceCacheVer || 0}`;
     }
     return ep.has_vocals && state.playVocalsOnly ? "?vocals=1" : "";
   }
 
-  async function refreshMyVoiceStatus(epId = "") {
+  async function refreshMyVoiceStatus(epId = "", voiceIdOverride = "") {
     try {
-      const qs = epId ? `?ep_id=${encodeURIComponent(epId)}` : "";
+      const params = new URLSearchParams();
+      if (epId) params.set("ep_id", epId);
+      const vid = voiceIdOverride || state.selectedVoiceId || "";
+      if (vid) params.set("voice_id", vid);
+      const qs = params.toString() ? `?${params.toString()}` : "";
       const resp = await fetch(`/api/voice/status${qs}`);
       if (!resp.ok) return null;
       const data = await resp.json();
       state.hasMyVoice = Boolean(data.has_voice);
       state.myVoiceDuration = Number(data.duration || 0);
+      state.voiceProfiles = Array.isArray(data.voices) ? data.voices : [];
+      if (data.active_voice_id) {
+        state.selectedVoiceId = data.active_voice_id;
+      } else if (state.voiceProfiles.length > 0) {
+        state.selectedVoiceId = state.voiceProfiles[0].id;
+      } else {
+        state.selectedVoiceId = "";
+      }
       state.vcEngine = data.engine || "openvoice";
       state.vcEngineLabel = data.engine_label || (state.vcEngine === "seedvc" ? "Seed-VC" : "OpenVoice V2");
       state.vcEngineAvailable = Boolean(data.engine_available != null ? data.engine_available : data.seed_vc_available);
-      if (epId) {
-        if (data.ep_has_myvoice) state.myVoiceReadyEps.add(epId);
-        else state.myVoiceReadyEps.delete(epId);
+      if (epId && state.selectedVoiceId) {
+        const key = getMyVoiceKey(epId, state.selectedVoiceId);
+        if (data.ep_has_myvoice) state.myVoiceReadyEps.add(key);
+        else state.myVoiceReadyEps.delete(key);
       }
+      renderVoiceProfileSelect();
       return data;
     } catch (_) {
       return null;
     }
   }
 
-  function swapActiveAudioSource(ep) {
+  function swapActiveAudioSource(ep, targetTimeOverride = null) {
     if (!ep || isUsingYouTube()) return;
     const qs = getEpisodeAudioQuery(ep);
     const desiredPath = `/api/episodes/${encodeURIComponent(ep.id)}/audio${qs}`;
@@ -1838,7 +1931,9 @@
     if (currentPath === desiredPath) return;
 
     const wasPlaying = !audioEl.paused && !audioEl.ended;
-    const curT = audioEl.currentTime || 0;
+    const curT = Number.isFinite(targetTimeOverride)
+      ? Math.max(0, targetTimeOverride)
+      : (audioEl.currentTime || 0);
     const rate = parseFloat(speedSelect.value) || state.preferredAudioRate || 1.0;
     audioEl.src = desiredPath;
     audioEl.load();
@@ -1849,6 +1944,9 @@
         if (!state.episode || state.episode.id !== ep.id || isUsingYouTube()) return;
         try { audioEl.currentTime = curT; } catch (_) { }
         applyPlaybackRate(rate);
+        curTimeLabel.textContent = formatTime(curT);
+        drawTimeline(curT);
+        syncWordHighlight(curT, true);
         if (wasPlaying) {
           audioEl.play().catch(() => { });
         }
@@ -1860,14 +1958,15 @@
   function resetVoiceMyBtn() {
     if (voiceMyBtn) {
       voiceMyBtn.disabled = false;
-      voiceMyBtn.textContent = "我的音色";
-      voiceMyBtn.title = "使用提取的我的音色替换原说话人音色（保留原音调与节奏，全局有效）";
+      updateVoiceMyBtnLabel();
+      voiceMyBtn.title = "点击选择已保存的音色进行替换（全局有效）";
     }
   }
 
-  function pollMyVoiceJob(ep, jobId) {
+  function pollMyVoiceJob(ep, voiceId, jobId) {
     const epId = ep.id;
-    state.myVoiceConvertingEp = epId;
+    const key = getMyVoiceKey(epId, voiceId);
+    state.myVoiceConvertingKey = key;
     if (voiceMyBtn) {
       voiceMyBtn.disabled = true;
       voiceMyBtn.textContent = "转换中...";
@@ -1879,18 +1978,23 @@
         if (!jr.ok) throw new Error(`HTTP ${jr.status}`);
         const job = await jr.json();
         if (job.status === "done") {
-          state.myVoiceReadyEps.add(epId);
+          state.myVoiceReadyEps.add(key);
           state.myVoiceCacheVer = Date.now();
-          state.myVoiceConvertingEp = null;
+          state.myVoiceConvertingKey = null;
           resetVoiceMyBtn();
           showToast("「我的音色」转换完成，已切换！");
-          if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
+          if (
+            state.episode &&
+            state.episode.id === epId &&
+            state.voiceMode === "myvoice" &&
+            state.selectedVoiceId === voiceId
+          ) {
             swapActiveAudioSource(ep);
           }
           return;
         }
         if (job.status === "error") {
-          state.myVoiceConvertingEp = null;
+          state.myVoiceConvertingKey = null;
           resetVoiceMyBtn();
           if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
             state.voiceMode = "original";
@@ -1905,7 +2009,7 @@
         }
         setTimeout(poll, 1800);
       } catch (err) {
-        state.myVoiceConvertingEp = null;
+        state.myVoiceConvertingKey = null;
         resetVoiceMyBtn();
         showToast(`音色转换状态查询失败：${err.message}`, true);
       }
@@ -1916,58 +2020,63 @@
   async function ensureEpisodeMyVoiceConverted(ep) {
     if (!ep) return false;
     const epId = ep.id;
-    const st = await refreshMyVoiceStatus(epId);
-    if (st && !st.has_voice) {
+    const st = await refreshMyVoiceStatus(epId, state.selectedVoiceId);
+    const voiceId = (st && st.active_voice_id) || state.selectedVoiceId || "";
+    if (!st || !st.has_voice || !voiceId) {
       showToast("请先在「口语练习」中录制 10~30 秒人声并点击「提取我的音色」", true);
       state.voiceMode = "original";
       setVoiceModeButtons("original");
       saveSettings();
       return false;
     }
-    if (st && !st.engine_available && !st.seed_vc_available) {
+    if (!st.engine_available && !st.seed_vc_available) {
       showToast(`未检测到 ${state.vcEngineLabel} 模型权重，请重新运行 ./start.sh 下载`, true);
       state.voiceMode = "original";
       setVoiceModeButtons("original");
       saveSettings();
       return false;
     }
-    if (state.myVoiceReadyEps.has(epId)) {
+    const key = getMyVoiceKey(epId, voiceId);
+    if (state.myVoiceReadyEps.has(key)) {
       if (state.episode && state.episode.id === epId) {
         swapActiveAudioSource(ep);
       }
       return true;
     }
-    if (st && st.active_job_id) {
+    if (st.active_job_id) {
       showToast("当前节目正在后台转换「我的音色」，请稍候...");
-      pollMyVoiceJob(ep, st.active_job_id);
+      pollMyVoiceJob(ep, voiceId, st.active_job_id);
       return false;
     }
-    if (state.myVoiceConvertingEp === epId) {
+    if (state.myVoiceConvertingKey === key) {
       showToast("当前节目正在后台转换「我的音色」，请稍候...");
       return false;
     }
 
-    state.myVoiceConvertingEp = epId;
+    state.myVoiceConvertingKey = key;
     if (voiceMyBtn) {
       voiceMyBtn.disabled = true;
       voiceMyBtn.textContent = "转换中...";
       voiceMyBtn.title = `正在后台用 ${state.vcEngineLabel} 转换我的音色...`;
     }
-    showToast(`正在后台用 ${state.vcEngineLabel} 转换「我的音色」，请稍候...`);
+    const prof = state.voiceProfiles.find((v) => v.id === voiceId);
+    const profLabel = prof ? `「${prof.name}」` : "「我的音色」";
+    showToast(`正在后台用 ${state.vcEngineLabel} 转换为${profLabel}，请稍候...`);
 
     try {
-      const resp = await fetch(`/api/episodes/${encodeURIComponent(epId)}/myvoice/convert`, {
-        method: "POST",
-      });
+      const resp = await fetch(
+        `/api/episodes/${encodeURIComponent(epId)}/myvoice/convert?voice_id=${encodeURIComponent(voiceId)}`,
+        { method: "POST" }
+      );
       if (!resp.ok) {
         const msg = await resp.text();
         throw new Error(msg || `HTTP ${resp.status}`);
       }
       const data = await resp.json();
       if (data.already_ready) {
-        state.myVoiceReadyEps.add(epId);
+        state.myVoiceReadyEps.add(key);
         state.myVoiceCacheVer = Date.now();
-        state.myVoiceConvertingEp = null;
+        state.myVoiceConvertingKey = null;
         resetVoiceMyBtn();
         if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
           swapActiveAudioSource(ep);
@@ -1975,9 +2084,9 @@
         return true;
       }
 
-      pollMyVoiceJob(ep, data.job_id);
+      pollMyVoiceJob(ep, voiceId, data.job_id);
     } catch (err) {
-      state.myVoiceConvertingEp = null;
+      state.myVoiceConvertingKey = null;
       resetVoiceMyBtn();
       state.voiceMode = "original";
       setVoiceModeButtons("original");
@@ -5758,6 +5867,7 @@
 
       state.episode = data;
       state.ytFallbackToAudio = false;
+      const myVoiceSt = await refreshMyVoiceStatus(epId, state.selectedVoiceId);
       if (state.textMode === "ipa") {
         await ensureIpaLoaded(epId, false);
       }
@@ -5883,15 +5993,13 @@
       loadEpisodeMarks(epId);
       saveSettings();
       syncDemucsUi();
-      refreshMyVoiceStatus(epId).then((st) => {
-        if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
-          if (st && st.ep_has_myvoice) {
-            swapActiveAudioSource(data);
-          } else if (st && st.has_voice && st.engine_available) {
-            ensureEpisodeMyVoiceConverted(data);
-          }
+      if (state.episode && state.episode.id === epId && state.voiceMode === "myvoice") {
+        if (myVoiceSt && myVoiceSt.ep_has_myvoice) {
+          swapActiveAudioSource(data, resumeTime);
+        } else if (myVoiceSt && myVoiceSt.has_voice && myVoiceSt.engine_available) {
+          ensureEpisodeMyVoiceConverted(data);
         }
-      });
+      }
       renderTranscriptDrawer();
       renderCatalogSidebar();
       if (state.displayMode === "dictation") {
@@ -6359,6 +6467,7 @@
       displayMode: state.displayMode,
       textMode: state.textMode,
       voiceMode: state.voiceMode,
+      selectedVoiceId: state.selectedVoiceId,
       widthGainPct: Math.round(state.widthGain * 100),
       heightGainPct: Math.round(state.heightGain * 100),
       showRibbon: state.showRibbon,
@@ -6410,6 +6519,10 @@
     if (cfg.textMode === "original" || cfg.textMode === "ipa") {
       state.textMode = cfg.textMode;
       setTextModeButtons(state.textMode);
+    }
+
+    if (typeof cfg.selectedVoiceId === "string" && cfg.selectedVoiceId.trim()) {
+      state.selectedVoiceId = cfg.selectedVoiceId.trim();
     }
 
     if (cfg.voiceMode === "original" || cfg.voiceMode === "myvoice") {
@@ -6548,9 +6661,16 @@
         showToast("请先录制一段口语练习人声（建议 10~30 秒）", true);
         return;
       }
+      const curProf = state.voiceProfiles.find((v) => v.id === state.selectedVoiceId);
+      const defaultName = curProf ? curProf.name : "我的音色";
+      const inputName = window.prompt("请为该音色命名（输入已有名称将覆盖更新）：", defaultName);
+      if (inputName === null) return;
+      const voiceName = inputName.trim() || defaultName;
+
       const ext = (blob.type || "").includes("mp4") ? "m4a" : ((blob.type || "").includes("ogg") ? "ogg" : "webm");
       const form = new FormData();
       form.append("audio", blob, `my_voice.${ext}`);
+      form.append("name", voiceName);
       extractVoiceBtn.disabled = true;
       const oldText = extractVoiceBtn.textContent;
       extractVoiceBtn.textContent = "提取中...";
@@ -6563,8 +6683,19 @@
         const data = await resp.json();
         state.hasMyVoice = Boolean(data.has_voice);
         state.myVoiceDuration = Number(data.duration || 0);
-        state.myVoiceReadyEps.clear();
-        showToast(`已提取并保存「我的音色」（${state.myVoiceDuration.toFixed(1)} 秒）`);
+        state.voiceProfiles = Array.isArray(data.voices) ? data.voices : state.voiceProfiles;
+        const savedId = (data.voice && data.voice.id) || data.active_voice_id || "";
+        if (savedId) {
+          state.selectedVoiceId = savedId;
+          // Invalidate cached episode conversions only for this updated voice_id
+          Array.from(state.myVoiceReadyEps).forEach((k) => {
+            if (k.endsWith(`:${savedId}`)) state.myVoiceReadyEps.delete(k);
+          });
+        }
+        renderVoiceProfileSelect();
+        saveSettings();
+        const savedName = (data.voice && data.voice.name) || voiceName;
+        showToast(`已保存音色「${savedName}」（${state.myVoiceDuration.toFixed(1)} 秒）`);
       } catch (err) {
         showToast(`提取音色失败：${err.message}`, true);
       } finally {
@@ -6637,30 +6768,40 @@
     });
   });
 
-  // Global Original voice / My Voice switcher (Seed-VC)
-  [voiceOriginalBtn, voiceMyBtn].filter(Boolean).forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const m = btn.dataset.voicemode;
-      if (!["original", "myvoice"].includes(m) || m === state.voiceMode) return;
-      state.voiceMode = m;
-      setVoiceModeButtons(m);
+  // Global Original voice / My Voice dropdown switcher
+  if (voiceOriginalBtn) {
+    voiceOriginalBtn.addEventListener("click", () => {
+      closeVoiceProfileMenu();
+      if (state.voiceMode === "original") return;
+      state.voiceMode = "original";
+      setVoiceModeButtons("original");
       saveSettings();
-      if (m === "original") {
-        if (state.episode) swapActiveAudioSource(state.episode);
+      if (state.episode) swapActiveAudioSource(state.episode);
+    });
+  }
+  if (voiceMyBtn) {
+    voiceMyBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (voiceProfileMenu && !voiceProfileMenu.classList.contains("hidden")) {
+        closeVoiceProfileMenu();
         return;
       }
-      if (state.episode) {
-        await ensureEpisodeMyVoiceConverted(state.episode);
-      } else {
-        const st = await refreshMyVoiceStatus();
-        if (st && !st.has_voice) {
-          showToast("请先在「口语练习」中录制 10~30 秒人声并点击「提取我的音色」", true);
-          state.voiceMode = "original";
-          setVoiceModeButtons("original");
-          saveSettings();
-        }
+      const epId = state.episode ? state.episode.id : "";
+      const st = await refreshMyVoiceStatus(epId, state.selectedVoiceId);
+      if (!st || !st.has_voice || !state.voiceProfiles.length) {
+        showToast("请先在「口语练习」中录制 10~30 秒人声并点击「提取我的音色」", true);
+        return;
       }
+      openVoiceProfileMenu();
     });
+  }
+  document.addEventListener("click", (e) => {
+    if (!voiceProfileMenu || voiceProfileMenu.classList.contains("hidden")) return;
+    if (voiceProfileMenu.contains(e.target) || (voiceMyBtn && voiceMyBtn.contains(e.target))) return;
+    closeVoiceProfileMenu();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeVoiceProfileMenu();
   });
 
   // Width & Height intensity sliders
