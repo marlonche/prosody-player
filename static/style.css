@@ -903,11 +903,13 @@ html, body {
 }
 
 .lines-container.mode-2 .prosody-line-block.slot-top {
-  transform: translate3d(0, 0, -64px) rotateX(-18deg) scale(0.88);
+  transform: translate3d(0, 0, 36px) rotateX(-18deg) scale(0.88);
+  z-index: 2;
 }
 
 .lines-container.mode-2 .prosody-line-block.slot-bottom {
-  transform: translate3d(0, 0, 16px) rotateX(4deg) scale(1);
+  transform: translate3d(0, 0, 64px) rotateX(4deg) scale(1);
+  z-index: 3;
 }
 
 .lines-container.mode-2 .prosody-line-block.is-leaving {
@@ -2075,7 +2077,7 @@ html, body {
   background: rgba(13, 16, 24, 0.94);
   backdrop-filter: blur(18px);
   border-top: 1px solid var(--border-subtle);
-  padding: 6px 24px 12px;
+  padding: 4px 18px 7px;
   flex-shrink: 0;
   z-index: 20;
 }
@@ -2086,10 +2088,10 @@ html, body {
 
 .timeline-wrap {
   position: relative;
-  height: 18px;
+  height: 12px;
   display: flex;
   align-items: center;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   cursor: pointer;
   overflow: visible;
   user-select: none;
@@ -2097,13 +2099,13 @@ html, body {
 .progress-track {
   position: relative;
   width: 100%;
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.12);
   transition: height 0.12s ease, background 0.12s ease;
 }
 .timeline-wrap:hover .progress-track {
-  height: 7px;
+  height: 6px;
   background: rgba(255, 255, 255, 0.16);
 }
 .progress-loop-range {
@@ -2133,8 +2135,8 @@ html, body {
   position: absolute;
   top: 50%;
   left: 0;
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: #ffe8a3;
   box-shadow: 0 0 0 2px rgba(13, 16, 24, 0.9), 0 0 10px rgba(255, 190, 77, 0.65);
@@ -2177,15 +2179,15 @@ html, body {
 }
 .time-code {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 11.5px;
   color: var(--text-primary);
 }
 .time-code.muted, .time-sep {
   color: var(--text-muted);
 }
 .line-counter {
-  margin-left: 10px;
-  font-size: 12px;
+  margin-left: 8px;
+  font-size: 11px;
   color: var(--text-muted);
   font-family: var(--font-mono);
 }
@@ -2193,26 +2195,26 @@ html, body {
 .transport-center {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
 }
 
 .ctrl-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 34px;
-  min-width: 34px;
-  padding: 0 9px;
+  gap: 4px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
   background: transparent;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11px;
   cursor: pointer;
   transition: all 0.14s;
 }
-.ctrl-btn svg { width: 15px; height: 15px; }
+.ctrl-btn svg { width: 13px; height: 13px; }
 .ctrl-btn:hover {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
@@ -2220,7 +2222,7 @@ html, body {
 }
 .ctrl-btn.text-ctrl {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 10.5px;
 }
 .ctrl-btn.loop-btn.active {
   background: rgba(255, 190, 77, 0.18);
@@ -2229,8 +2231,8 @@ html, body {
 }
 
 .play-btn {
-  width: 46px;
-  height: 46px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   border: none;
   background: linear-gradient(135deg, #ffc459, #f59e2d);
@@ -2239,16 +2241,16 @@ html, body {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 4px 18px rgba(255, 184, 70, 0.35);
+  box-shadow: 0 3px 14px rgba(255, 184, 70, 0.32);
   transition: transform 0.12s, box-shadow 0.16s;
 }
 .play-btn:hover {
   transform: scale(1.05);
-  box-shadow: 0 6px 24px rgba(255, 184, 70, 0.48);
+  box-shadow: 0 5px 20px rgba(255, 184, 70, 0.45);
 }
 .play-btn svg {
-  width: 20px;
-  height: 20px;
+  width: 15px;
+  height: 15px;
 }
 #playIcon { margin-left: 2px; }
 
@@ -2256,18 +2258,18 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
 }
 
 .speed-select {
-  height: 32px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 8px;
   border-radius: var(--radius-pill);
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   cursor: pointer;
 }
 

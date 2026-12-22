@@ -2304,8 +2304,13 @@
     const isPlaying = state.isReplayingPractice
       ? !replayAudioEl.paused && !replayAudioEl.ended
       : !isMediaPaused();
+    const alreadyPromoted = Boolean(
+      state.twoLine &&
+      state.twoLine.topIdx === idx &&
+      state.twoLine.activeSlot === "top"
+    );
     const canPromote =
-      isPlaying &&
+      (isPlaying || alreadyPromoted) &&
       !state.loopLine &&
       idx + 1 < ep.lines.length &&
       t >= getLinePromoteTime(ep.lines[idx]);
@@ -2435,7 +2440,7 @@
           const outAnim = leavingEl.animate(
             [
               {
-                transform: "translate3d(0, 0, -64px) rotateX(-18deg) scale(0.88)",
+                transform: "translate3d(0, 0, 36px) rotateX(-18deg) scale(0.88)",
                 opacity: 0.5,
               },
               {
@@ -2476,7 +2481,7 @@
           [
             {
               offset: 0.0,
-              transform: `translate3d(0, ${dy.toFixed(1)}px, 16px) rotateX(4deg) scale(1.00)`,
+              transform: `translate3d(0, ${dy.toFixed(1)}px, 64px) rotateX(4deg) scale(1.00)`,
               boxShadow: "0 20px 54px rgba(0, 0, 0, 0.36)",
             },
             {
@@ -2491,7 +2496,7 @@
             },
             {
               offset: 1.0,
-              transform: "translate3d(0, 0px, -64px) rotateX(-18deg) scale(0.88)",
+              transform: "translate3d(0, 0px, 36px) rotateX(-18deg) scale(0.88)",
               boxShadow: "0 12px 30px rgba(0, 0, 0, 0.24)",
             },
           ],
@@ -2524,7 +2529,7 @@
             },
             {
               offset: 1.0,
-              transform: "translate3d(0, 0px, 16px) rotateX(4deg) scale(1.00)",
+              transform: "translate3d(0, 0px, 64px) rotateX(4deg) scale(1.00)",
               opacity: 0.76,
             },
           ],
@@ -2718,7 +2723,6 @@
   function syncDictationActionsBar(model = state.currentLineModel) {
     if (!model || !model.isDictationMode || !model.actionsBarEl) return;
     if (model.isSpeakMode) {
-      if (model.replayActionBtn) model.replayActionBtn.classList.add("hidden");
       if (model.resetActionBtn) model.resetActionBtn.classList.add("hidden");
       model.actionsBarEl.classList.add("hidden");
       return;
@@ -2726,15 +2730,11 @@
     const isPlaying = state.isReplayingPractice
       ? !replayAudioEl.paused && !replayAudioEl.ended
       : !isMediaPaused();
-    const showReplay = !isPlaying && state.dictationFinished;
     const showReset = !isPlaying;
-    if (model.replayActionBtn) {
-      model.replayActionBtn.classList.toggle("hidden", !showReplay);
-    }
     if (model.resetActionBtn) {
       model.resetActionBtn.classList.toggle("hidden", !showReset);
     }
-    model.actionsBarEl.classList.toggle("hidden", !(showReplay || showReset));
+    model.actionsBarEl.classList.toggle("hidden", !showReset);
   }
 
   function handleDictationPlaybackEnded() {
@@ -3130,21 +3130,17 @@
     scrollEl.appendChild(flowEl);
     block.appendChild(scrollEl);
 
-    // Floating Replay / Reset action bar (shows "清空重听" whenever paused, plus "从头重播" when finished)
+    // Floating Reset action bar (shows "清空重听" whenever paused in Listen+Dictation mode)
     const actionsBarEl = document.createElement("div");
     actionsBarEl.className = "dictation-actions-bar hidden";
     actionsBarEl.innerHTML = `
-      <button type="button" class="dict-action-btn hidden" data-dict-action="replay" title="从头播放并同步高亮全部已变形文字（字形保持不变）">↻ 从头重播（保持变形）</button>
       <button type="button" class="dict-action-btn ghost hidden" data-dict-action="reset" title="清空画布，从空白重新听写">清空重听</button>
     `;
-    const replayActionBtn = actionsBarEl.querySelector('[data-dict-action="replay"]');
     const resetActionBtn = actionsBarEl.querySelector('[data-dict-action="reset"]');
     actionsBarEl.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-dict-action]");
       if (!btn) return;
-      if (btn.dataset.dictAction === "replay") {
-        startDictationReplayKeepShape();
-      } else if (btn.dataset.dictAction === "reset") {
+      if (btn.dataset.dictAction === "reset") {
         resetDictationBlankAndStart(true);
       }
     });
@@ -3164,7 +3160,6 @@
       flowEl,
       caretEl,
       actionsBarEl,
-      replayActionBtn,
       resetActionBtn,
       words: [],
       mountedCount: 0,
