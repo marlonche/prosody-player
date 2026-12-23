@@ -9,7 +9,7 @@
     "#5ce1e6", // cyan
     "#ff9868", // coral
     "#b69bff", // violet
-    "#6be5a4", // mint
+    "#e599f7", // orchid (avoid green so speakers never clash with marked vocab green)
     "#ff7b9c", // rose
     "#7fb3ff", // sky
     "#ffd166", // amber
@@ -408,8 +408,21 @@
     return audioEl.paused;
   }
 
+  function onDictationResumePlay() {
+    if (state.displayMode !== "dictation") return;
+    const model = state.currentLineModel;
+    if (!model || !model.isDictationMode || !model.checkVisibilityOnPlay) return;
+    model.checkVisibilityOnPlay = false;
+    model.userScrollLockUntil = 0;
+    model.pendingResumeScrollCheck = true;
+    if (!state.isReplayingPractice) {
+      updateDictationFrame(model, getMediaTime(), false, true);
+    }
+  }
+
   function mediaPlay() {
     stopWordClip();
+    onDictationResumePlay();
     if (isUsingYouTube()) {
       if (yt.player && yt.ready && typeof yt.player.playVideo === "function") {
         applyPlaybackRate(parseFloat(speedSelect.value) || 1.0);
@@ -1266,11 +1279,21 @@
 
   function playRawWordSnippet(w, ep, mySeq, rate) {
     if (wordClip.seq !== mySeq) return;
-    if (wordClip.epId !== ep.id || wordClip.vocalsFlag !== Boolean(ep.has_vocals && state.playVocalsOnly)) {
+    const useMyVoice = Boolean(
+      state.voiceMode === "myvoice" &&
+      state.selectedVoiceId &&
+      state.myVoiceReadyEps.has(getMyVoiceKey(ep.id, state.selectedVoiceId))
+    );
+    const clipVoiceKey = useMyVoice
+      ? `myvoice:${state.selectedVoiceId}:${state.myVoiceCacheVer || 0}`
+      : (ep.has_vocals && state.playVocalsOnly ? "vocals" : "orig");
+    if (wordClip.epId !== ep.id || wordClip.voiceKey !== clipVoiceKey) {
       wordClip.epId = ep.id;
-      wordClip.vocalsFlag = Boolean(ep.has_vocals && state.playVocalsOnly);
-      const vocalsQs = wordClip.vocalsFlag ? "&vocals=1" : "";
-      wordClipAudio.src = `/api/episodes/${encodeURIComponent(ep.id)}/audio?clip=1${vocalsQs}`;
+      wordClip.voiceKey = clipVoiceKey;
+      const extraQs = useMyVoice
+        ? `&myvoice=1&voice_id=${encodeURIComponent(state.selectedVoiceId)}&v=${state.myVoiceCacheVer || 0}`
+        : (ep.has_vocals && state.playVocalsOnly ? "&vocals=1" : "");
+      wordClipAudio.src = `/api/episodes/${encodeURIComponent(ep.id)}/audio?clip=1${extraQs}`;
       wordClipAudio.load();
     }
 
@@ -1365,6 +1388,87 @@
         if (wordClip.seq === mySeq) stopWordClip();
       });
     }
+  }
+
+  let lastPointerMoveAt = 0;
+  let lastPointerX = -1;
+  let lastPointerY = -1;
+  window.addEventListener(
+    "mousemove",
+    (e) => {
+      if (e.clientX !== lastPointerX || e.clientY !== lastPointerY) {
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        lastPointerMoveAt = performance.now();
+      }
+    },
+    { passive: true }
+  );
+
+  function isPointerRecentlyMoved(evt) {
+    if (!evt) return false;
+    if (evt.clientX !== lastPointerX || evt.clientY !== lastPointerY) {
+      lastPointerX = evt.clientX;
+      lastPointerY = evt.clientY;
+      lastPointerMoveAt = performance.now();
+      return true;
+    }
+    return performance.now() - lastPointerMoveAt <= 180;
+  }
+
+  function attachWordHoverTooltip(wordEl, w) {
+    wordEl.addEventListener("mouseenter", (e) => {
+      state.hoveredWord = w;
+      if (isPointerRecentlyMoved(e)) {
+        showWordTooltip(w, e);
+      }
+    });
+    wordEl.addEventListener("mousemove", (e) => {
+      state.hoveredWord = w;
+      if (wordTooltip.classList.contains("hidden")) {
+        if (isPointerRecentlyMoved(e)) {
+          showWordTooltip(w, e);
+        }
+      } else {
+        moveWordTooltip(e);
+      }
+    });
+    wordEl.addEventListener("mouseleave", () => {
+      if (state.hoveredWord && state.hoveredWord.id === w.id) state.hoveredWord = null;
+      hideWordTooltip();
+    });
+  }
+
+  function attachWordClickAudition(wordEl, w) {
+    let playedAt = 0;
+    wordEl.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (!isMediaPaused() || state.isReplayingPractice) {
+        e.preventDefault();
+        e.stopPropagation();
+        playedAt = Date.now();
+        playWordSnippet(w);
+      }
+    });
+    wordEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (Date.now() - playedAt < 450) {
+        playedAt = 0;
+        return;
+      }
+      if (e.altKey) {
+        toggleWordMark(w);
+        return;
+      }
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && sel.toString().trim().length > 0) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey) {
+        if (state.isReplayingPractice) stopPracticeReplay();
+        seekToTime(w.start, state.appMode === "listen");
+        return;
+      }
+      playWordSnippet(w);
+    });
   }
 
   function playWordSnippet(w) {
@@ -1632,6 +1736,9 @@
     updateMarkedCountUi();
     saveEpisodeMarks();
     renderTranscriptDrawer();
+    if (state.episode && bilingualCache.has(state.episode.id)) {
+      renderBilingualDrawer();
+    }
 
     // Refresh hover tooltip badge if currently open on this word
     if (state.hoveredWord && state.hoveredWord.id === w.id && !wordTooltip.classList.contains("hidden")) {
@@ -2772,21 +2879,7 @@
     const wordEl = document.createElement("span");
     wordEl.className = `p-word${state.markedWords.has(w.id) ? " is-marked" : ""}`;
     wordEl.dataset.wordId = w.id;
-    wordEl.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (e.altKey) {
-        toggleWordMark(w);
-        return;
-      }
-      const sel = window.getSelection ? window.getSelection() : null;
-      if (sel && sel.toString().trim().length > 0) return;
-      if (e.metaKey || e.ctrlKey || e.shiftKey) {
-        if (state.isReplayingPractice) stopPracticeReplay();
-        seekToTime(w.start, state.appMode === "listen");
-        return;
-      }
-      playWordSnippet(w);
-    });
+    attachWordClickAudition(wordEl, w);
     wordEl.addEventListener("contextmenu", (e) => {
       const sel = window.getSelection ? window.getSelection() : null;
       if (sel && sel.toString().trim().length > 0) return;
@@ -2794,15 +2887,7 @@
       e.stopPropagation();
       toggleWordMark(w);
     });
-    wordEl.addEventListener("mouseenter", (e) => {
-      state.hoveredWord = w;
-      showWordTooltip(w, e);
-    });
-    wordEl.addEventListener("mousemove", (e) => moveWordTooltip(e));
-    wordEl.addEventListener("mouseleave", () => {
-      if (state.hoveredWord && state.hoveredWord.id === w.id) state.hoveredWord = null;
-      hideWordTooltip();
-    });
+    attachWordHoverTooltip(wordEl, w);
 
     const charEls = [];
     const liveChars = [];
@@ -3172,6 +3257,8 @@
       lastScrollPerfMs: 0,
       userScrollLockUntil: 0,
       pendingPreserveOffset: preservedAnchorOffset,
+      checkVisibilityOnPlay: false,
+      pendingResumeScrollCheck: false,
     };
 
     // Pause auto-scroll briefly whenever user manually wheels/drags the scrollbar
@@ -3179,8 +3266,21 @@
       model.userScrollLockUntil = performance.now() + 2400;
       model.smoothScrollTop = scrollEl.scrollTop;
       model.pageScrollTarget = scrollEl.scrollTop;
+      model.checkVisibilityOnPlay = true;
     };
-    scrollEl.addEventListener("wheel", onManualScroll, { passive: true });
+    scrollEl.addEventListener("wheel", (e) => {
+      onManualScroll();
+      if (state.displayMode !== "dictation") return;
+      if (Math.abs(e.deltaY) < 0.01 && Math.abs(e.deltaX) < 0.01) return;
+      if (state.isReplayingPractice) {
+        if (!replayAudioEl.paused) {
+          replayAudioEl.pause();
+          updatePlayIcons();
+        }
+      } else if (!isMediaPaused()) {
+        mediaPause();
+      }
+    }, { passive: true });
     scrollEl.addEventListener("touchstart", onManualScroll, { passive: true });
     scrollEl.addEventListener("mousedown", (e) => {
       // Detect clicking directly on scrollbar track
@@ -3397,12 +3497,38 @@
 
     const maxScroll = Math.max(0, scrollEl.scrollHeight - viewH);
     if (maxScroll <= 1) {
+      model.pendingResumeScrollCheck = false;
       model.pageScrollTarget = 0;
       model.smoothScrollTop = 0;
       return;
     }
 
+    if (model.pendingResumeScrollCheck) {
+      model.pendingResumeScrollCheck = false;
+      const curScrollTop = scrollEl.scrollTop;
+      const isVisible =
+        lineTop - curScrollTop >= Math.min(14, topClearance - 4) &&
+        lineBottom - curScrollTop <= viewH - bottomMargin;
+      let targetTop = curScrollTop;
+      if (!isVisible) {
+        const rowGap = model.flowEl ? (parseFloat(getComputedStyle(model.flowEl).rowGap) || 44) : 44;
+        const secondLineOffset = clamp(
+          topClearance + lineH + rowGap,
+          topClearance,
+          Math.max(topClearance, viewH - lineH - bottomMargin)
+        );
+        targetTop = clamp(lineTop - secondLineOffset, 0, maxScroll);
+      }
+      model.pageScrollTarget = targetTop;
+      model.smoothScrollTop = targetTop;
+      if (Math.abs(scrollEl.scrollTop - targetTop) > 0.5) {
+        scrollEl.scrollTop = targetTop;
+      }
+      return;
+    }
+
     if (snapScroll) {
+      model.checkVisibilityOnPlay = false;
       let targetTop;
       if (Number.isFinite(model.pendingPreserveOffset)) {
         const keepOffset = clamp(model.pendingPreserveOffset, topClearance, Math.max(topClearance, viewH - lineH - bottomMargin));
@@ -3590,21 +3716,7 @@
       const wordEl = document.createElement("span");
       wordEl.className = `p-word${state.markedWords.has(w.id) ? " is-marked" : ""}`;
       wordEl.dataset.wordId = w.id;
-      wordEl.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (e.altKey) {
-          toggleWordMark(w);
-          return;
-        }
-        const sel = window.getSelection ? window.getSelection() : null;
-        if (sel && sel.toString().trim().length > 0) return;
-        if (e.metaKey || e.ctrlKey || e.shiftKey) {
-          if (state.isReplayingPractice) stopPracticeReplay();
-          seekToTime(w.start, state.appMode === "listen");
-          return;
-        }
-        playWordSnippet(w);
-      });
+      attachWordClickAudition(wordEl, w);
       wordEl.addEventListener("contextmenu", (e) => {
         const sel = window.getSelection ? window.getSelection() : null;
         if (sel && sel.toString().trim().length > 0) return;
@@ -3612,15 +3724,7 @@
         e.stopPropagation();
         toggleWordMark(w);
       });
-      wordEl.addEventListener("mouseenter", (e) => {
-        state.hoveredWord = w;
-        showWordTooltip(w, e);
-      });
-      wordEl.addEventListener("mousemove", (e) => moveWordTooltip(e));
-      wordEl.addEventListener("mouseleave", () => {
-        if (state.hoveredWord && state.hoveredWord.id === w.id) state.hoveredWord = null;
-        hideWordTooltip();
-      });
+      attachWordHoverTooltip(wordEl, w);
 
       const charEls = [];
       const liveChars = [];
@@ -4005,21 +4109,7 @@
       wordEl.className = `${isPrev ? "p-word is-past" : "p-word"}${state.markedWords.has(w.id) ? " is-marked" : ""}`;
       wordEl.dataset.wordId = w.id;
 
-      wordEl.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (e.altKey) {
-          toggleWordMark(w);
-          return;
-        }
-        const sel = window.getSelection ? window.getSelection() : null;
-        if (sel && sel.toString().trim().length > 0) return;
-        if (e.metaKey || e.ctrlKey || e.shiftKey) {
-          if (state.isReplayingPractice) stopPracticeReplay();
-          seekToTime(w.start, state.appMode === "listen");
-          return;
-        }
-        playWordSnippet(w);
-      });
+      attachWordClickAudition(wordEl, w);
       wordEl.addEventListener("contextmenu", (e) => {
         const sel = window.getSelection ? window.getSelection() : null;
         if (sel && sel.toString().trim().length > 0) return;
@@ -4027,15 +4117,7 @@
         e.stopPropagation();
         toggleWordMark(w);
       });
-      wordEl.addEventListener("mouseenter", (e) => {
-        state.hoveredWord = w;
-        showWordTooltip(w, e);
-      });
-      wordEl.addEventListener("mousemove", (e) => moveWordTooltip(e));
-      wordEl.addEventListener("mouseleave", () => {
-        if (state.hoveredWord && state.hoveredWord.id === w.id) state.hoveredWord = null;
-        hideWordTooltip();
-      });
+      attachWordHoverTooltip(wordEl, w);
 
       const charEls = [];
       const liveChars = [];
@@ -5627,6 +5709,7 @@
     if (!state.episode) return;
     if (state.isReplayingPractice) {
       if (replayAudioEl.paused) {
+        onDictationResumePlay();
         replayAudioEl.play().then(() => {
           updatePlayIcons();
           replayTick();
@@ -5913,10 +5996,10 @@
       return;
     }
 
-    await startImportUrl(item.transcript_url, item.id);
+    await startImportUrl(item.transcript_url, item.id, { autoPlay: true });
   }
 
-  async function loadEpisode(epId) {
+  async function loadEpisode(epId, opts = {}) {
     try {
       // Flush the outgoing episode's exact playback position before switching!
       if (state.episode && state.episode.id && state.episode.id !== epId) {
@@ -6111,6 +6194,15 @@
           syncWordHighlight(resumeTime, true, true);
         }
       });
+
+      if (opts && opts.autoPlay && state.episode && state.episode.id === epId) {
+        if (state.appMode === "speak") {
+          startSpeakingPlay();
+        } else {
+          applyPracticeAudioConfig();
+          mediaPlay().catch(() => { });
+        }
+      }
     } catch (err) {
       showToast("加载节目失败: " + err.message, true);
     }
@@ -6156,7 +6248,7 @@
     }
   }
 
-  async function startImportUrl(url, episodeHintId = null) {
+  async function startImportUrl(url, episodeHintId = null, opts = {}) {
     url = (url || "").trim();
     if (!url) return;
 
@@ -6187,7 +6279,7 @@
 
       state.loadingEpisodeId = data.episode_id;
       renderCatalogSidebar();
-      pollJob(data.job_id);
+      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay) });
     } catch (err) {
       state.loadingEpisodeId = null;
       renderCatalogSidebar();
@@ -6208,7 +6300,7 @@
     jobBanner.classList.add("hidden");
   }
 
-  async function pollJob(jobId) {
+  async function pollJob(jobId, opts = {}) {
     state.activeJobId = jobId;
     const poll = async () => {
       if (state.activeJobId !== jobId) return;
@@ -6236,7 +6328,7 @@
               await refreshCatalog(false);
             }
           }
-          await loadEpisode(job.episode_id);
+          await loadEpisode(job.episode_id, { autoPlay: Boolean(opts && opts.autoPlay) });
           return;
         }
         if (job.status === "error") {
@@ -6407,6 +6499,47 @@
     updateBilingualActiveSentence();
   }
 
+  function buildBilingualEnHtml(enText, sentStart, sentEnd, ep) {
+    if (!ep || !ep.words || !ep.words.length || !state.markedWords || state.markedWords.size === 0) {
+      return escapeHtml(enText);
+    }
+    const s0 = (Number(sentStart) || 0) - 0.04;
+    const s1 = (Number(sentEnd) || s0) + 0.04;
+    const sentWords = [];
+    for (let i = 0; i < ep.words.length; i++) {
+      const w = ep.words[i];
+      const ws = Number(w.start) || 0;
+      const we = Number(w.end) || ws;
+      if (ws >= s0 && we <= s1) {
+        sentWords.push(w);
+      } else if (ws > s1) {
+        break;
+      }
+    }
+    if (!sentWords.some((w) => state.markedWords.has(w.id))) {
+      return escapeHtml(enText);
+    }
+    const tokens = enText.split(/\s+/).filter(Boolean);
+    let wi = 0;
+    return tokens
+      .map((tok) => {
+        const cleanTok = tok.trim();
+        let matched = null;
+        for (let k = wi; k < Math.min(sentWords.length, wi + 4); k++) {
+          if ((sentWords[k].text || "").trim() === cleanTok) {
+            matched = sentWords[k];
+            wi = k + 1;
+            break;
+          }
+        }
+        if (matched && state.markedWords.has(matched.id)) {
+          return `<span class="tr-marked-word">${escapeHtml(tok)}</span>`;
+        }
+        return escapeHtml(tok);
+      })
+      .join(" ");
+  }
+
   function renderBilingualDrawer() {
     if (!bilingualList) return;
     const ep = state.episode;
@@ -6445,7 +6578,7 @@
 
       const enRow = document.createElement("div");
       enRow.className = "bi-en";
-      enRow.textContent = en;
+      enRow.innerHTML = buildBilingualEnHtml(en, sent.start, sent.end, ep);
 
       const zhRow = document.createElement("div");
       zhRow.className = "bi-zh";

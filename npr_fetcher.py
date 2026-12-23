@@ -32,17 +32,26 @@ _REQUEST_LOCK = threading.Lock()
 _LAST_REQUEST_AT = 0.0
 
 
-def _npr_get(url: str, **kwargs) -> requests.Response:
-    """Rate-limited GET enforcing >= REQUEST_MIN_INTERVAL seconds between consecutive requests."""
+def _npr_get(url: str, retries: int = 3, **kwargs) -> requests.Response:
+    """Rate-limited GET with automatic retry on transient DNS/network errors."""
     global _LAST_REQUEST_AT
-    with _REQUEST_LOCK:
-        now = time.monotonic()
-        if _LAST_REQUEST_AT > 0:
-            wait = REQUEST_MIN_INTERVAL - (now - _LAST_REQUEST_AT)
-            if wait > 0:
-                time.sleep(wait)
-        _LAST_REQUEST_AT = time.monotonic()
-    return requests.get(url, **kwargs)
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        with _REQUEST_LOCK:
+            now = time.monotonic()
+            if _LAST_REQUEST_AT > 0:
+                wait = REQUEST_MIN_INTERVAL - (now - _LAST_REQUEST_AT)
+                if wait > 0:
+                    time.sleep(wait)
+            _LAST_REQUEST_AT = time.monotonic()
+        try:
+            return requests.get(url, **kwargs)
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                time.sleep(1.2 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 # Match speaker prefixes like:
 #   "SACHA PFEIFFER, HOST: ..."
