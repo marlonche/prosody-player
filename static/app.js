@@ -7367,6 +7367,7 @@
       (tag === "INPUT" && !["range", "checkbox", "radio", "button", "submit"].includes(inputType)) ||
       (target && target.isContentEditable);
     if (isTextInput || tag === "SELECT") return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     if (e.code === "Space") {
       e.preventDefault();
@@ -7398,8 +7399,14 @@
       }
     } else if (e.key === "l" || e.key === "L") {
       loopLineBtn.click();
-    } else if (e.key === "f" || e.key === "F") {
+    } else if (e.key === "n" || e.key === "N") {
+      e.preventDefault();
       flatCompareBtn.click();
+    } else if (e.key === "f" || e.key === "F") {
+      if (state.appMode === "listen" && state.episode) {
+        e.preventDefault();
+        setListenFullscreen(!state.listenFullscreen, true);
+      }
     } else if (e.key === "t" || e.key === "T") {
       if (transcriptDrawer.classList.contains("hidden")) {
         openDrawer(transcriptDrawer);
@@ -7501,7 +7508,7 @@
       const exitIcon = stageFullscreenBtn.querySelector(".fs-icon-exit");
       if (enterIcon) enterIcon.classList.toggle("hidden", want);
       if (exitIcon) exitIcon.classList.toggle("hidden", !want);
-      const tip = want ? "退出全屏 (Esc)" : "全屏模式";
+      const tip = want ? "退出全屏 (F / Esc)" : "全屏模式 (F)";
       stageFullscreenBtn.title = tip;
       stageFullscreenBtn.setAttribute("aria-label", tip);
     }
