@@ -7389,10 +7389,12 @@
   });
 
   // ------------------------------------------------------------------------
-  // Listen Mode Fullscreen (floating top-right icon: reveals on cursor move, fades on idle)
+  // Listen Mode Fullscreen (floating top-right icon + bottom-hover transport bar)
   // ------------------------------------------------------------------------
   let fsBtnHideTimer = null;
   let isHoveringFsBtn = false;
+  let fsTransportHideTimer = null;
+  let isHoveringFsTransport = false;
   let lastFsPtrX = -1;
   let lastFsPtrY = -1;
 
@@ -7416,10 +7418,41 @@
     scheduleFsBtnHide(2000);
   }
 
+  function isPointerInFsBottomZone(clientY) {
+    if (!transportBar || !Number.isFinite(clientY)) return false;
+    const isOpen = transportBar.classList.contains("fs-peek");
+    const zoneH = isOpen ? Math.max(88, (transportBar.offsetHeight || 72) + 14) : 72;
+    return window.innerHeight - clientY <= zoneH;
+  }
+
+  function hideFsTransport() {
+    clearTimeout(fsTransportHideTimer);
+    if (transportBar) transportBar.classList.remove("fs-peek");
+  }
+
+  function showFsTransportWithIdleTimer() {
+    if (!state.listenFullscreen || !transportBar || !state.episode) {
+      hideFsTransport();
+      return;
+    }
+    transportBar.classList.add("fs-peek");
+    clearTimeout(fsTransportHideTimer);
+    fsTransportHideTimer = setTimeout(() => {
+      if (!state.listenFullscreen) return;
+      if (state.isScrubbing || document.activeElement === speedSelect) {
+        showFsTransportWithIdleTimer();
+        return;
+      }
+      hideFsTransport();
+    }, 5000);
+  }
+
   function setListenFullscreen(enable, syncNative = true) {
     const want = Boolean(enable) && state.appMode === "listen";
     state.listenFullscreen = want;
     document.body.classList.toggle("listen-fullscreen", want);
+    isHoveringFsTransport = false;
+    hideFsTransport();
 
     if (stageFullscreenBtn) {
       const enterIcon = stageFullscreenBtn.querySelector(".fs-icon-enter");
@@ -7465,6 +7498,46 @@
     });
   }
 
+  if (transportBar) {
+    transportBar.addEventListener("mouseenter", () => {
+      isHoveringFsTransport = true;
+      if (state.listenFullscreen) showFsTransportWithIdleTimer();
+    });
+    transportBar.addEventListener("mouseleave", () => {
+      isHoveringFsTransport = false;
+      if (state.listenFullscreen && !state.isScrubbing && document.activeElement !== speedSelect) {
+        hideFsTransport();
+      }
+    });
+    transportBar.addEventListener("click", () => {
+      if (state.listenFullscreen && transportBar.classList.contains("fs-peek")) {
+        showFsTransportWithIdleTimer();
+      }
+    });
+  }
+
+  if (speedSelect) {
+    speedSelect.addEventListener("blur", () => {
+      if (state.listenFullscreen && transportBar && transportBar.classList.contains("fs-peek")) {
+        if (!isHoveringFsTransport && !isPointerInFsBottomZone(lastFsPtrY)) {
+          hideFsTransport();
+        } else {
+          showFsTransportWithIdleTimer();
+        }
+      }
+    });
+  }
+
+  window.addEventListener("mouseup", () => {
+    if (state.listenFullscreen && transportBar && transportBar.classList.contains("fs-peek")) {
+      if (!isHoveringFsTransport && !isPointerInFsBottomZone(lastFsPtrY)) {
+        hideFsTransport();
+      } else {
+        showFsTransportWithIdleTimer();
+      }
+    }
+  });
+
   document.addEventListener("mousemove", (e) => {
     if (Math.abs(e.clientX - lastFsPtrX) <= 2 && Math.abs(e.clientY - lastFsPtrY) <= 2) {
       return;
@@ -7472,15 +7545,35 @@
     lastFsPtrX = e.clientX;
     lastFsPtrY = e.clientY;
     revealFsBtnOnActivity();
+
+    if (state.listenFullscreen && transportBar) {
+      if (state.isScrubbing || isHoveringFsTransport || isPointerInFsBottomZone(e.clientY)) {
+        showFsTransportWithIdleTimer();
+      } else if (transportBar.classList.contains("fs-peek") && document.activeElement !== speedSelect) {
+        hideFsTransport();
+      }
+    }
   }, { passive: true });
 
-  document.addEventListener("touchstart", () => {
+  document.addEventListener("touchstart", (e) => {
     revealFsBtnOnActivity();
+    if (state.listenFullscreen && transportBar) {
+      const touch = e.touches && e.touches[0];
+      if (touch && window.innerHeight - touch.clientY <= 84) {
+        showFsTransportWithIdleTimer();
+      } else if (transportBar.classList.contains("fs-peek") && !transportBar.contains(e.target)) {
+        hideFsTransport();
+      }
+    }
   }, { passive: true });
 
   document.addEventListener("mouseleave", () => {
     isHoveringFsBtn = false;
+    isHoveringFsTransport = false;
     scheduleFsBtnHide(350);
+    if (state.listenFullscreen && !state.isScrubbing && document.activeElement !== speedSelect) {
+      hideFsTransport();
+    }
   });
 
   document.addEventListener("fullscreenchange", () => {

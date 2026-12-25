@@ -901,14 +901,32 @@ html, body {
   color: var(--accent-bright);
 }
 
-/* Fullscreen Immersive Listen Mode: hide top/bottom/side bars */
+/* Fullscreen Immersive Listen Mode: hide top/side/tuning bars; transport bar floats on bottom hover */
 body.listen-fullscreen .topbar,
 body.listen-fullscreen .episode-meta,
 body.listen-fullscreen .npr-sidebar,
 body.listen-fullscreen .tuning-bar,
-body.listen-fullscreen .transport-bar,
 body.listen-fullscreen .yt-size-bar {
   display: none !important;
+}
+body.listen-fullscreen .transport-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 35;
+  background: rgba(11, 14, 21, 0.92);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transform: translateY(100%);
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+body.listen-fullscreen .transport-bar.fs-peek {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
 }
 body.listen-fullscreen .stage-main {
   padding: 12px 18px;
