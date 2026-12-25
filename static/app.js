@@ -1754,6 +1754,12 @@
   // ------------------------------------------------------------------------
   // Prosody Visual Mapping Math (Width = Duration, Height = Pitch)
   // ------------------------------------------------------------------------
+  // .ch-glyph and .ch-user-glyph render at 2x font-size (200%) for crisp vector supersampling
+  const GLYPH_SUPERSAMPLE = 2;
+  function glyphScaleTransform(sx, sy) {
+    return `scale(${(sx / GLYPH_SUPERSAMPLE).toFixed(4)}, ${(sy / GLYPH_SUPERSAMPLE).toFixed(4)})`;
+  }
+
   function computeCharScales(chObj, baseSy = 1.0, dramaticSingle = false) {
     if (state.flatCompare) {
       return { sx: 1.0, sy: 1.0 };
@@ -2919,10 +2925,10 @@
       glyph.textContent = ch.c;
       if (revealFull) {
         glyph.style.opacity = "1";
-        glyph.style.transform = `scale(${targetSx.toFixed(3)}, ${targetSy.toFixed(3)})`;
+        glyph.style.transform = glyphScaleTransform(targetSx, targetSy);
       } else {
         glyph.style.opacity = "0";
-        glyph.style.transform = `scale(${targetSx.toFixed(3)}, 0.35)`;
+        glyph.style.transform = glyphScaleTransform(targetSx, 0.35);
       }
       box.appendChild(glyph);
 
@@ -2935,10 +2941,10 @@
         if (ov) {
           if (ov.hasSpeech) {
             userGlyph.classList.add("is-visible");
-            userGlyph.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+            userGlyph.style.transform = glyphScaleTransform(ov.userSx, ov.userSy);
           } else {
             userGlyph.classList.add("is-unvoiced");
-            userGlyph.style.transform = `scale(1, ${(model.baseSy * 0.72).toFixed(3)})`;
+            userGlyph.style.transform = glyphScaleTransform(1, model.baseSy * 0.72);
           }
         }
         box.appendChild(userGlyph);
@@ -3062,7 +3068,7 @@
     for (let ci = 0; ci < wModel.chars.length; ci++) {
       const c = wModel.chars[ci];
       c.glyphEl.style.opacity = "1";
-      c.glyphEl.style.transform = `scale(${c.targetSx.toFixed(3)}, ${c.targetSy.toFixed(3)})`;
+      c.glyphEl.style.transform = glyphScaleTransform(c.targetSx, c.targetSy);
       c.lastP = 1;
     }
     drawDictationWordArc(wModel, model, 1e9, true);
@@ -3386,7 +3392,7 @@
         if (force || Math.abs(p - c.lastP) > 0.002) {
           const curSy = 0.35 + (c.targetSy - 0.35) * p;
           c.glyphEl.style.opacity = p.toFixed(3);
-          c.glyphEl.style.transform = `scale(${c.targetSx.toFixed(3)}, ${curSy.toFixed(3)})`;
+          c.glyphEl.style.transform = glyphScaleTransform(c.targetSx, curSy);
           c.lastP = p;
           anyChanged = true;
         }
@@ -3417,11 +3423,11 @@
             if (ov.hasSpeech) {
               c.userGlyphEl.classList.add("is-visible");
               c.userGlyphEl.classList.remove("is-unvoiced");
-              c.userGlyphEl.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+              c.userGlyphEl.style.transform = glyphScaleTransform(ov.userSx, ov.userSy);
             } else {
               c.userGlyphEl.classList.remove("is-visible");
               c.userGlyphEl.classList.add("is-unvoiced");
-              c.userGlyphEl.style.transform = `scale(1, ${(model.baseSy * 0.72).toFixed(3)})`;
+              c.userGlyphEl.style.transform = glyphScaleTransform(1, model.baseSy * 0.72);
             }
           } else {
             c.userGlyphEl.classList.remove("is-visible", "is-unvoiced");
@@ -3754,7 +3760,7 @@
         const glyph = document.createElement("span");
         glyph.className = `ch-glyph ${ch.syl % 2 === 1 ? "syl-odd" : "syl-even"}`;
         glyph.textContent = ch.c;
-        glyph.style.transform = `scale(${initSx.toFixed(3)}, ${initSy.toFixed(3)})`;
+        glyph.style.transform = glyphScaleTransform(initSx, initSy);
         box.appendChild(glyph);
 
         let userGlyph = null;
@@ -3766,10 +3772,10 @@
           if (ov) {
             if (ov.hasSpeech) {
               userGlyph.classList.add("is-visible");
-              userGlyph.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+              userGlyph.style.transform = glyphScaleTransform(ov.userSx, ov.userSy);
             } else {
               userGlyph.classList.add("is-unvoiced");
-              userGlyph.style.transform = `scale(1, ${(baseSy * 0.72).toFixed(3)})`;
+              userGlyph.style.transform = glyphScaleTransform(1, baseSy * 0.72);
             }
           }
           box.appendChild(userGlyph);
@@ -4146,7 +4152,7 @@
         const glyph = document.createElement("span");
         glyph.className = `ch-glyph ${ch.syl % 2 === 1 ? "syl-odd" : "syl-even"}`;
         glyph.textContent = ch.c;
-        glyph.style.transform = `scale(${initSx.toFixed(3)}, ${initSy.toFixed(3)})`;
+        glyph.style.transform = glyphScaleTransform(initSx, initSy);
         box.appendChild(glyph);
 
         let userGlyph = null;
@@ -4158,10 +4164,10 @@
           if (ov) {
             if (ov.hasSpeech) {
               userGlyph.classList.add("is-visible");
-              userGlyph.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+              userGlyph.style.transform = glyphScaleTransform(ov.userSx, ov.userSy);
             } else {
               userGlyph.classList.add("is-unvoiced");
-              userGlyph.style.transform = `scale(1, ${(baseSy * 0.72).toFixed(3)})`;
+              userGlyph.style.transform = glyphScaleTransform(1, baseSy * 0.72);
             }
           }
           box.appendChild(userGlyph);
@@ -4390,7 +4396,7 @@
 
         if (force || Math.abs(p - c.lastP) > 0.0005) {
           c.boxEl.style.width = `${scaledAdv.toFixed(2)}px`;
-          c.glyphEl.style.transform = `scale(${curSx.toFixed(3)}, ${curSy.toFixed(3)})`;
+          c.glyphEl.style.transform = glyphScaleTransform(curSx, curSy);
           c.lastP = p;
           anyChanged = true;
         }
@@ -4516,7 +4522,7 @@
             if (ov.hasSpeech) {
               c.userGlyphEl.classList.add("is-visible");
               c.userGlyphEl.classList.remove("is-unvoiced");
-              c.userGlyphEl.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+              c.userGlyphEl.style.transform = glyphScaleTransform(ov.userSx, ov.userSy);
               if (c.isAlnum) {
                 const uCap = model.fontSize * 0.68 * ov.userSy;
                 uPts.push({ x: cx, y: model.baselineY - uCap - 7 });
@@ -4524,7 +4530,7 @@
             } else {
               c.userGlyphEl.classList.remove("is-visible");
               c.userGlyphEl.classList.add("is-unvoiced");
-              c.userGlyphEl.style.transform = `scale(1, ${(model.baseSy * 0.72).toFixed(3)})`;
+              c.userGlyphEl.style.transform = glyphScaleTransform(1, model.baseSy * 0.72);
             }
           } else {
             c.userGlyphEl.classList.remove("is-visible", "is-unvoiced");
@@ -4603,7 +4609,7 @@
 
           if (force || Math.abs(p - c.lastP) > 0.0005) {
             c.boxEl.style.width = `${(c.natW * curSx).toFixed(2)}px`;
-            c.glyphEl.style.transform = `scale(${curSx.toFixed(3)}, ${curSy.toFixed(3)})`;
+            c.glyphEl.style.transform = glyphScaleTransform(curSx, curSy);
             c.lastP = p;
             anyChanged = true;
           }
@@ -4632,7 +4638,7 @@
             if (ov.hasSpeech) {
               c.userGlyphEl.classList.add("is-visible");
               c.userGlyphEl.classList.remove("is-unvoiced");
-              c.userGlyphEl.style.transform = `scale(${ov.userSx.toFixed(3)}, ${ov.userSy.toFixed(3)})`;
+              c.userGlyphEl.style.transform = glyphScaleTransform(ov.userSx, ov.userSy);
               if (c.isAlnum) {
                 const uCap = model.fontSize * 0.68 * ov.userSy;
                 uPts.push({ x: cx, y: model.baselineY - uCap - 7 });
@@ -4640,7 +4646,7 @@
             } else {
               c.userGlyphEl.classList.remove("is-visible");
               c.userGlyphEl.classList.add("is-unvoiced");
-              c.userGlyphEl.style.transform = `scale(1, ${(model.baseSy * 0.72).toFixed(3)})`;
+              c.userGlyphEl.style.transform = glyphScaleTransform(1, model.baseSy * 0.72);
             }
           } else {
             c.userGlyphEl.classList.remove("is-visible", "is-unvoiced");
