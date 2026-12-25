@@ -5017,6 +5017,14 @@
   const dictCache = new Map();
   let tooltipReqSeq = 0;
   let lastTooltipPos = { clientX: 0, clientY: 0 };
+  let wordTooltipIdleTimer = null;
+
+  function scheduleWordTooltipIdleHide() {
+    clearTimeout(wordTooltipIdleTimer);
+    wordTooltipIdleTimer = setTimeout(() => {
+      hideWordTooltip();
+    }, 30000);
+  }
 
   function cleanDictKey(rawText) {
     return String(rawText || "")
@@ -5085,20 +5093,23 @@
     if (!key) {
       wordTooltip.innerHTML = renderWordTooltipHtml(w, null, false);
       wordTooltip.classList.remove("hidden");
-      moveWordTooltip(evt);
+      moveWordTooltip(evt, false);
+      scheduleWordTooltipIdleHide();
       return;
     }
 
     if (dictCache.has(key)) {
       wordTooltip.innerHTML = renderWordTooltipHtml(w, dictCache.get(key), false);
       wordTooltip.classList.remove("hidden");
-      moveWordTooltip(evt);
+      moveWordTooltip(evt, false);
+      scheduleWordTooltipIdleHide();
       return;
     }
 
     wordTooltip.innerHTML = renderWordTooltipHtml(w, null, true);
     wordTooltip.classList.remove("hidden");
-    moveWordTooltip(evt);
+    moveWordTooltip(evt, false);
+    scheduleWordTooltipIdleHide();
 
     fetch(`/api/dict?w=${encodeURIComponent(key)}`)
       .then((resp) => (resp.ok ? resp.json() : null))
@@ -5108,7 +5119,7 @@
         }
         if (reqId !== tooltipReqSeq || wordTooltip.classList.contains("hidden")) return;
         wordTooltip.innerHTML = renderWordTooltipHtml(w, entry, false);
-        moveWordTooltip(lastTooltipPos);
+        moveWordTooltip(lastTooltipPos, false);
       })
       .catch(() => {
         if (reqId !== tooltipReqSeq || wordTooltip.classList.contains("hidden")) return;
@@ -5116,8 +5127,22 @@
       });
   }
 
-  function moveWordTooltip(evt) {
+  function moveWordTooltip(evt, fromPointerMove = true) {
+    const moved =
+      Math.abs(evt.clientX - lastTooltipPos.clientX) > 1 ||
+      Math.abs(evt.clientY - lastTooltipPos.clientY) > 1;
     lastTooltipPos = { clientX: evt.clientX, clientY: evt.clientY };
+
+    if (fromPointerMove && moved) {
+      if (wordTooltip.classList.contains("hidden") && state.hoveredWord) {
+        showWordTooltip(state.hoveredWord, evt);
+        return;
+      }
+      if (!wordTooltip.classList.contains("hidden")) {
+        scheduleWordTooltipIdleHide();
+      }
+    }
+
     const pad = 14;
     const tw = wordTooltip.offsetWidth || 260;
     const th = wordTooltip.offsetHeight || 110;
@@ -5132,6 +5157,8 @@
   }
 
   function hideWordTooltip() {
+    clearTimeout(wordTooltipIdleTimer);
+    wordTooltipIdleTimer = null;
     tooltipReqSeq++;
     wordTooltip.classList.add("hidden");
   }
