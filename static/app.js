@@ -3513,6 +3513,7 @@
 
     if (model.pendingResumeScrollCheck) {
       model.pendingResumeScrollCheck = false;
+      model.pendingPreserveOffset = null;
       const curScrollTop = scrollEl.scrollTop;
       const isVisible =
         lineTop - curScrollTop >= Math.min(14, topClearance - 4) &&
@@ -5707,7 +5708,7 @@
   // ------------------------------------------------------------------------
   // Playback Helpers
   // ------------------------------------------------------------------------
-  function seekToTime(sec, autoPlay = false) {
+  function seekToTime(sec, autoPlay = false, opts = null) {
     if (!state.episode) return;
     if (state.isReplayingPractice) {
       stopPracticeReplay(false);
@@ -5720,6 +5721,16 @@
     mediaSeek(clamped);
     state.activeLineIdx = findLineIndexAtTime(clamped);
     renderStageLines();
+    if (
+      opts &&
+      opts.keepVisibleOrSecondLine &&
+      state.displayMode === "dictation" &&
+      state.currentLineModel &&
+      state.currentLineModel.isDictationMode
+    ) {
+      state.currentLineModel.checkVisibilityOnPlay = false;
+      state.currentLineModel.pendingResumeScrollCheck = true;
+    }
     syncWordHighlight(clamped, true, true);
     curTimeLabel.textContent = formatTime(clamped);
     drawTimeline(clamped);
@@ -5796,6 +5807,15 @@
     }
     mediaSeek(targetTime);
     renderStageLines();
+    if (
+      delta < 0 &&
+      state.displayMode === "dictation" &&
+      state.currentLineModel &&
+      state.currentLineModel.isDictationMode
+    ) {
+      state.currentLineModel.checkVisibilityOnPlay = false;
+      state.currentLineModel.pendingResumeScrollCheck = true;
+    }
     syncWordHighlight(targetTime, true, true);
     curTimeLabel.textContent = formatTime(targetTime);
     drawTimeline(targetTime);
@@ -7123,7 +7143,7 @@
   playPauseBtn.addEventListener("click", togglePlay);
   prevLineBtn.addEventListener("click", () => jumpLine(-1));
   nextLineBtn.addEventListener("click", () => jumpLine(1));
-  back5Btn.addEventListener("click", () => seekToTime(getMediaTime() - 5, false));
+  back5Btn.addEventListener("click", () => seekToTime(getMediaTime() - 5, false, { keepVisibleOrSecondLine: true }));
   fwd5Btn.addEventListener("click", () => seekToTime(getMediaTime() + 5, false));
 
   loopLineBtn.addEventListener("click", () => {
@@ -7375,7 +7395,7 @@
       togglePlay();
     } else if (e.code === "ArrowLeft") {
       e.preventDefault();
-      seekToTime(getMediaTime() - 5, false);
+      seekToTime(getMediaTime() - 5, false, { keepVisibleOrSecondLine: true });
     } else if (e.code === "ArrowRight") {
       e.preventDefault();
       seekToTime(getMediaTime() + 5, false);
