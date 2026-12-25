@@ -5808,7 +5808,6 @@
     mediaSeek(targetTime);
     renderStageLines();
     if (
-      delta < 0 &&
       state.displayMode === "dictation" &&
       state.currentLineModel &&
       state.currentLineModel.isDictationMode
@@ -7144,7 +7143,7 @@
   prevLineBtn.addEventListener("click", () => jumpLine(-1));
   nextLineBtn.addEventListener("click", () => jumpLine(1));
   back5Btn.addEventListener("click", () => seekToTime(getMediaTime() - 5, false, { keepVisibleOrSecondLine: true }));
-  fwd5Btn.addEventListener("click", () => seekToTime(getMediaTime() + 5, false));
+  fwd5Btn.addEventListener("click", () => seekToTime(getMediaTime() + 5, false, { keepVisibleOrSecondLine: true }));
 
   loopLineBtn.addEventListener("click", () => {
     state.loopLine = !state.loopLine;
@@ -7252,7 +7251,7 @@
     state.isScrubbing = true;
     timelineWrap.classList.add("is-scrubbing");
     const { time } = timelineTimeFromEvent(evt);
-    seekToTime(time, false);
+    seekToTime(time, false, { keepVisibleOrSecondLine: true });
   });
   window.addEventListener("mousemove", (evt) => {
     if (!state.isScrubbing || !state.episode) return;
@@ -7261,7 +7260,7 @@
     timelineHoverTime.textContent = formatTime(time);
     timelineHoverTime.style.left = `${clamp(x, 0, rect.width)}px`;
     timelineHoverTime.classList.remove("hidden");
-    seekToTime(time, false);
+    seekToTime(time, false, { keepVisibleOrSecondLine: true });
   });
   window.addEventListener("mouseup", () => {
     if (state.isScrubbing) {
@@ -7398,7 +7397,7 @@
       seekToTime(getMediaTime() - 5, false, { keepVisibleOrSecondLine: true });
     } else if (e.code === "ArrowRight") {
       e.preventDefault();
-      seekToTime(getMediaTime() + 5, false);
+      seekToTime(getMediaTime() + 5, false, { keepVisibleOrSecondLine: true });
     } else if (e.code === "ArrowUp") {
       e.preventDefault();
       jumpLine(-1);
