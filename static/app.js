@@ -143,12 +143,14 @@
   const drawerBackdrop = $("drawerBackdrop");
   const audioEl = $("audioEl");
   const replayAudioEl = $("replayAudioEl");
+  const stageFullscreenBtn = $("stageFullscreenBtn");
 
   // ------------------------------------------------------------------------
   // State
   // ------------------------------------------------------------------------
   const state = {
     appMode: "listen", // "listen" | "speak"
+    listenFullscreen: false,
     practiceAudioMode: "record", // "record" | "mute" | "original"
     isReplayingPractice: false,
     catalog: [],
@@ -5201,6 +5203,15 @@
     listenModeBtn.classList.toggle("active", mode === "listen");
     speakModeBtn.classList.toggle("active", mode === "speak");
     practiceHud.classList.toggle("hidden", mode !== "speak");
+    if (mode === "speak") {
+      if (state.listenFullscreen) setListenFullscreen(false, true);
+      if (stageFullscreenBtn) {
+        stageFullscreenBtn.classList.add("hidden");
+        stageFullscreenBtn.classList.remove("is-visible");
+      }
+    } else if (stageFullscreenBtn) {
+      stageFullscreenBtn.classList.remove("hidden");
+    }
 
     if (mode === "speak") {
       applyPracticeAudioConfig();
@@ -7364,7 +7375,117 @@
         closeAllOverlays();
       }
     } else if (e.key === "Escape") {
-      closeAllOverlays();
+      const anyOverlayOpen =
+        (transcriptDrawer && !transcriptDrawer.classList.contains("hidden")) ||
+        (bilingualDrawer && !bilingualDrawer.classList.contains("hidden")) ||
+        (uploadModal && !uploadModal.classList.contains("hidden")) ||
+        (youtubeModal && !youtubeModal.classList.contains("hidden"));
+      if (anyOverlayOpen) {
+        closeAllOverlays();
+      } else if (state.listenFullscreen) {
+        setListenFullscreen(false, true);
+      }
+    }
+  });
+
+  // ------------------------------------------------------------------------
+  // Listen Mode Fullscreen (floating top-right icon: reveals on cursor move, fades on idle)
+  // ------------------------------------------------------------------------
+  let fsBtnHideTimer = null;
+  let isHoveringFsBtn = false;
+  let lastFsPtrX = -1;
+  let lastFsPtrY = -1;
+
+  function hideFsBtn() {
+    if (stageFullscreenBtn) stageFullscreenBtn.classList.remove("is-visible");
+  }
+
+  function scheduleFsBtnHide(delayMs = 2000) {
+    clearTimeout(fsBtnHideTimer);
+    if (isHoveringFsBtn) return;
+    fsBtnHideTimer = setTimeout(hideFsBtn, delayMs);
+  }
+
+  function revealFsBtnOnActivity() {
+    if (!stageFullscreenBtn || state.appMode !== "listen" || !state.episode) {
+      hideFsBtn();
+      return;
+    }
+    stageFullscreenBtn.classList.remove("hidden");
+    stageFullscreenBtn.classList.add("is-visible");
+    scheduleFsBtnHide(2000);
+  }
+
+  function setListenFullscreen(enable, syncNative = true) {
+    const want = Boolean(enable) && state.appMode === "listen";
+    state.listenFullscreen = want;
+    document.body.classList.toggle("listen-fullscreen", want);
+
+    if (stageFullscreenBtn) {
+      const enterIcon = stageFullscreenBtn.querySelector(".fs-icon-enter");
+      const exitIcon = stageFullscreenBtn.querySelector(".fs-icon-exit");
+      if (enterIcon) enterIcon.classList.toggle("hidden", want);
+      if (exitIcon) exitIcon.classList.toggle("hidden", !want);
+      const tip = want ? "退出全屏 (Esc)" : "全屏模式";
+      stageFullscreenBtn.title = tip;
+      stageFullscreenBtn.setAttribute("aria-label", tip);
+    }
+
+    if (syncNative) {
+      try {
+        if (want && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        } else if (!want && document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    // After toggling, fade the icon back out once cursor rests
+    isHoveringFsBtn = false;
+    scheduleFsBtnHide(1600);
+    scheduleRefit();
+  }
+
+  if (stageFullscreenBtn) {
+    stageFullscreenBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setListenFullscreen(!state.listenFullscreen, true);
+    });
+    stageFullscreenBtn.addEventListener("mouseenter", () => {
+      isHoveringFsBtn = true;
+      clearTimeout(fsBtnHideTimer);
+      if (state.appMode === "listen" && state.episode) {
+        stageFullscreenBtn.classList.add("is-visible");
+      }
+    });
+    stageFullscreenBtn.addEventListener("mouseleave", () => {
+      isHoveringFsBtn = false;
+      scheduleFsBtnHide(1200);
+    });
+  }
+
+  document.addEventListener("mousemove", (e) => {
+    if (Math.abs(e.clientX - lastFsPtrX) <= 2 && Math.abs(e.clientY - lastFsPtrY) <= 2) {
+      return;
+    }
+    lastFsPtrX = e.clientX;
+    lastFsPtrY = e.clientY;
+    revealFsBtnOnActivity();
+  }, { passive: true });
+
+  document.addEventListener("touchstart", () => {
+    revealFsBtnOnActivity();
+  }, { passive: true });
+
+  document.addEventListener("mouseleave", () => {
+    isHoveringFsBtn = false;
+    scheduleFsBtnHide(350);
+  });
+
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement && state.listenFullscreen) {
+      setListenFullscreen(false, false);
     }
   });
 

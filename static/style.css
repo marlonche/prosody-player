@@ -853,12 +853,72 @@ html, body {
    Active Prosody Stage — Kinetic 1–2 Line Display
    ========================================================================== */
 .prosody-stage {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   min-height: 0;
   gap: 10px;
+}
+
+/* Floating Fullscreen Toggle (top-right in Listen Mode; fades in on cursor move, fades out on idle) */
+.stage-fs-btn {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 28;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(14, 18, 28, 0.78);
+  color: var(--text-secondary);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.92);
+  transition: opacity 0.28s ease, transform 0.22s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.stage-fs-btn svg {
+  width: 17px;
+  height: 17px;
+}
+.stage-fs-btn.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1);
+}
+.stage-fs-btn:hover {
+  background: rgba(24, 30, 46, 0.94);
+  border-color: rgba(255, 190, 77, 0.5);
+  color: var(--accent-bright);
+}
+
+/* Fullscreen Immersive Listen Mode: hide top/bottom/side bars */
+body.listen-fullscreen .topbar,
+body.listen-fullscreen .episode-meta,
+body.listen-fullscreen .npr-sidebar,
+body.listen-fullscreen .tuning-bar,
+body.listen-fullscreen .transport-bar,
+body.listen-fullscreen .yt-size-bar {
+  display: none !important;
+}
+body.listen-fullscreen .stage-main {
+  padding: 12px 18px;
+}
+body.listen-fullscreen .lines-container {
+  max-width: none;
+}
+body.listen-fullscreen .stage-fs-btn {
+  top: 8px;
+  right: 10px;
 }
 
 .stage-canvas-wrap {
