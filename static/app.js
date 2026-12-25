@@ -7049,7 +7049,10 @@
     if (e.key === "Escape") closeVoiceProfileMenu();
   });
 
-  // Width & Height intensity sliders
+  // Width & Height intensity sliders (blur after mouse/change so Space & shortcuts work immediately)
+  const releaseSliderFocus = (el) => {
+    if (el && document.activeElement === el) el.blur();
+  };
   widthGainSlider.addEventListener("input", () => {
     const pct = Number(widthGainSlider.value);
     state.widthGain = pct / 100;
@@ -7061,6 +7064,8 @@
     saveSettings();
     renderStageLines(true);
   });
+  widthGainSlider.addEventListener("change", () => releaseSliderFocus(widthGainSlider));
+  widthGainSlider.addEventListener("pointerup", () => releaseSliderFocus(widthGainSlider));
 
   heightGainSlider.addEventListener("input", () => {
     const pct = Number(heightGainSlider.value);
@@ -7073,6 +7078,8 @@
     saveSettings();
     renderStageLines(true);
   });
+  heightGainSlider.addEventListener("change", () => releaseSliderFocus(heightGainSlider));
+  heightGainSlider.addEventListener("pointerup", () => releaseSliderFocus(heightGainSlider));
 
   ribbonToggleBtn.addEventListener("click", () => {
     state.showRibbon = !state.showRibbon;
@@ -7150,6 +7157,7 @@
     state.preferredAudioRate = r;
     applyPlaybackRate(r);
     saveSettings();
+    speedSelect.blur();
   });
 
   // Audio events (active only for local/NPR audio episodes or YouTube audio fallback)
@@ -7351,11 +7359,18 @@
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
-    const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const target = e.target;
+    const tag = (target && target.tagName) || "";
+    const inputType = tag === "INPUT" ? String(target.type || "text").toLowerCase() : "";
+    const isTextInput =
+      tag === "TEXTAREA" ||
+      (tag === "INPUT" && !["range", "checkbox", "radio", "button", "submit"].includes(inputType)) ||
+      (target && target.isContentEditable);
+    if (isTextInput || tag === "SELECT") return;
 
     if (e.code === "Space") {
       e.preventDefault();
+      if (tag === "INPUT" && target.blur) target.blur();
       togglePlay();
     } else if (e.code === "ArrowLeft") {
       e.preventDefault();
