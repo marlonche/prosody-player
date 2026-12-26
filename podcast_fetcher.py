@@ -37,99 +37,126 @@ MAX_ITEMS_PER_FEED = 20
 _SUBS_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
 
-# Curated verified English news & learning podcast RSS feeds for 1-click subscribe
+# Curated verified English news & learning podcast RSS feeds grouped by publisher/company
+# (NPR flagship podcasts now live directly under the top-level "NPR" category)
 CURATED_PODCAST_PRESETS = [
     {
-        "title": "NPR Up First",
-        "tag": "Up First",
-        "url": "https://feeds.npr.org/510318/podcast.xml",
-        "desc": "NPR 每日 10 分钟早报（美音 · 优先拉取 NPR 官方逐字稿）",
-    },
-    {
-        "title": "NPR Planet Money",
-        "tag": "Planet Money",
-        "url": "https://feeds.npr.org/510289/podcast.xml",
-        "desc": "NPR 经济与商业故事（美音 · 优先拉取 NPR 官方逐字稿）",
-    },
-    {
-        "title": "NPR Throughline",
-        "tag": "Throughline",
-        "url": "https://feeds.npr.org/510333/podcast.xml",
-        "desc": "NPR 历史深度纪实（美音 · 优先拉取 NPR 官方逐字稿）",
-    },
-    {
-        "title": "NPR Short Wave",
-        "tag": "Short Wave",
-        "url": "https://feeds.npr.org/510351/podcast.xml",
-        "desc": "NPR 每日 10 分钟趣味科普（美音 · 优先拉取 NPR 官方逐字稿）",
-    },
-    {
+        "group": "BBC",
         "title": "BBC 6 Minute English",
         "tag": "6 Min Eng",
         "url": "https://podcasts.files.bbci.co.uk/p02pc9tn.rss",
         "desc": "BBC 经典 6 分钟英语精听（纯正英音 · 节奏清晰）",
     },
     {
+        "group": "BBC",
         "title": "BBC Learning English from the News",
         "tag": "BBC NewsRev",
         "url": "https://podcasts.files.bbci.co.uk/p05hw4bq.rss",
         "desc": "BBC 新闻英语精讲（原 News Review · 纯正英音）",
     },
     {
+        "group": "BBC",
         "title": "BBC Learning English Conversations",
         "tag": "BBC Conv",
         "url": "https://podcasts.files.bbci.co.uk/p02pc9zn.rss",
         "desc": "BBC 地道英文对话与表达（纯正英音）",
     },
     {
+        "group": "BBC",
         "title": "BBC Global News Podcast",
         "tag": "BBC Global",
         "url": "https://podcasts.files.bbci.co.uk/p02nq0gn.rss",
         "desc": "BBC 全球每日新闻广播（英音 · 常速新闻）",
     },
     {
+        "group": "VOA",
         "title": "VOA Learning English (As It Is)",
         "tag": "VOA AsItIs",
         "url": "https://learningenglish.voanews.com/podcast/?count=20&zoneId=3521",
         "desc": "VOA 慢速标准美音新闻精选（适合精听跟读）",
     },
     {
+        "group": "VOA",
         "title": "VOA Learning English Podcast",
         "tag": "VOA Podcast",
         "url": "https://learningenglish.voanews.com/podcast/?count=20&zoneId=1689",
         "desc": "VOA 英语学习每日新闻播客（标准美音）",
     },
     {
+        "group": "PBS",
         "title": "PBS NewsHour (Segments)",
         "tag": "PBS News",
         "url": "https://www.pbs.org/newshour/feeds/rss/podcasts/segments",
         "desc": "PBS 美式深度新闻单条精选（5–12 分钟/条）",
     },
     {
+        "group": "NYT",
         "title": "The Daily (NYT)",
         "tag": "The Daily",
         "url": "https://feeds.simplecast.com/54nAGcIl",
         "desc": "纽约时报深度新闻每日播客（美音）",
     },
     {
+        "group": "TAL",
         "title": "This American Life",
         "tag": "TAL",
         "url": "https://www.thisamericanlife.org/podcast/rss.xml",
         "desc": "美国纪实故事广播（优先拉取官网官方逐字稿）",
     },
     {
+        "group": "Freakonomics",
         "title": "Freakonomics Radio",
         "tag": "Freakonomics",
         "url": "https://feeds.simplecast.com/Y8lFbOT4",
         "desc": "魔鬼经济学深度访谈播客（美音）",
     },
     {
+        "group": "TED",
         "title": "TED Talks Daily",
         "tag": "TED Daily",
         "url": "https://feeds.feedburner.com/TEDTalks_audio",
         "desc": "TED 每日演讲音频（多元口音 · 思想演讲）",
     },
 ]
+
+_PRESET_BY_URL = {p["url"]: p for p in CURATED_PODCAST_PRESETS}
+
+
+def infer_podcast_group(url: str = "", title: str = "", author: str = "") -> str:
+    """Group podcasts cleanly by publisher / company name (BBC, VOA, PBS, NYT, TED, etc.)."""
+    u = (url or "").strip()
+    if u in _PRESET_BY_URL:
+        return _PRESET_BY_URL[u]["group"]
+    hay = f"{u} {title} {author}".lower()
+    rules = [
+        ("bbc", "BBC"),
+        ("voanews", "VOA"),
+        ("voa ", "VOA"),
+        ("pbs.org", "PBS"),
+        ("newshour", "PBS"),
+        ("nytimes", "NYT"),
+        ("new york times", "NYT"),
+        ("the daily", "NYT"),
+        ("54nagcil", "NYT"),
+        ("thisamericanlife", "TAL"),
+        ("this american life", "TAL"),
+        ("freakonomics", "Freakonomics"),
+        ("tedtalks", "TED"),
+        ("ted talks", "TED"),
+        ("npr.org", "NPR"),
+        ("economist", "Economist"),
+        ("reuters", "Reuters"),
+        ("bloomberg", "Bloomberg"),
+        ("wsj", "WSJ"),
+        ("wall street journal", "WSJ"),
+        ("abc.net.au", "ABC"),
+        ("cbc.ca", "CBC"),
+        ("cnn", "CNN"),
+    ]
+    for needle, grp in rules:
+        if needle in hay:
+            return grp
+    return _make_short_tag(author or title or urlparse(u).netloc, max_len=12)
 
 
 def _local_tag(tag: str) -> str:
@@ -251,7 +278,14 @@ def _pick_best_transcript(candidates: list[tuple[str, str]]) -> tuple[str, str]:
     return candidates[0]
 
 
-def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_title: str = "", custom_tag: str = "") -> tuple[dict, list[dict]]:
+def parse_rss_feed_xml(
+    xml_bytes: bytes,
+    feed_url: str,
+    feed_id: str,
+    custom_title: str = "",
+    custom_tag: str = "",
+    custom_group: str = "",
+) -> tuple[dict, list[dict]]:
     """Parse RSS 2.0 or Atom XML bytes into (feed_meta, episode_items)."""
     # Strip leading BOM / whitespace before XML declaration
     cleaned = xml_bytes.lstrip(b"\xef\xbb\xbf \t\r\n")
@@ -262,6 +296,7 @@ def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_tit
 
     root_tag = _local_tag(root.tag)
     feed_title = ""
+    feed_author = ""
     feed_desc = ""
     feed_link = ""
     feed_image = ""
@@ -275,6 +310,8 @@ def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_tit
             lt = _local_tag(child.tag)
             if lt == "title" and not feed_title:
                 feed_title = (child.text or "").strip()
+            elif lt == "author" and not feed_author and child.text:
+                feed_author = child.text.strip()
             elif lt == "description" and not feed_desc:
                 feed_desc = _strip_html(child.text or "")[:240]
             elif lt == "link" and not feed_link and child.text:
@@ -290,6 +327,7 @@ def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_tit
 
         final_title = custom_title.strip() or feed_title or urlparse(feed_url).netloc
         final_tag = custom_tag.strip() or _make_short_tag(final_title)
+        final_group = custom_group.strip() or infer_podcast_group(feed_url, final_title, feed_author)
 
         for item in channel.findall("item"):
             if len(items) >= MAX_ITEMS_PER_FEED:
@@ -341,6 +379,7 @@ def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_tit
                     "id": ep_id,
                     "source": "podcast",
                     "feed_id": feed_id,
+                    "group": final_group,
                     "title": ep_title or "Untitled Episode",
                     "program": final_title,
                     "program_tag": final_tag,
@@ -361,6 +400,9 @@ def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_tit
             lt = _local_tag(child.tag)
             if lt == "title" and not feed_title:
                 feed_title = (child.text or "").strip()
+            elif lt == "author" and not feed_author:
+                name_el = child.find("name")
+                feed_author = (name_el.text if name_el is not None and name_el.text else (child.text or "")).strip()
             elif lt == "subtitle" and not feed_desc:
                 feed_desc = _strip_html(child.text or "")[:240]
             elif lt == "link" and child.attrib.get("rel", "alternate") == "alternate" and not feed_link:
@@ -370,6 +412,7 @@ def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_tit
 
         final_title = custom_title.strip() or feed_title or urlparse(feed_url).netloc
         final_tag = custom_tag.strip() or _make_short_tag(final_title)
+        final_group = custom_group.strip() or infer_podcast_group(feed_url, final_title, feed_author)
 
         for entry in root:
             if _local_tag(entry.tag) != "entry":
@@ -418,6 +461,7 @@ def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_tit
                     "id": ep_id,
                     "source": "podcast",
                     "feed_id": feed_id,
+                    "group": final_group,
                     "title": ep_title or "Untitled Episode",
                     "program": final_title,
                     "program_tag": final_tag,
@@ -440,6 +484,7 @@ def parse_rss_feed_xml(xml_bytes: bytes, feed_url: str, feed_id: str, custom_tit
     feed_meta = {
         "id": feed_id,
         "url": feed_url,
+        "group": final_group,
         "title": final_title,
         "tag": final_tag,
         "description": feed_desc,
@@ -469,7 +514,15 @@ def list_podcast_feeds(data_dir: Path) -> list[dict]:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         feeds = data.get("feeds", []) if isinstance(data, dict) else []
-        return [f for f in feeds if isinstance(f, dict) and f.get("url")]
+        out = []
+        for f in feeds:
+            if not isinstance(f, dict) or not f.get("url"):
+                continue
+            item = dict(f)
+            if not item.get("group"):
+                item["group"] = infer_podcast_group(item.get("url", ""), item.get("title", ""))
+            out.append(item)
+        return out
     except Exception:
         return []
 
@@ -499,7 +552,13 @@ def _write_podcast_cache(data_dir: Path, cache: dict) -> None:
     tmp.replace(p)
 
 
-def add_podcast_feed(url: str, data_dir: Path, custom_title: str = "", custom_tag: str = "") -> tuple[dict, list[dict]]:
+def add_podcast_feed(
+    url: str,
+    data_dir: Path,
+    custom_title: str = "",
+    custom_tag: str = "",
+    custom_group: str = "",
+) -> tuple[dict, list[dict]]:
     """Fetch, validate, and persist a Podcast RSS subscription."""
     norm_url = _normalize_feed_url(url)
     feed_id = _make_feed_id(norm_url)
@@ -514,6 +573,7 @@ def add_podcast_feed(url: str, data_dir: Path, custom_title: str = "", custom_ta
         feed_id,
         custom_title=custom_title,
         custom_tag=custom_tag,
+        custom_group=custom_group,
     )
     feed_meta["added_at"] = time.time()
 
@@ -575,6 +635,10 @@ def fetch_podcast_catalog(data_dir: Path, force_refresh: bool = False) -> dict:
         )
 
         if is_fresh:
+            grp = feed.get("group") or infer_podcast_group(furl, feed.get("title") or "")
+            for it in entry["items"]:
+                if not it.get("group"):
+                    it["group"] = grp
             all_items.extend(entry["items"])
             continue
 
@@ -588,6 +652,7 @@ def fetch_podcast_catalog(data_dir: Path, force_refresh: bool = False) -> dict:
                 fid,
                 custom_title=feed.get("title") or "",
                 custom_tag=feed.get("tag") or "",
+                custom_group=feed.get("group") or "",
             )
             cache[fid] = {"fetched_at": time.time(), "items": items, "error": ""}
             cache_dirty = True

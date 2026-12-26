@@ -414,7 +414,16 @@ NPR_PROGRAMS = [
     ("fresh-air", "Fresh Air", "Fresh Air"),
 ]
 
+# NPR flagship podcasts folded into the NPR category (fetched via official NPR RSS feeds)
+NPR_PODCAST_FEEDS = [
+    ("up-first", "Up First", "Up First", "https://feeds.npr.org/510318/podcast.xml"),
+    ("planet-money", "Planet Money", "Planet Money", "https://feeds.npr.org/510289/podcast.xml"),
+    ("throughline", "Throughline", "Throughline", "https://feeds.npr.org/510333/podcast.xml"),
+    ("short-wave", "Short Wave", "Short Wave", "https://feeds.npr.org/510351/podcast.xml"),
+]
+
 CATALOG_CACHE_TTL = 1800  # 30 minutes
+CATALOG_SCHEMA_VERSION = 2
 
 
 def _scrape_program_page(slug: str, name: str, tag: str) -> list[dict]:
@@ -486,10 +495,40 @@ def _scrape_program_page(slug: str, name: str, tag: str) -> list[dict]:
     return items
 
 
+def _fetch_npr_podcast_feed(
+    slug: str, name: str, tag: str, rss_url: str, max_items: int = 5
+) -> list[dict]:
+    """Fetch latest episodes from an official NPR podcast RSS feed."""
+    from podcast_fetcher import _make_feed_id, parse_rss_feed_xml
+
+    resp = _npr_get(rss_url, headers=HTTP_HEADERS, timeout=20)
+    if resp.status_code != 200:
+        return []
+    feed_id = _make_feed_id(rss_url)
+    _, raw_items = parse_rss_feed_xml(
+        resp.content,
+        rss_url,
+        feed_id,
+        custom_title=name,
+        custom_tag=tag,
+    )
+    out: list[dict] = []
+    for idx, it in enumerate(raw_items[:max_items]):
+        entry = dict(it)
+        entry["source"] = "podcast"
+        entry["program"] = name
+        entry["program_tag"] = tag
+        entry["program_slug"] = slug
+        # Only the single latest episode appears in "最新"; all recent episodes appear under the show's chip
+        entry["is_latest"] = idx == 0
+        out.append(entry)
+    return out
+
+
 def fetch_npr_catalog(
     data_dir: Path, force_refresh: bool = False
 ) -> dict:
-    """Fetch NPR's latest audio stories with official transcripts across flagship shows."""
+    """Fetch NPR's latest audio stories across flagship radio shows and NPR podcasts."""
     cache_path = data_dir / "_npr_catalog.json"
     now = time.time()
 
@@ -497,14 +536,15 @@ def fetch_npr_catalog(
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
             if (
-                cached.get("items")
+                cached.get("schema_version") == CATALOG_SCHEMA_VERSION
+                and cached.get("items")
                 and now - float(cached.get("fetched_at", 0)) < CATALOG_CACHE_TTL
             ):
                 return cached
         except Exception:
             pass
 
-    # Fetch program pages sequentially (spaced >= 1s apart by _npr_get) to avoid burst traffic
+    # Fetch program pages & NPR podcast RSS sequentially (spaced >= 1s apart by _npr_get)
     items: list[dict] = []
     seen_ids: set[str] = set()
     errors: list[str] = []
@@ -513,6 +553,17 @@ def fetch_npr_catalog(
         try:
             prog_items = _scrape_program_page(slug, name, tag)
             for it in prog_items:
+                if it["id"] not in seen_ids:
+                    seen_ids.add(it["id"])
+                    it["is_latest"] = True
+                    items.append(it)
+        except Exception as exc:
+            errors.append(f"{slug}: {exc}")
+
+    for slug, name, tag, rss_url in NPR_PODCAST_FEEDS:
+        try:
+            pod_items = _fetch_npr_podcast_feed(slug, name, tag, rss_url, max_items=5)
+            for it in pod_items:
                 if it["id"] not in seen_ids:
                     seen_ids.add(it["id"])
                     items.append(it)
@@ -529,6 +580,7 @@ def fetch_npr_catalog(
             pass
 
     payload = {
+        "schema_version": CATALOG_SCHEMA_VERSION,
         "fetched_at": now,
         "count": len(items),
         "items": items,

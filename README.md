@@ -85,8 +85,8 @@ cd prosody-player
 ## 核心功能
 
 1. **多来源内容导入**
-   - **NPR 自动节目单**：左侧可折叠边栏自动抓取 NPR 五大栏目（All Things Considered、Morning Edition、Weekend Edition Sat/Sun、Fresh Air）最新一期有稿音频，支持搜索、筛选与本地缓存管理（悬停右上角红 `✕` 删除）。
-   - **任意播客 RSS 订阅（自动本地 Whisper 识别字幕）**：在侧边栏切到 **「播客 RSS」** 即可粘贴订阅任意标准 RSS / Atom 播客链接，并内置 15 个精选英语新闻/播客一键订阅预设（NPR Up First / Planet Money / Throughline / Short Wave、BBC 6 Minute English / Learning English from the News / Conversations / Global News、VOA Learning English、PBS NewsHour、The Daily、This American Life、Freakonomics Radio、TED Talks Daily）；优先拉取 Podcasting 2.0 官方文稿或 NPR / This American Life 官网逐字稿，无文稿时自动使用本地离线 Whisper（`openai/whisper-small.en`，首次使用自动下载并缓存至 `models/`，无需额外依赖）生成带标点英文字幕并完成韵律对齐。
+   - **NPR 大类自动节目单**：左侧「NPR」页签统一整合 NPR 五大新闻栏目（All Things Considered、Morning Edition、Weekend Edition Sat/Sun、Fresh Air）及四大王牌播客（Up First、Planet Money、Throughline、Short Wave），支持最新一期总览、按子栏目筛选、搜索与本地缓存管理（悬停右上角红 `✕` 删除）。
+   - **播客 RSS 订阅（按机构分组 + 自动本地 Whisper 识别字幕）**：在侧边栏切到 **「播客 RSS」** 即可粘贴订阅任意标准 RSS / Atom 播客链接，并按公司/机构大标签归类筛选（内置 **BBC**、**VOA**、**PBS**、**NYT**、**TAL**、**Freakonomics**、**TED** 等精选一键订阅预设）；优先拉取 Podcasting 2.0 官方文稿或 NPR / This American Life 官网逐字稿，无文稿时自动使用本地离线 Whisper（`openai/whisper-small.en`，首次使用自动下载并缓存至 `models/`，无需额外依赖）生成带标点英文字幕并完成韵律对齐。
    - **YouTube 内嵌视频 + 韵律字幕**：粘贴带英文字幕（人工或自动）的 YouTube 链接，仅下载轻量化音轨做本地对齐与音高分析，画面通过 YouTube IFrame 播放器同步播放（支持小窗 / 中窗 / 大窗 / 隐藏画面，不支持的倍速自动置灰，默认自动关闭 YouTube 内置字幕，遇禁止嵌入视频自动回退本地音轨）。
    - **可选去背景音乐（Demucs 人声分离）**：YouTube 导入与本地上传对话框均提供「整轨去除背景音乐」开关（默认关闭）；开启后可在连续播放时随时一键切换 **「纯人声 / 含背景音」**（YouTube 模式下静音原画面并同步播放纯人声音轨）。关闭时，在已安装 `demucs` 的电脑上，暂停后点击 YouTube 单个单词仍可按需做局部人声分离去 BGM 并缓存（可随时一键开关「单字去 BGM」）。检测到 **NVIDIA CUDA / Apple Silicon MPS** 时启动脚本会自动安装 `demucs`；纯 CPU 机器可用 `.\start.bat --with-demucs`（或 `./start.sh --with-demucs`）按需安装。
    - **本地上传**：支持直接上传本地音频（MP3/WAV/M4A 等）与英文文本。

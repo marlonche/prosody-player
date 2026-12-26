@@ -5995,14 +5995,24 @@
 
   function renderPodcastFilterChips() {
     if (!podcastFilterTabs) return;
-    const validIds = new Set(["all", "cached", ...state.podcastFeeds.map((f) => f.id)]);
+    // Collect unique publisher/company groups in subscription order (BBC, VOA, PBS, NYT, TED, ...)
+    const groups = [];
+    const seen = new Set();
+    state.podcastFeeds.forEach((f) => {
+      const g = (f.group || f.tag || f.title || "播客").trim();
+      if (g && !seen.has(g)) {
+        seen.add(g);
+        groups.push(g);
+      }
+    });
+    const validIds = new Set(["all", "cached", ...groups]);
     if (!validIds.has(state.podcastFilter)) {
       state.podcastFilter = "all";
     }
     const chips = [
       { id: "all", label: "全部" },
       { id: "cached", label: "已下载" },
-      ...state.podcastFeeds.map((f) => ({ id: f.id, label: f.tag || f.title || "播客" })),
+      ...groups.map((g) => ({ id: g, label: g })),
     ];
     podcastFilterTabs.innerHTML = "";
     chips.forEach((c) => {
@@ -6021,7 +6031,7 @@
     podcastFilterTabs.appendChild(addChip);
   }
 
-  async function subscribePodcastFeed(url, customTitle = "", customTag = "") {
+  async function subscribePodcastFeed(url, customTitle = "", customTag = "", customGroup = "") {
     url = (url || "").trim();
     if (!url) {
       showToast("请输入播客 RSS 链接", true);
@@ -6032,14 +6042,14 @@
       const resp = await fetch("/api/podcasts/feeds", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, title: customTitle, tag: customTag }),
+        body: JSON.stringify({ url, title: customTitle, tag: customTag, group: customGroup }),
       });
       const data = await resp.json();
       if (!resp.ok) {
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
       showToast(`已订阅「${data.feed.title}」（拉取到 ${data.item_count} 期）`);
-      state.podcastFilter = data.feed.id;
+      state.podcastFilter = data.feed.group || "all";
       await refreshPodcastCatalog(false);
       if (state.sidebarSource !== "podcast") {
         setSidebarSource("podcast", true);
@@ -6057,7 +6067,6 @@
     try {
       const resp = await fetch(`/api/podcasts/feeds/${encodeURIComponent(feed.id)}`, { method: "DELETE" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      if (state.podcastFilter === feed.id) state.podcastFilter = "all";
       showToast(`已取消订阅「${feed.title}」`);
       await refreshPodcastCatalog(false);
     } catch (err) {
@@ -6069,7 +6078,16 @@
     if (podcastPresetList) {
       const subUrls = new Set(state.podcastFeeds.map((f) => (f.url || "").trim()));
       podcastPresetList.innerHTML = "";
+      let lastGroup = "";
       (state.podcastPresets || []).forEach((preset) => {
+        const grp = preset.group || "其他";
+        if (grp !== lastGroup) {
+          lastGroup = grp;
+          const gh = document.createElement("div");
+          gh.className = "podcast-group-header";
+          gh.textContent = grp;
+          podcastPresetList.appendChild(gh);
+        }
         const isSub = subUrls.has(preset.url);
         const row = document.createElement("div");
         row.className = "podcast-row";
@@ -6085,7 +6103,7 @@
           btn.addEventListener("click", async () => {
             btn.disabled = true;
             btn.textContent = "订阅中…";
-            const ok = await subscribePodcastFeed(preset.url, preset.title, preset.tag || "");
+            const ok = await subscribePodcastFeed(preset.url, preset.title, preset.tag || "", preset.group || "");
             if (!ok) {
               btn.disabled = false;
               btn.textContent = "+ 订阅";
@@ -6101,11 +6119,12 @@
       podcastSubsSection.classList.toggle("hidden", feeds.length === 0);
       podcastSubsList.innerHTML = "";
       feeds.forEach((f) => {
+        const grp = f.group || f.tag || "";
         const row = document.createElement("div");
         row.className = "podcast-row";
         row.innerHTML = `
           <div class="podcast-row-info">
-            <span class="podcast-row-title">${escapeHtml(f.title || f.url)}</span>
+            <span class="podcast-row-title">${grp ? `<span class="podcast-group-pill">${escapeHtml(grp)}</span>` : ""}${escapeHtml(f.title || f.url)}</span>
             <span class="podcast-row-sub">${escapeHtml(f.url)}</span>
           </div>
           <button type="button" class="podcast-row-btn danger">取消订阅</button>
@@ -6131,9 +6150,12 @@
       const pFilter = state.podcastFilter;
       const filtered = state.podcastItems.filter((it) => {
         if (pFilter === "cached" && !it.cached) return false;
-        if (pFilter !== "all" && pFilter !== "cached" && it.feed_id !== pFilter) return false;
+        if (pFilter !== "all" && pFilter !== "cached") {
+          const itemGroup = (it.group || it.program_tag || it.program || "").trim();
+          if (itemGroup !== pFilter && it.feed_id !== pFilter) return false;
+        }
         if (query) {
-          const hay = `${it.title || ""} ${it.program || ""} ${it.date || ""}`.toLowerCase();
+          const hay = `${it.title || ""} ${it.program || ""} ${it.group || ""} ${it.date || ""}`.toLowerCase();
           if (!hay.includes(query)) return false;
         }
         return true;
@@ -6150,13 +6172,22 @@
           const box = document.createElement("div");
           box.className = "podcast-empty-box";
           box.innerHTML = `
-            <p>还没有订阅播客 RSS。粘贴任意播客 RSS 链接，或直接一键订阅下方推荐节目（无官方文稿时自动本地 Whisper 识别英文字幕）：</p>
+            <p>还没有订阅播客 RSS。粘贴任意播客 RSS 链接，或按机构一键订阅下方推荐节目（无官方文稿时自动本地 Whisper 识别英文字幕）：</p>
             <button type="button" class="primary-btn" id="inlineOpenPodModalBtn" style="height:34px;font-size:12.5px;">+ 订阅自定义播客 RSS</button>
             <div class="podcast-quick-list"></div>
           `;
           box.querySelector("#inlineOpenPodModalBtn").addEventListener("click", openPodcastModal);
           const qList = box.querySelector(".podcast-quick-list");
+          let lastGrp = "";
           (state.podcastPresets || []).forEach((preset) => {
+            const grp = preset.group || "其他";
+            if (grp !== lastGrp) {
+              lastGrp = grp;
+              const gh = document.createElement("div");
+              gh.className = "podcast-group-header";
+              gh.textContent = grp;
+              qList.appendChild(gh);
+            }
             const qBtn = document.createElement("button");
             qBtn.type = "button";
             qBtn.className = "podcast-quick-btn";
@@ -6167,7 +6198,7 @@
             qBtn.addEventListener("click", async () => {
               qBtn.disabled = true;
               qBtn.querySelector(".podcast-quick-add").textContent = "拉取中…";
-              await subscribePodcastFeed(preset.url, preset.title, preset.tag || "");
+              await subscribePodcastFeed(preset.url, preset.title, preset.tag || "", preset.group || "");
             });
             qList.appendChild(qBtn);
           });
@@ -6186,10 +6217,11 @@
     const filter = state.catalogFilter;
 
     const filtered = state.catalog.filter((it) => {
-      const isLatest = it.is_latest !== false && it.program_slug !== "cached";
+      const isCatalogEntry = it.program_slug !== "cached";
+      const isLatest = it.is_latest !== false && isCatalogEntry;
       if (filter === "latest" && !isLatest) return false;
       if (filter === "cached" && !it.cached) return false;
-      if (filter !== "latest" && filter !== "cached" && (!isLatest || it.program_tag !== filter)) {
+      if (filter !== "latest" && filter !== "cached" && (!isCatalogEntry || it.program_tag !== filter)) {
         return false;
       }
       if (query) {

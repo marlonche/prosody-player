@@ -335,6 +335,28 @@ html, body {
   flex-direction: column;
   gap: 6px;
 }
+.podcast-group-header {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent-bright);
+  margin-top: 6px;
+  padding-left: 2px;
+}
+.podcast-group-header:first-child {
+  margin-top: 0;
+}
+.podcast-group-pill {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 190, 77, 0.14);
+  color: var(--accent-bright);
+  margin-right: 6px;
+  vertical-align: middle;
+}
 .podcast-row {
   display: flex;
   align-items: center;

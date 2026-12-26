@@ -403,7 +403,8 @@ async def handle_npr_catalog(request: web.Request) -> web.Response:
         seen_ids.add(ep_id)
         item = dict(raw)
         item["cached"] = ep_id in ready_map
-        item["is_latest"] = True
+        if "is_latest" not in item:
+            item["is_latest"] = True
         items.append(item)
 
     # Also include older previously downloaded local, podcast & YouTube episodes (shown under "已下载" tab only)
@@ -625,12 +626,13 @@ async def handle_add_podcast_feed(request: web.Request) -> web.Response:
     url = (payload.get("url") or "").strip()
     custom_title = (payload.get("title") or "").strip()
     custom_tag = (payload.get("tag") or "").strip()
+    custom_group = (payload.get("group") or "").strip()
     if not url:
         return web.json_response({"error": "请填写播客 RSS 链接"}, status=400)
 
     try:
         feed, items = await asyncio.to_thread(
-            add_podcast_feed, url, DATA_DIR, custom_title, custom_tag
+            add_podcast_feed, url, DATA_DIR, custom_title, custom_tag, custom_group
         )
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)
