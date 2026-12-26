@@ -1,0 +1,973 @@
+"""Text-only RSS / Atom article subscription manager, full-text extractor, and edge-tts synthesizer.
+
+Supports subscribing to any standard text RSS 2.0 or Atom feed (news, blogs, Substack, essays):
+- Persists user subscriptions in `data/_articles.json`
+- Caches parsed article catalogs in `data/_article_cache.json` (30-min TTL)
+- Extracts clean full-text paragraphs from RSS `<content:encoded>` or the article webpage
+- Synthesizes broadcast-quality neural English audio via `edge-tts` and saves `audio.mp3`,
+  `transcript.txt`, and `meta.json` ready for `aligner.py` (`wav2vec2` + `Praat`) prosody analysis.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import email.utils
+import hashlib
+import html as html_lib
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Optional
+from urllib.parse import urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+RSS_HEADERS = {
+    "User-Agent": "ProsodyPlayer/1.0 (+local-rss-reader)",
+    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+WEB_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+CATALOG_CACHE_TTL = 1800  # 30 minutes
+MAX_ITEMS_PER_FEED = 25
+MAX_ARTICLE_CHARS = 22000  # ~20 min of speech max to keep synthesis & alignment snappy
+
+DEFAULT_TTS_VOICE = "en-US-AndrewMultilingualNeural"
+
+ARTICLE_TTS_VOICES = [
+    {"id": "en-US-AndrewMultilingualNeural", "label": "美音男声 · Andrew（自然播音）"},
+    {"id": "en-US-AvaMultilingualNeural", "label": "美音女声 · Ava（清晰自然）"},
+    {"id": "en-GB-SoniaNeural", "label": "英音女声 · Sonia（BBC 质感）"},
+    {"id": "en-GB-RyanNeural", "label": "英音男声 · Ryan（沉稳英音）"},
+]
+
+CURATED_ARTICLE_PRESETS = [
+    {
+        "group": "BBC",
+        "title": "BBC News - World",
+        "tag": "BBC World",
+        "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+        "desc": "BBC 国际新闻精选（自动提取全文 · 英式表达）",
+    },
+    {
+        "group": "BBC",
+        "title": "BBC News - Technology",
+        "tag": "BBC Tech",
+        "url": "https://feeds.bbci.co.uk/news/technology/rss.xml",
+        "desc": "BBC 科技新闻报道（自动提取全文）",
+    },
+    {
+        "group": "Guardian",
+        "title": "The Guardian - World",
+        "tag": "Guardian",
+        "url": "https://www.theguardian.com/world/rss",
+        "desc": "卫报国际深度报道（免付费墙全文）",
+    },
+    {
+        "group": "Guardian",
+        "title": "The Guardian - Tech",
+        "tag": "Guardian Tech",
+        "url": "https://www.theguardian.com/uk/technology/rss",
+        "desc": "卫报科技专栏（免付费墙全文）",
+    },
+    {
+        "group": "Ars",
+        "title": "Ars Technica",
+        "tag": "Ars",
+        "url": "https://feeds.arstechnica.com/arstechnica/index",
+        "desc": "硬核科技与科学深度长文（RSS 自带全文）",
+    },
+    {
+        "group": "MIT Tech",
+        "title": "MIT Technology Review",
+        "tag": "MIT Tech",
+        "url": "https://www.technologyreview.com/feed/",
+        "desc": "麻省理工科技评论（前沿 AI 与科技趋势）",
+    },
+    {
+        "group": "TechCrunch",
+        "title": "TechCrunch",
+        "tag": "TechCrunch",
+        "url": "https://techcrunch.com/feed/",
+        "desc": "硅谷创投与科技资讯",
+    },
+    {
+        "group": "Aeon",
+        "title": "Aeon Essays",
+        "tag": "Aeon",
+        "url": "https://aeon.co/feed.rss",
+        "desc": "思想、哲学、心理与科学英文随笔（高级阅读）",
+    },
+    {
+        "group": "NPR",
+        "title": "NPR News",
+        "tag": "NPR Text",
+        "url": "https://feeds.npr.org/1001/rss.xml",
+        "desc": "NPR 图文新闻头条（RSS 自带正文）",
+    },
+    {
+        "group": "NYT",
+        "title": "NYT World",
+        "tag": "NYT",
+        "url": "https://rss.nytimes.com/services/xml/rss/nyt/World.xml",
+        "desc": "纽约时报国际新闻摘要",
+    },
+]
+
+_PRESET_BY_URL = {p["url"]: p for p in CURATED_ARTICLE_PRESETS}
+_SUBS_LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
+
+
+def _local_tag(tag: str) -> str:
+    if "}" in tag:
+        return tag.rsplit("}", 1)[1].lower()
+    return tag.lower()
+
+
+def _normalize_feed_url(url: str) -> str:
+    url = (url or "").strip()
+    if not url:
+        raise ValueError("RSS 链接不能为空")
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    parsed = urlparse(url)
+    if not parsed.netloc or "." not in parsed.netloc:
+        raise ValueError("请输入有效的 RSS / Atom 链接（例如 https://...）")
+    return url
+
+
+def _make_feed_id(url: str) -> str:
+    return "af-" + hashlib.sha1(url.strip().encode("utf-8")).hexdigest()[:10]
+
+
+def _make_article_id(feed_id: str, guid_or_link: str) -> str:
+    return "art-" + hashlib.sha1(f"{feed_id}|{guid_or_link.strip()}".encode("utf-8")).hexdigest()[:12]
+
+
+def _make_short_tag(title: str, max_len: int = 14) -> str:
+    t = re.sub(r"\s+", " ", (title or "").strip())
+    t = re.sub(r"^(?:The)\s+", "", t, flags=re.IGNORECASE).strip() or t
+    if len(t) <= max_len:
+        return t
+    return t[: max_len - 1].rstrip() + "…"
+
+
+def infer_article_group(url: str = "", title: str = "") -> str:
+    u = (url or "").strip()
+    if u in _PRESET_BY_URL:
+        return _PRESET_BY_URL[u]["group"]
+    hay = f"{u} {title}".lower()
+    rules = [
+        ("bbci.co.uk", "BBC"),
+        ("bbc.co", "BBC"),
+        ("theguardian", "Guardian"),
+        ("arstechnica", "Ars"),
+        ("technologyreview", "MIT Tech"),
+        ("techcrunch", "TechCrunch"),
+        ("aeon.co", "Aeon"),
+        ("npr.org", "NPR"),
+        ("nytimes", "NYT"),
+        ("voanews", "VOA"),
+        ("reuters", "Reuters"),
+        ("economist", "Economist"),
+        ("substack", "Substack"),
+        ("theverge", "The Verge"),
+        ("wired.com", "WIRED"),
+        ("bloomberg", "Bloomberg"),
+        ("wsj.com", "WSJ"),
+        ("nature.com", "Nature"),
+        ("sciencedaily", "Science"),
+        ("paulgraham", "Essays"),
+    ]
+    for needle, grp in rules:
+        if needle in hay:
+            return grp
+    host = (urlparse(u).netloc or "").lower().removeprefix("www.").removeprefix("feeds.")
+    base = host.split(".")[0] if host else ""
+    return _make_short_tag(title or base or "RSS", max_len=12)
+
+
+def _parse_pub_date(raw: str) -> str:
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+        if dt is not None:
+            return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    except Exception:
+        pass
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", raw)
+    if m:
+        return m.group(1)
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        return ""
+
+
+def _strip_html_plain(raw: str) -> str:
+    if not raw:
+        return ""
+    txt = re.sub(r"<[^>]+>", " ", raw)
+    txt = html_lib.unescape(txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _http_get_with_retry(url: str, headers: dict, retries: int = 3, timeout: int = 22) -> requests.Response:
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                time.sleep(0.9 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
+def parse_article_feed_xml(
+    xml_bytes: bytes,
+    feed_url: str,
+    feed_id: str,
+    custom_title: str = "",
+    custom_tag: str = "",
+    custom_group: str = "",
+) -> tuple[dict, list[dict]]:
+    """Parse text RSS 2.0 or Atom XML bytes into (feed_meta, article_items)."""
+    cleaned = xml_bytes.lstrip(b"\xef\xbb\xbf \t\r\n")
+    try:
+        root = ET.fromstring(cleaned)
+    except ET.ParseError as exc:
+        raise ValueError(f"无法解析该 RSS/Atom XML：{exc}") from exc
+
+    root_tag = _local_tag(root.tag)
+    feed_title = ""
+    feed_desc = ""
+    feed_link = ""
+    items: list[dict] = []
+
+    if root_tag == "rss" or root.find("channel") is not None:
+        channel = root.find("channel")
+        if channel is None:
+            raise ValueError("无效的 RSS Feed：缺少 <channel> 节点")
+        for child in channel:
+            lt = _local_tag(child.tag)
+            if lt == "title" and not feed_title:
+                feed_title = _strip_html_plain(child.text or "")
+            elif lt == "description" and not feed_desc:
+                feed_desc = _strip_html_plain(child.text or "")[:240]
+            elif lt == "link" and not feed_link and child.text:
+                feed_link = child.text.strip()
+
+        final_title = custom_title.strip() or feed_title or urlparse(feed_url).netloc
+        final_tag = custom_tag.strip() or _make_short_tag(final_title)
+        final_group = custom_group.strip() or infer_article_group(feed_url, final_title)
+
+        for item in channel.findall("item"):
+            if len(items) >= MAX_ITEMS_PER_FEED:
+                break
+            ep_title = ""
+            ep_link = ""
+            ep_guid = ""
+            ep_date = ""
+            ep_desc = ""
+            ep_encoded = ""
+
+            for child in item:
+                lt = _local_tag(child.tag)
+                if lt == "title" and not ep_title:
+                    ep_title = _strip_html_plain(child.text or "")
+                elif lt == "link" and not ep_link and child.text:
+                    ep_link = child.text.strip()
+                elif lt == "guid" and child.text:
+                    ep_guid = child.text.strip()
+                elif lt in ("pubdate", "date", "published", "updated") and not ep_date:
+                    ep_date = _parse_pub_date(child.text or "")
+                elif lt == "description" and not ep_desc and child.text:
+                    ep_desc = child.text.strip()
+                elif lt == "encoded" and child.text:
+                    ep_encoded = child.text.strip()
+
+            if not ep_title and not ep_link:
+                continue
+            art_id = _make_article_id(feed_id, ep_guid or ep_link or ep_title)
+            summary = _strip_html_plain(ep_desc)[:360]
+            content_html = ep_encoded if len(_strip_html_plain(ep_encoded)) > len(summary) else ep_desc
+            items.append(
+                {
+                    "id": art_id,
+                    "source": "article",
+                    "media_type": "article",
+                    "feed_id": feed_id,
+                    "group": final_group,
+                    "title": ep_title or ep_link,
+                    "program": final_title,
+                    "program_tag": final_tag,
+                    "program_slug": feed_id,
+                    "date": ep_date,
+                    "duration": 0,
+                    "article_url": ep_link or feed_link,
+                    "story_url": ep_link or feed_link,
+                    "summary": summary,
+                    "content_html": content_html[:40000],
+                    "has_full_rss": len(_strip_html_plain(content_html).split()) >= 140,
+                }
+            )
+
+    elif root_tag == "feed":
+        for child in root:
+            lt = _local_tag(child.tag)
+            if lt == "title" and not feed_title:
+                feed_title = _strip_html_plain(child.text or "")
+            elif lt == "subtitle" and not feed_desc:
+                feed_desc = _strip_html_plain(child.text or "")[:240]
+            elif lt == "link" and child.attrib.get("rel", "alternate") == "alternate" and not feed_link:
+                feed_link = (child.attrib.get("href") or "").strip()
+
+        final_title = custom_title.strip() or feed_title or urlparse(feed_url).netloc
+        final_tag = custom_tag.strip() or _make_short_tag(final_title)
+        final_group = custom_group.strip() or infer_article_group(feed_url, final_title)
+
+        for entry in root:
+            if _local_tag(entry.tag) != "entry":
+                continue
+            if len(items) >= MAX_ITEMS_PER_FEED:
+                break
+            ep_title = ""
+            ep_link = ""
+            ep_guid = ""
+            ep_date = ""
+            ep_desc = ""
+            ep_content = ""
+
+            for child in entry:
+                lt = _local_tag(child.tag)
+                if lt == "title" and not ep_title:
+                    ep_title = _strip_html_plain(child.text or "")
+                elif lt == "id" and child.text:
+                    ep_guid = child.text.strip()
+                elif lt in ("published", "updated") and not ep_date:
+                    ep_date = _parse_pub_date(child.text or "")
+                elif lt == "link":
+                    rel = (child.attrib.get("rel") or "alternate").lower()
+                    href = (child.attrib.get("href") or "").strip()
+                    if rel == "alternate" and href and not ep_link:
+                        ep_link = href
+                elif lt == "summary" and not ep_desc and child.text:
+                    ep_desc = child.text.strip()
+                elif lt == "content" and child.text:
+                    ep_content = child.text.strip()
+
+            if not ep_title and not ep_link:
+                continue
+            art_id = _make_article_id(feed_id, ep_guid or ep_link or ep_title)
+            summary = _strip_html_plain(ep_desc)[:360]
+            content_html = ep_content if len(_strip_html_plain(ep_content)) > len(summary) else ep_desc
+            items.append(
+                {
+                    "id": art_id,
+                    "source": "article",
+                    "media_type": "article",
+                    "feed_id": feed_id,
+                    "group": final_group,
+                    "title": ep_title or ep_link,
+                    "program": final_title,
+                    "program_tag": final_tag,
+                    "program_slug": feed_id,
+                    "date": ep_date,
+                    "duration": 0,
+                    "article_url": ep_link or feed_link,
+                    "story_url": ep_link or feed_link,
+                    "summary": summary,
+                    "content_html": content_html[:40000],
+                    "has_full_rss": len(_strip_html_plain(content_html).split()) >= 140,
+                }
+            )
+    else:
+        raise ValueError(f"不支持的 Feed 格式（根节点 <{root_tag}>，需要 RSS 或 Atom）")
+
+    if not items:
+        raise ValueError("该 RSS 源中未找到任何文章条目")
+
+    feed_meta = {
+        "id": feed_id,
+        "url": feed_url,
+        "group": final_group,
+        "title": final_title,
+        "tag": final_tag,
+        "description": feed_desc,
+        "link": feed_link,
+        "item_count": len(items),
+    }
+    return feed_meta, items
+
+
+# ---------------------------------------------------------------------------
+# Subscription & Catalog Cache Persistence
+# ---------------------------------------------------------------------------
+
+def _subs_path(data_dir: Path) -> Path:
+    return data_dir / "_articles.json"
+
+
+def _cache_path(data_dir: Path) -> Path:
+    return data_dir / "_article_cache.json"
+
+
+def list_article_feeds(data_dir: Path) -> list[dict]:
+    p = _subs_path(data_dir)
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        feeds = data.get("feeds", []) if isinstance(data, dict) else []
+        out = []
+        for f in feeds:
+            if not isinstance(f, dict) or not f.get("url"):
+                continue
+            item = dict(f)
+            if not item.get("group"):
+                item["group"] = infer_article_group(item.get("url", ""), item.get("title", ""))
+            out.append(item)
+        return out
+    except Exception:
+        return []
+
+
+def _save_article_feeds(data_dir: Path, feeds: list[dict]) -> None:
+    p = _subs_path(data_dir)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"feeds": feeds}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+
+
+def _read_article_cache(data_dir: Path) -> dict:
+    p = _cache_path(data_dir)
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_article_cache(data_dir: Path, cache: dict) -> None:
+    p = _cache_path(data_dir)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+
+
+def add_article_feed(
+    url: str,
+    data_dir: Path,
+    custom_title: str = "",
+    custom_tag: str = "",
+    custom_group: str = "",
+) -> tuple[dict, list[dict]]:
+    norm_url = _normalize_feed_url(url)
+    feed_id = _make_feed_id(norm_url)
+
+    resp = _http_get_with_retry(norm_url, headers=RSS_HEADERS, timeout=22)
+    if resp.status_code != 200:
+        raise RuntimeError(f"拉取文章 RSS 失败（HTTP {resp.status_code}）")
+
+    feed_meta, items = parse_article_feed_xml(
+        resp.content,
+        norm_url,
+        feed_id,
+        custom_title=custom_title,
+        custom_tag=custom_tag,
+        custom_group=custom_group,
+    )
+    feed_meta["added_at"] = time.time()
+
+    with _SUBS_LOCK:
+        feeds = list_article_feeds(data_dir)
+        feeds = [f for f in feeds if f.get("id") != feed_id and f.get("url") != norm_url]
+        feeds.insert(0, feed_meta)
+        _save_article_feeds(data_dir, feeds)
+
+    with _CACHE_LOCK:
+        cache = _read_article_cache(data_dir)
+        cache[feed_id] = {"fetched_at": time.time(), "items": items, "error": ""}
+        _write_article_cache(data_dir, cache)
+
+    return feed_meta, items
+
+
+def remove_article_feed(feed_id: str, data_dir: Path) -> bool:
+    with _SUBS_LOCK:
+        feeds = list_article_feeds(data_dir)
+        new_feeds = [f for f in feeds if f.get("id") != feed_id]
+        if len(new_feeds) == len(feeds):
+            return False
+        _save_article_feeds(data_dir, new_feeds)
+
+    with _CACHE_LOCK:
+        cache = _read_article_cache(data_dir)
+        if feed_id in cache:
+            del cache[feed_id]
+            _write_article_cache(data_dir, cache)
+    return True
+
+
+def fetch_article_catalog(data_dir: Path, force_refresh: bool = False) -> dict:
+    feeds = list_article_feeds(data_dir)
+    if not feeds:
+        return {"fetched_at": time.time(), "feeds": [], "items": [], "errors": []}
+
+    cache = _read_article_cache(data_dir)
+    now = time.time()
+    all_items: list[dict] = []
+    errors: list[str] = []
+    cache_dirty = False
+
+    for feed in feeds:
+        fid = feed["id"]
+        furl = feed["url"]
+        entry = cache.get(fid) if isinstance(cache.get(fid), dict) else None
+        is_fresh = (
+            not force_refresh
+            and entry is not None
+            and isinstance(entry.get("items"), list)
+            and (now - float(entry.get("fetched_at") or 0)) < CATALOG_CACHE_TTL
+        )
+
+        if is_fresh:
+            grp = feed.get("group") or infer_article_group(furl, feed.get("title") or "")
+            for it in entry["items"]:
+                if not it.get("group"):
+                    it["group"] = grp
+            all_items.extend(entry["items"])
+            continue
+
+        try:
+            resp = _http_get_with_retry(furl, headers=RSS_HEADERS, timeout=22)
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}")
+            _, items = parse_article_feed_xml(
+                resp.content,
+                furl,
+                fid,
+                custom_title=feed.get("title") or "",
+                custom_tag=feed.get("tag") or "",
+                custom_group=feed.get("group") or "",
+            )
+            cache[fid] = {"fetched_at": time.time(), "items": items, "error": ""}
+            cache_dirty = True
+            all_items.extend(items)
+        except Exception as exc:
+            errors.append(f"{feed.get('title') or furl}: {exc}")
+            if entry and isinstance(entry.get("items"), list):
+                all_items.extend(entry["items"])
+
+    if cache_dirty:
+        with _CACHE_LOCK:
+            _write_article_cache(data_dir, cache)
+
+    all_items.sort(key=lambda it: it.get("date") or "", reverse=True)
+    return {
+        "fetched_at": time.time(),
+        "feeds": feeds,
+        "items": all_items,
+        "errors": errors,
+    }
+
+
+def lookup_cached_article_item(data_dir: Path, art_id: str) -> dict | None:
+    cache = _read_article_cache(data_dir)
+    for entry in cache.values():
+        if not isinstance(entry, dict):
+            continue
+        for it in entry.get("items") or []:
+            if it.get("id") == art_id:
+                return it
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Full-Article HTML Paragraph Extraction
+# ---------------------------------------------------------------------------
+
+_BOILERPLATE_RE = re.compile(
+    r"^(?:advertisement|subscribe|sign up|follow us|share this|read more|"
+    r"copyright\s*©|all rights reserved|image caption|image source|"
+    r"getty images|related topics|more on this story|cookie|privacy policy|"
+    r"this article originally appeared|continue reading)",
+    re.IGNORECASE,
+)
+
+
+def _extract_paragraphs_from_html_fragment(raw_html: str) -> list[str]:
+    if not raw_html or not raw_html.strip():
+        return []
+    soup = BeautifulSoup(raw_html, "html.parser")
+    for bad in soup.find_all(["script", "style", "noscript", "iframe", "figure", "figcaption", "svg", "nav", "footer", "aside", "form", "button"]):
+        bad.decompose()
+
+    paras: list[str] = []
+    for p in soup.find_all(["p", "li"]):
+        txt = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
+        if len(txt) < 22 or _BOILERPLATE_RE.match(txt):
+            continue
+        if paras and paras[-1] == txt:
+            continue
+        paras.append(txt)
+
+    if not paras:
+        plain = _strip_html_plain(raw_html)
+        if len(plain) >= 20:
+            paras = [plain]
+    return paras
+
+
+def _extract_paragraphs_from_webpage(html_text: str) -> list[str]:
+    soup = BeautifulSoup(html_text, "html.parser")
+    for bad in soup.find_all(["script", "style", "noscript", "iframe", "svg", "nav", "header", "footer", "aside", "form", "button", "figure", "figcaption"]):
+        bad.decompose()
+    for bad in soup.select(
+        "[role='navigation'], [role='complementary'], [role='banner'], [role='contentinfo'], "
+        ".related, .newsletter, .advertisement, .ad, .share, .comments, .promo, .byline, .caption"
+    ):
+        bad.decompose()
+
+    # Site-friendly priority containers -> generic <article> -> <main> -> densest container
+    selectors = [
+        "[data-component='text-block']",
+        ".article-body-commercial-selector",
+        "[itemprop='articleBody']",
+        "article",
+        "main",
+    ]
+    best_paras: list[str] = []
+
+    # BBC News uses multiple `[data-component='text-block']` blocks
+    bbc_blocks = soup.select("[data-component='text-block'] p")
+    if len(bbc_blocks) >= 3:
+        cand = []
+        for p in bbc_blocks:
+            txt = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
+            if len(txt) >= 22 and not _BOILERPLATE_RE.match(txt):
+                cand.append(txt)
+        if len(" ".join(cand).split()) >= 70:
+            return cand
+
+    for sel in selectors[1:]:
+        container = soup.select_one(sel)
+        if container is None:
+            continue
+        cand = []
+        for p in container.find_all("p"):
+            txt = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
+            if len(txt) < 25 or _BOILERPLATE_RE.match(txt):
+                continue
+            if cand and cand[-1] == txt:
+                continue
+            cand.append(txt)
+        if len(" ".join(cand).split()) > len(" ".join(best_paras).split()):
+            best_paras = cand
+
+    if len(" ".join(best_paras).split()) >= 70:
+        return best_paras
+
+    # Fallback: all clean <p> tags in body
+    body = soup.body or soup
+    fallback = []
+    for p in body.find_all("p"):
+        txt = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
+        if len(txt) < 35 or _BOILERPLATE_RE.match(txt):
+            continue
+        if fallback and fallback[-1] == txt:
+            continue
+        fallback.append(txt)
+    return fallback if len(" ".join(fallback).split()) > len(" ".join(best_paras).split()) else best_paras
+
+
+def extract_article_turns(
+    article: dict,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> list[dict]:
+    """Extract clean English paragraphs from RSS full text or article webpage."""
+    title = (article.get("title") or "").strip()
+    content_html = (article.get("content_html") or "").strip()
+    summary = (article.get("summary") or "").strip()
+    article_url = (article.get("article_url") or article.get("story_url") or "").strip()
+
+    rss_paras = _extract_paragraphs_from_html_fragment(content_html)
+    rss_words = len(" ".join(rss_paras).split())
+    paras = rss_paras
+
+    if rss_words < 140 and article_url:
+        try:
+            if progress_cb:
+                progress_cb("正在抓取文章正文...", 0.06)
+            resp = _http_get_with_retry(article_url, headers=WEB_HEADERS, retries=2, timeout=18)
+            if resp.status_code == 200 and resp.text:
+                web_paras = _extract_paragraphs_from_webpage(resp.text)
+                if len(" ".join(web_paras).split()) > max(rss_words, 50):
+                    paras = web_paras
+        except Exception:
+            pass
+
+    if not paras and summary:
+        paras = [summary]
+
+    # Prepend headline so listener hears the title clearly at the start
+    if title:
+        clean_title = title if title[-1] in ".!?" else title + "."
+        if not paras or not paras[0].lower().startswith(title[:28].lower()):
+            paras = [clean_title] + paras
+
+    # Trim to MAX_ARTICLE_CHARS on paragraph boundaries
+    trimmed: list[str] = []
+    acc_chars = 0
+    for p in paras:
+        clean = re.sub(r"\s+", " ", p).strip()
+        if not clean:
+            continue
+        if trimmed and acc_chars + len(clean) > MAX_ARTICLE_CHARS:
+            break
+        trimmed.append(clean)
+        acc_chars += len(clean)
+
+    if not trimmed:
+        raise ValueError("未能从该 RSS 文章提取到有效英文正文")
+
+    return [
+        {"speaker": "", "text": p, "spoken_text": p, "is_cue": False}
+        for p in trimmed
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Neural TTS Synthesis via `edge-tts`
+# ---------------------------------------------------------------------------
+
+def _find_ffmpeg() -> str:
+    sys_ff = shutil.which("ffmpeg")
+    if sys_ff:
+        return sys_ff
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception as exc:
+        raise RuntimeError("未找到 ffmpeg，无法拼接合成音频") from exc
+
+
+def _batch_turns_for_tts(turns: list[dict], max_chars: int = 1200) -> list[str]:
+    batches: list[str] = []
+    cur: list[str] = []
+    cur_len = 0
+    for t in turns:
+        txt = (t.get("spoken_text") or t.get("text") or "").strip()
+        if not txt:
+            continue
+        if cur and cur_len + len(txt) > max_chars:
+            batches.append("\n\n".join(cur))
+            cur = [txt]
+            cur_len = len(txt)
+        else:
+            cur.append(txt)
+            cur_len += len(txt)
+    if cur:
+        batches.append("\n\n".join(cur))
+    return batches
+
+
+async def _synthesize_batches_async(
+    batches: list[str],
+    voice: str,
+    part_paths: list[Path],
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> None:
+    import edge_tts
+
+    total = max(1, len(batches))
+    sem = asyncio.Semaphore(3)
+    done_count = 0
+
+    async def synth_one(idx: int, text: str, out_path: Path) -> None:
+        nonlocal done_count
+        async with sem:
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                try:
+                    comm = edge_tts.Communicate(text, voice=voice)
+                    await comm.save(str(out_path))
+                    if out_path.exists() and out_path.stat().st_size > 1000:
+                        last_exc = None
+                        break
+                    raise RuntimeError("合成返回空音频")
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < 2:
+                        await asyncio.sleep(1.0 * (attempt + 1))
+            if last_exc is not None:
+                raise RuntimeError(f"神经语音合成失败：{last_exc}") from last_exc
+            done_count += 1
+            if progress_cb:
+                frac = 0.12 + 0.32 * (done_count / total)
+                pct = int(round((done_count / total) * 100))
+                progress_cb(f"正在神经语音朗读合成 ({pct}% · {done_count}/{total})...", frac)
+
+    await asyncio.gather(*(synth_one(i, txt, p) for i, (txt, p) in enumerate(zip(batches, part_paths))))
+
+
+def synthesize_article_audio(
+    turns: list[dict],
+    out_mp3: Path,
+    voice: str = DEFAULT_TTS_VOICE,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> None:
+    valid_ids = {v["id"] for v in ARTICLE_TTS_VOICES}
+    if voice not in valid_ids:
+        voice = DEFAULT_TTS_VOICE
+
+    batches = _batch_turns_for_tts(turns)
+    if not batches:
+        raise ValueError("文章正文为空，无法合成音频")
+
+    if progress_cb:
+        progress_cb(f"正在调用神经语音合成 ({voice})...", 0.12)
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_dir = Path(td)
+        parts = [tmp_dir / f"part_{i:03d}.mp3" for i in range(len(batches))]
+
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(
+                _synthesize_batches_async(batches, voice, parts, progress_cb=progress_cb)
+            )
+        finally:
+            loop.close()
+
+        tmp_out = out_mp3.with_name(f".{out_mp3.stem}_tmp.mp3")
+        if len(parts) == 1:
+            shutil.copy2(parts[0], tmp_out)
+        else:
+            ffmpeg_bin = _find_ffmpeg()
+            list_file = tmp_dir / "concat.txt"
+            list_file.write_text(
+                "\n".join(f"file '{p.as_posix()}'" for p in parts),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(list_file),
+                    "-c",
+                    "copy",
+                    "-f",
+                    "mp3",
+                    str(tmp_out),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if proc.returncode != 0 or not tmp_out.exists() or tmp_out.stat().st_size < 2000:
+                subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-f",
+                        "concat",
+                        "-safe",
+                        "0",
+                        "-i",
+                        str(list_file),
+                        "-c:a",
+                        "libmp3lame",
+                        "-q:a",
+                        "4",
+                        "-f",
+                        "mp3",
+                        str(tmp_out),
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    check=True,
+                )
+        tmp_out.replace(out_mp3)
+
+
+def fetch_article_episode(
+    article: dict,
+    data_dir: Path,
+    voice: str = DEFAULT_TTS_VOICE,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> dict:
+    """Extract full article text, synthesize neural speech MP3, and write meta.json."""
+    ep_id = (article.get("id") or "").strip()
+    if not ep_id:
+        raise ValueError("缺少文章 ID")
+
+    # Fill content_html from local RSS cache if caller only sent summary/URL
+    if not article.get("content_html"):
+        cached = lookup_cached_article_item(data_dir, ep_id)
+        if cached and cached.get("content_html"):
+            article = {**cached, **article, "content_html": cached["content_html"]}
+
+    ep_dir = data_dir / ep_id
+    ep_dir.mkdir(parents=True, exist_ok=True)
+
+    turns = extract_article_turns(article, progress_cb=progress_cb)
+    audio_path = ep_dir / "audio.mp3"
+    synthesize_article_audio(turns, audio_path, voice=voice, progress_cb=progress_cb)
+
+    (ep_dir / "transcript.txt").write_text(
+        "\n\n".join(t["text"] for t in turns),
+        encoding="utf-8",
+    )
+
+    episode_meta = {
+        "id": ep_id,
+        "media_type": "article",
+        "title": (article.get("title") or ep_id).strip(),
+        "show": (article.get("program") or article.get("show") or "Article").strip(),
+        "program_tag": (article.get("program_tag") or "").strip(),
+        "feed_id": (article.get("feed_id") or "").strip(),
+        "group": (article.get("group") or "").strip(),
+        "date": (article.get("date") or "").strip(),
+        "duration": None,
+        "source_url": (article.get("article_url") or article.get("story_url") or "").strip(),
+        "audio_file": "audio.mp3",
+        "tts_voice": voice,
+        "turn_count": len(turns),
+        "turns": turns,
+    }
+    (ep_dir / "meta.json").write_text(
+        json.dumps(episode_meta, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return episode_meta

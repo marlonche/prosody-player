@@ -30,6 +30,7 @@
   const catalogSearch = $("catalogSearch");
   const catalogFilterTabs = $("catalogFilterTabs");
   const podcastFilterTabs = $("podcastFilterTabs");
+  const articleFilterTabs = $("articleFilterTabs");
   const catalogList = $("catalogList");
 
   const podcastModal = $("podcastModal");
@@ -41,6 +42,17 @@
   const podcastSubsSection = $("podcastSubsSection");
   const podcastSubsCount = $("podcastSubsCount");
   const podcastSubsList = $("podcastSubsList");
+
+  const articleModal = $("articleModal");
+  const articleForm = $("articleForm");
+  const articleUrlInput = $("articleUrlInput");
+  const articleTitleInput = $("articleTitleInput");
+  const articleVoiceSelect = $("articleVoiceSelect");
+  const articleSubmitBtn = $("articleSubmitBtn");
+  const articlePresetList = $("articlePresetList");
+  const articleSubsSection = $("articleSubsSection");
+  const articleSubsCount = $("articleSubsCount");
+  const articleSubsList = $("articleSubsList");
 
   const jobBanner = $("jobBanner");
   const jobMessage = $("jobMessage");
@@ -169,12 +181,19 @@
     catalog: [],
     catalogFetching: false,
     catalogFilter: "latest",
-    sidebarSource: "npr", // "npr" | "podcast"
+    sidebarSource: "npr", // "npr" | "podcast" | "article"
     podcastFeeds: [],
     podcastPresets: [],
     podcastItems: [],
     podcastFetching: false,
-    podcastFilter: "all", // "all" | "cached" | <feed_id>
+    podcastFilter: "all", // "all" | "cached" | <group>
+    articleFeeds: [],
+    articlePresets: [],
+    articleVoices: [],
+    articleItems: [],
+    articleFetching: false,
+    articleFilter: "all", // "all" | "cached" | <group>
+    articleTtsVoice: "en-US-AndrewMultilingualNeural",
     sidebarCollapsed: false,
     loadingEpisodeId: null,
     episode: null, // full prosody.json
@@ -5974,7 +5993,7 @@
   }
 
   function setSidebarSource(source, persist = true) {
-    if (source !== "npr" && source !== "podcast") source = "npr";
+    if (!["npr", "podcast", "article"].includes(source)) source = "npr";
     state.sidebarSource = source;
     if (sidebarSourceTabs) {
       sidebarSourceTabs.querySelectorAll(".source-tab").forEach((btn) => {
@@ -5983,15 +6002,231 @@
     }
     if (catalogFilterTabs) catalogFilterTabs.classList.toggle("hidden", source !== "npr");
     if (podcastFilterTabs) podcastFilterTabs.classList.toggle("hidden", source !== "podcast");
-    if (addPodcastBtn) addPodcastBtn.classList.toggle("hidden", source !== "podcast");
+    if (articleFilterTabs) articleFilterTabs.classList.toggle("hidden", source !== "article");
+    if (addPodcastBtn) {
+      addPodcastBtn.classList.toggle("hidden", source === "npr");
+      addPodcastBtn.title = source === "article" ? "订阅 / 管理文章 RSS" : "订阅 / 管理播客 RSS";
+    }
     if (source === "podcast") {
       renderPodcastFilterChips();
       if (!state.podcastFeeds.length && !state.podcastPresets.length && !state.podcastFetching) {
         refreshPodcastCatalog(false);
       }
+    } else if (source === "article") {
+      renderArticleFilterChips();
+      if (!state.articleFeeds.length && !state.articlePresets.length && !state.articleFetching) {
+        refreshArticleCatalog(false);
+      }
     }
     renderCatalogSidebar();
     if (persist) saveSettings();
+  }
+
+  async function refreshArticleCatalog(forceRefresh = false) {
+    state.articleFetching = true;
+    if (state.sidebarSource === "article") {
+      refreshCatalogBtn.classList.add("spinning");
+      renderCatalogSidebar();
+    }
+    try {
+      const qs = forceRefresh ? "?refresh=1" : "";
+      const resp = await fetch(`/api/articles/catalog${qs}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      state.articleFeeds = data.feeds || [];
+      if (Array.isArray(data.presets) && data.presets.length) {
+        state.articlePresets = data.presets;
+      }
+      if (Array.isArray(data.voices) && data.voices.length) {
+        state.articleVoices = data.voices;
+        syncArticleVoiceSelect();
+      }
+      state.articleItems = data.items || [];
+      state.articleFetching = false;
+      renderArticleFilterChips();
+      renderArticleModalLists();
+      renderCatalogSidebar();
+      if (forceRefresh) {
+        const errHint = data.errors && data.errors.length ? `（${data.errors.length} 个源暂不可达）` : "";
+        showToast(`已刷新 ${state.articleItems.length} 篇 RSS 文章${errHint}`);
+      }
+      return state.articleItems;
+    } catch (err) {
+      console.error("Failed to fetch article catalog:", err);
+      state.articleFetching = false;
+      renderCatalogSidebar();
+      if (forceRefresh) {
+        showToast("刷新文章列表失败: " + err.message, true);
+      }
+      return state.articleItems;
+    } finally {
+      state.articleFetching = false;
+      if (state.sidebarSource === "article") {
+        refreshCatalogBtn.classList.remove("spinning");
+      }
+    }
+  }
+
+  function syncArticleVoiceSelect() {
+    if (!articleVoiceSelect) return;
+    if (state.articleVoices && state.articleVoices.length) {
+      articleVoiceSelect.innerHTML = state.articleVoices
+        .map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`)
+        .join("");
+    }
+    if (state.articleTtsVoice) {
+      articleVoiceSelect.value = state.articleTtsVoice;
+    }
+  }
+
+  function renderArticleFilterChips() {
+    if (!articleFilterTabs) return;
+    const groups = [];
+    const seen = new Set();
+    state.articleFeeds.forEach((f) => {
+      const g = (f.group || f.tag || f.title || "文章").trim();
+      if (g && !seen.has(g)) {
+        seen.add(g);
+        groups.push(g);
+      }
+    });
+    const validIds = new Set(["all", "cached", ...groups]);
+    if (!validIds.has(state.articleFilter)) {
+      state.articleFilter = "all";
+    }
+    const chips = [
+      { id: "all", label: "全部" },
+      { id: "cached", label: "已下载" },
+      ...groups.map((g) => ({ id: g, label: g })),
+    ];
+    articleFilterTabs.innerHTML = "";
+    chips.forEach((c) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `filter-chip${state.articleFilter === c.id ? " active" : ""}`;
+      btn.dataset.afilter = c.id;
+      btn.textContent = c.label;
+      articleFilterTabs.appendChild(btn);
+    });
+    const addChip = document.createElement("button");
+    addChip.type = "button";
+    addChip.className = "filter-chip add-rss-chip";
+    addChip.dataset.aaction = "add";
+    addChip.textContent = "+ 订阅 RSS";
+    articleFilterTabs.appendChild(addChip);
+  }
+
+  async function subscribeArticleFeed(url, customTitle = "", customTag = "", customGroup = "") {
+    url = (url || "").trim();
+    if (!url) {
+      showToast("请输入文章 RSS 链接", true);
+      return false;
+    }
+    showToast("正在验证并拉取文章 RSS…");
+    try {
+      const resp = await fetch("/api/articles/feeds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, title: customTitle, tag: customTag, group: customGroup }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      showToast(`已订阅「${data.feed.title}」（拉取到 ${data.item_count} 篇）`);
+      state.articleFilter = data.feed.group || "all";
+      await refreshArticleCatalog(false);
+      if (state.sidebarSource !== "article") {
+        setSidebarSource("article", true);
+      }
+      return true;
+    } catch (err) {
+      showToast(err.message || "订阅失败", true);
+      return false;
+    }
+  }
+
+  async function unsubscribeArticleFeed(feed) {
+    if (!feed || !feed.id) return;
+    if (!confirm(`确定取消订阅「${feed.title}」吗？（已合成到本地的文章音频会保留）`)) return;
+    try {
+      const resp = await fetch(`/api/articles/feeds/${encodeURIComponent(feed.id)}`, { method: "DELETE" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      showToast(`已取消订阅「${feed.title}」`);
+      await refreshArticleCatalog(false);
+    } catch (err) {
+      showToast("取消订阅失败: " + err.message, true);
+    }
+  }
+
+  function renderArticleModalLists() {
+    syncArticleVoiceSelect();
+    if (articlePresetList) {
+      const subUrls = new Set(state.articleFeeds.map((f) => (f.url || "").trim()));
+      articlePresetList.innerHTML = "";
+      let lastGroup = "";
+      (state.articlePresets || []).forEach((preset) => {
+        const grp = preset.group || "其他";
+        if (grp !== lastGroup) {
+          lastGroup = grp;
+          const gh = document.createElement("div");
+          gh.className = "podcast-group-header";
+          gh.textContent = grp;
+          articlePresetList.appendChild(gh);
+        }
+        const isSub = subUrls.has(preset.url);
+        const row = document.createElement("div");
+        row.className = "podcast-row";
+        row.innerHTML = `
+          <div class="podcast-row-info">
+            <span class="podcast-row-title">${escapeHtml(preset.title)}</span>
+            <span class="podcast-row-sub">${escapeHtml(preset.desc || preset.url)}</span>
+          </div>
+          <button type="button" class="podcast-row-btn" ${isSub ? "disabled" : ""}>${isSub ? "✓ 已订阅" : "+ 订阅"}</button>
+        `;
+        const btn = row.querySelector("button");
+        if (btn && !isSub) {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            btn.textContent = "订阅中…";
+            const ok = await subscribeArticleFeed(preset.url, preset.title, preset.tag || "", preset.group || "");
+            if (!ok) {
+              btn.disabled = false;
+              btn.textContent = "+ 订阅";
+            }
+          });
+        }
+        articlePresetList.appendChild(row);
+      });
+    }
+
+    if (articleSubsSection && articleSubsList) {
+      const feeds = state.articleFeeds || [];
+      articleSubsSection.classList.toggle("hidden", feeds.length === 0);
+      if (articleSubsCount) articleSubsCount.textContent = String(feeds.length);
+      articleSubsList.innerHTML = "";
+      feeds.forEach((f) => {
+        const grp = f.group || f.tag || "";
+        const row = document.createElement("div");
+        row.className = "podcast-row";
+        row.innerHTML = `
+          <div class="podcast-row-info">
+            <span class="podcast-row-title">${grp ? `<span class="podcast-group-pill">${escapeHtml(grp)}</span>` : ""}${escapeHtml(f.title || f.url)}</span>
+            <span class="podcast-row-sub">${escapeHtml(f.url)}</span>
+          </div>
+          <button type="button" class="podcast-row-btn danger">取消订阅</button>
+        `;
+        row.querySelector("button").addEventListener("click", () => unsubscribeArticleFeed(f));
+        articleSubsList.appendChild(row);
+      });
+    }
+  }
+
+  function openArticleModal() {
+    closeAllOverlays();
+    renderArticleModalLists();
+    if (articleModal) articleModal.classList.remove("hidden");
+    if (articleUrlInput) setTimeout(() => articleUrlInput.focus(), 40);
   }
 
   function renderPodcastFilterChips() {
@@ -6147,6 +6382,75 @@
   function renderCatalogSidebar() {
     const query = (catalogSearch.value || "").trim().toLowerCase();
     const isPodTab = state.sidebarSource === "podcast";
+    const isArtTab = state.sidebarSource === "article";
+
+    if (isArtTab) {
+      const aFilter = state.articleFilter;
+      const filtered = state.articleItems.filter((it) => {
+        if (aFilter === "cached" && !it.cached) return false;
+        if (aFilter !== "all" && aFilter !== "cached") {
+          const itemGroup = (it.group || it.program_tag || it.program || "").trim();
+          if (itemGroup !== aFilter && it.feed_id !== aFilter) return false;
+        }
+        if (query) {
+          const hay = `${it.title || ""} ${it.program || ""} ${it.group || ""} ${it.date || ""}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+
+      catalogCountBadge.textContent = String(filtered.length);
+
+      if (!filtered.length) {
+        if (state.articleFetching && aFilter !== "cached") {
+          catalogList.innerHTML = `<div class="catalog-loading">正在拉取订阅的文章 RSS…</div>`;
+          return;
+        }
+        if (!state.articleFeeds.length && aFilter !== "cached") {
+          const box = document.createElement("div");
+          box.className = "podcast-empty-box";
+          box.innerHTML = `
+            <p>还没有订阅纯文本文章 RSS。粘贴任意英文新闻/博客/Substack RSS，或一键订阅下方推荐源（点击文章自动神经语音合成朗读并做韵律对齐）：</p>
+            <button type="button" class="primary-btn" id="inlineOpenArtModalBtn" style="height:34px;font-size:12.5px;">+ 订阅自定义文章 RSS</button>
+            <div class="podcast-quick-list"></div>
+          `;
+          box.querySelector("#inlineOpenArtModalBtn").addEventListener("click", openArticleModal);
+          const qList = box.querySelector(".podcast-quick-list");
+          let lastGrp = "";
+          (state.articlePresets || []).forEach((preset) => {
+            const grp = preset.group || "其他";
+            if (grp !== lastGrp) {
+              lastGrp = grp;
+              const gh = document.createElement("div");
+              gh.className = "podcast-group-header";
+              gh.textContent = grp;
+              qList.appendChild(gh);
+            }
+            const qBtn = document.createElement("button");
+            qBtn.type = "button";
+            qBtn.className = "podcast-quick-btn";
+            qBtn.innerHTML = `
+              <div><strong>${escapeHtml(preset.title)}</strong><small>${escapeHtml(preset.desc || "")}</small></div>
+              <span class="podcast-quick-add">+ 订阅</span>
+            `;
+            qBtn.addEventListener("click", async () => {
+              qBtn.disabled = true;
+              qBtn.querySelector(".podcast-quick-add").textContent = "拉取中…";
+              await subscribeArticleFeed(preset.url, preset.title, preset.tag || "", preset.group || "");
+            });
+            qList.appendChild(qBtn);
+          });
+          catalogList.innerHTML = "";
+          catalogList.appendChild(box);
+          return;
+        }
+        catalogList.innerHTML = `<div class="catalog-loading">${aFilter === "cached" ? "暂无已合成的文章" : "没有匹配的 RSS 文章"}</div>`;
+        return;
+      }
+
+      renderSidebarEpisodeCards(filtered, "article");
+      return;
+    }
 
     if (isPodTab) {
       const pFilter = state.podcastFilter;
@@ -6212,7 +6516,7 @@
         return;
       }
 
-      renderSidebarEpisodeCards(filtered, true);
+      renderSidebarEpisodeCards(filtered, "podcast");
       return;
     }
 
@@ -6246,10 +6550,12 @@
       return;
     }
 
-    renderSidebarEpisodeCards(filtered, false);
+    renderSidebarEpisodeCards(filtered, "npr");
   }
 
-  function renderSidebarEpisodeCards(filtered, isPodcastMode) {
+  function renderSidebarEpisodeCards(filtered, modeKind) {
+    const isPodcastMode = modeKind === "podcast";
+    const isArticleMode = modeKind === "article";
     catalogList.innerHTML = "";
     const frag = document.createDocumentFragment();
 
@@ -6268,6 +6574,8 @@
         badgeHtml = `<span class="cat-badge playing">当前</span>`;
       } else if (it.cached) {
         badgeHtml = `<span class="cat-badge cached">✓ 已下载</span>`;
+      } else if (isArticleMode) {
+        badgeHtml = `<span class="cat-tr-tag is-tts" title="点击后自动提取正文并用神经语音合成朗读">语音合成</span>`;
       } else if (isPodcastMode) {
         badgeHtml = it.has_transcript
           ? `<span class="cat-tr-tag is-official" title="该播客提供官方文稿">官方稿</span>`
@@ -6352,6 +6660,13 @@
                 state.podcastItems = state.podcastItems.filter((x) => x.id !== it.id);
               }
             }
+            const artMatch = state.articleItems.find((x) => x.id === it.id);
+            if (artMatch) {
+              artMatch.cached = false;
+              if (artMatch.program_slug === "cached") {
+                state.articleItems = state.articleItems.filter((x) => x.id !== it.id);
+              }
+            }
             renderCatalogSidebar();
             showToast(`已删除「${it.title}」`);
           } catch (err) {
@@ -6381,12 +6696,64 @@
       return;
     }
 
+    if (item.source === "article" || String(item.id || "").startsWith("art-")) {
+      await startImportArticle(item, { autoPlay: true });
+      return;
+    }
+
     if (item.source === "podcast" || String(item.id || "").startsWith("pod-")) {
       await startImportPodcast(item, { autoPlay: true });
       return;
     }
 
     await startImportUrl(item.transcript_url, item.id, { autoPlay: true });
+  }
+
+  async function startImportArticle(item, opts = {}) {
+    if (!item || !item.id) return;
+    state.loadingEpisodeId = item.id;
+    renderCatalogSidebar();
+    showJobProgress("正在提取文章正文并调用神经语音合成...", 0.02);
+
+    try {
+      const resp = await fetch("/api/import/article", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          episode_id: item.id,
+          title: item.title,
+          program: item.program,
+          program_tag: item.program_tag,
+          feed_id: item.feed_id,
+          group: item.group,
+          date: item.date,
+          article_url: item.article_url || item.story_url || "",
+          story_url: item.story_url || item.article_url || "",
+          summary: item.summary || "",
+          voice: state.articleTtsVoice || "en-US-AndrewMultilingualNeural",
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      if (data.cached) {
+        state.loadingEpisodeId = null;
+        hideJobProgress();
+        item.cached = true;
+        renderCatalogSidebar();
+        await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+        return;
+      }
+      state.loadingEpisodeId = data.episode_id;
+      renderCatalogSidebar();
+      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+    } catch (err) {
+      state.loadingEpisodeId = null;
+      renderCatalogSidebar();
+      hideJobProgress();
+      showToast(err.message || "文章合成失败", true);
+    }
   }
 
   async function startImportPodcast(item, opts = {}) {
@@ -6582,18 +6949,23 @@
 
       epTitle.textContent = data.title || epId;
       const isPod = Boolean(data.media_type === "podcast" || String(epId).startsWith("pod-"));
+      const isArt = Boolean(data.media_type === "article" || String(epId).startsWith("art-"));
       epDateBadge.textContent = isYt
         ? `YouTube${data.date ? " · " + data.date : ""}`
         : isPod
           ? `${data.show || "Podcast"}${data.date ? " · " + data.date : ""}`
-          : data.date || data.show || "LOCAL";
+          : isArt
+            ? `${data.show || "文章"}${data.date ? " · " + data.date : ""}`
+            : data.date || data.show || "LOCAL";
       downloadAudioLink.href = `/api/episodes/${encodeURIComponent(epId)}/audio`;
       downloadAudioLink.textContent = isYt ? "下载音轨" : "下载音频";
       downloadAudioLink.setAttribute("download", isYt ? `${epId}.m4a` : `${epId}.mp3`);
       downloadTextLink.href = `/api/episodes/${encodeURIComponent(epId)}/transcript`;
       if (data.source_url) {
         sourceNprLink.href = data.source_url;
-        sourceNprLink.textContent = isYt ? "YouTube 原页 ↗" : (isPod ? "播客原页 ↗" : "NPR 原页 ↗");
+        sourceNprLink.textContent = isYt
+          ? "YouTube 原页 ↗"
+          : (isPod ? "播客原页 ↗" : (isArt ? "原文网页 ↗" : "NPR 原页 ↗"));
         sourceNprLink.classList.remove("hidden");
       } else {
         sourceNprLink.classList.add("hidden");
@@ -6763,8 +7135,12 @@
           showToast("下载与韵律解析完成！");
           const found = state.catalog.find((x) => x.id === job.episode_id);
           const foundPod = state.podcastItems.find((x) => x.id === job.episode_id);
+          const foundArt = state.articleItems.find((x) => x.id === job.episode_id);
           if (foundPod) {
             foundPod.cached = true;
+          }
+          if (foundArt) {
+            foundArt.cached = true;
           }
           if (found) {
             found.cached = true;
@@ -6774,7 +7150,7 @@
             if (newItem && !state.catalog.some((x) => x.id === newItem.id)) {
               state.catalog.unshift(newItem);
               renderCatalogSidebar();
-            } else if (!foundPod) {
+            } else if (!foundPod && !foundArt) {
               await refreshCatalog(false);
             }
           }
@@ -6817,6 +7193,7 @@
     uploadModal.classList.add("hidden");
     if (youtubeModal) youtubeModal.classList.add("hidden");
     if (podcastModal) podcastModal.classList.add("hidden");
+    if (articleModal) articleModal.classList.add("hidden");
     drawerBackdrop.classList.add("hidden");
   }
 
@@ -7147,6 +7524,8 @@
       sidebarSource: state.sidebarSource,
       catalogFilter: state.catalogFilter,
       podcastFilter: state.podcastFilter,
+      articleFilter: state.articleFilter,
+      articleTtsVoice: state.articleTtsVoice,
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
       updatedAt: Date.now(),
     };
@@ -7278,7 +7657,16 @@
       state.podcastFilter = cfg.podcastFilter;
     }
 
-    if (cfg.sidebarSource === "npr" || cfg.sidebarSource === "podcast") {
+    if (typeof cfg.articleFilter === "string" && cfg.articleFilter) {
+      state.articleFilter = cfg.articleFilter;
+    }
+
+    if (typeof cfg.articleTtsVoice === "string" && cfg.articleTtsVoice.trim()) {
+      state.articleTtsVoice = cfg.articleTtsVoice.trim();
+      syncArticleVoiceSelect();
+    }
+
+    if (cfg.sidebarSource === "npr" || cfg.sidebarSource === "podcast" || cfg.sidebarSource === "article") {
       setSidebarSource(cfg.sidebarSource, false);
     }
 
@@ -7397,13 +7785,72 @@
   refreshCatalogBtn.addEventListener("click", () => {
     if (state.sidebarSource === "podcast") {
       refreshPodcastCatalog(true);
+    } else if (state.sidebarSource === "article") {
+      refreshArticleCatalog(true);
     } else {
       refreshCatalog(true);
     }
   });
 
   if (addPodcastBtn) {
-    addPodcastBtn.addEventListener("click", openPodcastModal);
+    addPodcastBtn.addEventListener("click", () => {
+      if (state.sidebarSource === "article") {
+        openArticleModal();
+      } else {
+        openPodcastModal();
+      }
+    });
+  }
+
+  if (articleFilterTabs) {
+    articleFilterTabs.addEventListener("click", (e) => {
+      const addBtn = e.target.closest('[data-aaction="add"]');
+      if (addBtn) {
+        openArticleModal();
+        return;
+      }
+      const btn = e.target.closest(".filter-chip");
+      if (!btn || !btn.dataset.afilter) return;
+      state.articleFilter = btn.dataset.afilter;
+      articleFilterTabs.querySelectorAll(".filter-chip").forEach((el) => {
+        el.classList.toggle("active", el === btn);
+      });
+      saveSettings();
+      renderCatalogSidebar();
+    });
+  }
+
+  if (articleVoiceSelect) {
+    articleVoiceSelect.addEventListener("change", () => {
+      state.articleTtsVoice = articleVoiceSelect.value || "en-US-AndrewMultilingualNeural";
+      saveSettings();
+    });
+  }
+
+  if (articleForm) {
+    articleForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = (articleUrlInput && articleUrlInput.value || "").trim();
+      const title = (articleTitleInput && articleTitleInput.value || "").trim();
+      if (!url) {
+        showToast("请输入文章 RSS 链接", true);
+        return;
+      }
+      if (articleSubmitBtn) {
+        articleSubmitBtn.disabled = true;
+        articleSubmitBtn.textContent = "订阅中…";
+      }
+      const ok = await subscribeArticleFeed(url, title, "", "");
+      if (articleSubmitBtn) {
+        articleSubmitBtn.disabled = false;
+        articleSubmitBtn.textContent = "订阅并拉取";
+      }
+      if (ok) {
+        articleForm.reset();
+        syncArticleVoiceSelect();
+        renderArticleModalLists();
+      }
+    });
   }
 
   if (sidebarSourceTabs) {
@@ -7907,7 +8354,8 @@
         (bilingualDrawer && !bilingualDrawer.classList.contains("hidden")) ||
         (uploadModal && !uploadModal.classList.contains("hidden")) ||
         (youtubeModal && !youtubeModal.classList.contains("hidden")) ||
-        (podcastModal && !podcastModal.classList.contains("hidden"));
+        (podcastModal && !podcastModal.classList.contains("hidden")) ||
+        (articleModal && !articleModal.classList.contains("hidden"));
       if (anyOverlayOpen) {
         closeAllOverlays();
       } else if (state.listenFullscreen) {
@@ -8180,9 +8628,10 @@
       loadEpisode(target.id);
     }
 
-    // 4. Fetch latest NPR catalog, Podcast RSS subscriptions & optional Demucs capabilities in background
+    // 4. Fetch latest NPR catalog, Podcast RSS, Text Article RSS & optional Demucs capabilities
     fetchCapabilities();
     refreshCatalog(false);
     refreshPodcastCatalog(false);
+    refreshArticleCatalog(false);
   })();
 })();

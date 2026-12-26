@@ -99,12 +99,13 @@
           <div class="sidebar-title-wrap">
             <div id="sidebarSourceTabs" class="sidebar-source-tabs" role="tablist" aria-label="节目来源">
               <button type="button" class="source-tab active" data-source="npr">NPR</button>
-              <button type="button" class="source-tab" data-source="podcast">播客 RSS</button>
+              <button type="button" class="source-tab" data-source="podcast">播客</button>
+              <button type="button" class="source-tab" data-source="article">文章</button>
             </div>
             <span id="catalogCountBadge" class="count-badge">0</span>
           </div>
           <div class="sidebar-header-btns">
-            <button id="addPodcastBtn" class="mini-icon-btn hidden" title="订阅 / 管理播客 RSS">
+            <button id="addPodcastBtn" class="mini-icon-btn hidden" title="订阅 / 管理 RSS">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                 <line x1="12" y1="5" x2="12" y2="19"/>
                 <line x1="5" y1="12" x2="19" y2="12"/>
@@ -147,6 +148,7 @@
           </div>
 
           <div id="podcastFilterTabs" class="filter-chips hidden"></div>
+          <div id="articleFilterTabs" class="filter-chips hidden"></div>
         </div>
 
         <div id="catalogList" class="catalog-list">
@@ -548,6 +550,62 @@
           <div class="podcast-modal-section">
             <div class="podcast-sec-title">推荐英语新闻 / 播客（一键订阅）</div>
             <div id="podcastPresetList" class="podcast-preset-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Text Article RSS Subscribe & Manage Modal -->
+    <div id="articleModal" class="modal-backdrop hidden">
+      <div class="modal-card podcast-modal-card">
+        <div class="modal-header">
+          <h3>订阅纯文本文章 RSS（神经语音合成朗读）</h3>
+          <button class="drawer-close" data-close="articleModal">✕</button>
+        </div>
+        <div class="podcast-modal-body">
+          <form id="articleForm" class="modal-form">
+            <label>
+              文章 RSS / Atom 链接
+              <input
+                id="articleUrlInput"
+                type="text"
+                placeholder="例如：https://feeds.bbci.co.uk/news/world/rss.xml 或 Substack/博客 RSS"
+                spellcheck="false"
+                required
+              />
+            </label>
+            <label>
+              自定义简称（可选，留空自动使用网站标题）
+              <input
+                id="articleTitleInput"
+                type="text"
+                placeholder="例如：BBC World"
+              />
+            </label>
+            <label>
+              默认朗读音色（Edge Neural TTS，合成一次后本地缓存）
+              <select id="articleVoiceSelect" class="modal-select">
+                <option value="en-US-AndrewMultilingualNeural">美音男声 · Andrew（自然播音）</option>
+                <option value="en-US-AvaMultilingualNeural">美音女声 · Ava（清晰自然）</option>
+                <option value="en-GB-SoniaNeural">英音女声 · Sonia（BBC 质感）</option>
+                <option value="en-GB-RyanNeural">英音男声 · Ryan（沉稳英音）</option>
+              </select>
+            </label>
+            <p class="modal-hint">支持任意英文新闻、专栏、博客或 Substack 的纯文本 RSS。点击文章会自动提取正文并用微软神经语音合成朗读，再做精确音节对齐与音高分析。</p>
+            <div class="modal-actions">
+              <button type="button" class="icon-btn" data-close="articleModal">关闭</button>
+              <button type="submit" id="articleSubmitBtn" class="primary-btn">订阅并拉取</button>
+            </div>
+          </form>
+
+          <div id="articleSubsSection" class="podcast-modal-section hidden">
+            <div class="podcast-sec-title">已订阅的文章 RSS（<span id="articleSubsCount">0</span>）</div>
+            <div id="articleSubsList" class="podcast-subs-list"></div>
+          </div>
+
+          <div class="podcast-modal-section">
+            <div class="podcast-sec-title">推荐英文新闻 / 专栏 RSS（一键订阅）</div>
+            <div id="articlePresetList" class="podcast-preset-list"></div>
           </div>
         </div>
       </div>

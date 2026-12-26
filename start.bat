@@ -94,7 +94,7 @@ if not exist "%PYTHON_BIN%" (
         exit /b 1
     )
 ) else (
-    "%PYTHON_BIN%" -c "import aiohttp, requests, bs4, numpy, scipy, torch, transformers, parselmouth, pyphen, imageio_ffmpeg, yt_dlp" >nul 2>nul
+    "%PYTHON_BIN%" -c "import aiohttp, requests, bs4, numpy, scipy, torch, transformers, parselmouth, pyphen, imageio_ffmpeg, yt_dlp, edge_tts" >nul 2>nul
     if errorlevel 1 (
         echo 检测到缺失依赖，正在自动补齐...
         "%PYTHON_BIN%" -m pip install -r "%~dp0requirements.txt"

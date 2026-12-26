@@ -50,7 +50,7 @@ done
 URL="http://127.0.0.1:${PORT}"
 
 check_deps() {
-  "$1" -c "import aiohttp, requests, bs4, numpy, scipy, torch, transformers, parselmouth, pyphen, imageio_ffmpeg, yt_dlp" >/dev/null 2>&1
+  "$1" -c "import aiohttp, requests, bs4, numpy, scipy, torch, transformers, parselmouth, pyphen, imageio_ffmpeg, yt_dlp, edge_tts" >/dev/null 2>&1
 }
 
 find_python() {

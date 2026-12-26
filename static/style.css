@@ -221,7 +221,7 @@ html, body {
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 600;
-  padding: 3px 9px;
+  padding: 3px 8px;
   border-radius: var(--radius-pill);
   cursor: pointer;
   transition: all 0.14s;
@@ -257,6 +257,25 @@ html, body {
 .cat-tr-tag.is-official {
   background: rgba(107, 229, 164, 0.13);
   color: var(--mint);
+}
+.cat-tr-tag.is-tts {
+  background: rgba(185, 160, 255, 0.15);
+  color: #cbb8ff;
+}
+
+.modal-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.34);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+.modal-select:focus {
+  border-color: rgba(255, 190, 77, 0.5);
 }
 
 .podcast-empty-box {

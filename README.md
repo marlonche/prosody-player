@@ -6,7 +6,7 @@
 
 *上图展示实时效果：宽字 = 拖长重读音节，高字 = 高音/升调，配合音高曲线、音节着色、生词标绿与离线英汉双语悬浮词典。*
 
-支持 **NPR 有稿节目自动拉取**、**任意播客 RSS 订阅（无字幕自动本地 Whisper 识别）**、**YouTube 视频内嵌播放 + 韵律字幕**、**本地音频导入**、**英汉逐句对照**、**离线音标模式**、**口语跟读实时对比打分**以及**个人音色替换（OpenVoice V2 / Seed-VC）**。
+支持 **NPR 栏目与播客自动拉取**、**任意音频播客 RSS（无字幕自动本地 Whisper 识别）**、**纯文本文章 RSS（神经语音合成朗读）**、**YouTube 视频内嵌播放 + 韵律字幕**、**本地音频导入**、**英汉逐句对照**、**离线音标模式**、**口语跟读实时对比打分**以及**个人音色替换（OpenVoice V2 / Seed-VC）**。
 
 ---
 
@@ -86,7 +86,8 @@ cd prosody-player
 
 1. **多来源内容导入**
    - **NPR 大类自动节目单**：左侧「NPR」页签统一整合 NPR 五大新闻栏目（All Things Considered、Morning Edition、Weekend Edition Sat/Sun、Fresh Air）及四大王牌播客（Up First、Planet Money、Throughline、Short Wave），支持最新一期总览、按子栏目筛选、搜索与本地缓存管理（悬停右上角红 `✕` 删除）。
-   - **播客 RSS 订阅（按机构分组 + 自动本地 Whisper 识别字幕）**：在侧边栏切到 **「播客 RSS」** 即可粘贴订阅任意标准 RSS / Atom 播客链接，并按公司/机构大标签归类筛选（内置 **BBC**、**VOA**、**PBS**、**NYT**、**TAL**、**Freakonomics**、**TED** 等精选一键订阅预设）；优先拉取 Podcasting 2.0 官方文稿或 NPR / This American Life 官网逐字稿，无文稿时自动使用本地离线 Whisper（`openai/whisper-small.en`，首次使用自动下载并缓存至 `models/`，无需额外依赖）生成带标点英文字幕并完成韵律对齐。
+   - **播客 RSS 订阅（按机构分组 + 自动本地 Whisper 识别字幕）**：在侧边栏切到 **「播客」** 即可粘贴订阅任意标准 RSS / Atom 播客链接，并按公司/机构大标签归类筛选（内置 **BBC**、**VOA**、**PBS**、**NYT**、**TAL**、**Freakonomics**、**TED** 等精选一键订阅预设）；优先拉取 Podcasting 2.0 官方文稿或 NPR / This American Life 官网逐字稿，无文稿时自动使用本地离线 Whisper（`openai/whisper-small.en`，首次使用自动下载并缓存至 `models/`，无需额外依赖）生成带标点英文字幕并完成韵律对齐。
+   - **纯文本文章 RSS 订阅（神经语音合成朗读）**：在侧边栏切到 **「文章」** 即可订阅任意英文新闻、专栏、博客或 Substack 的纯文本 RSS / Atom 源，同样按机构大标签归类筛选（内置 **BBC**、**Guardian**、**Ars**、**MIT Tech**、**TechCrunch**、**Aeon**、**NPR**、**NYT** 推荐预设）；点击文章自动提取全文并通过 `edge-tts` 微软神经语音（支持美音/英音男女声选择）合成为本地 MP3 再做精确音节对齐与音高分析，合成一次后永久本地缓存。
    - **YouTube 内嵌视频 + 韵律字幕**：粘贴带英文字幕（人工或自动）的 YouTube 链接，仅下载轻量化音轨做本地对齐与音高分析，画面通过 YouTube IFrame 播放器同步播放（支持小窗 / 中窗 / 大窗 / 隐藏画面，不支持的倍速自动置灰，默认自动关闭 YouTube 内置字幕，遇禁止嵌入视频自动回退本地音轨）。
    - **可选去背景音乐（Demucs 人声分离）**：YouTube 导入与本地上传对话框均提供「整轨去除背景音乐」开关（默认关闭）；开启后可在连续播放时随时一键切换 **「纯人声 / 含背景音」**（YouTube 模式下静音原画面并同步播放纯人声音轨）。关闭时，在已安装 `demucs` 的电脑上，暂停后点击 YouTube 单个单词仍可按需做局部人声分离去 BGM 并缓存（可随时一键开关「单字去 BGM」）。检测到 **NVIDIA CUDA / Apple Silicon MPS** 时启动脚本会自动安装 `demucs`；纯 CPU 机器可用 `.\start.bat --with-demucs`（或 `./start.sh --with-demucs`）按需安装。
    - **本地上传**：支持直接上传本地音频（MP3/WAV/M4A 等）与英文文本。
@@ -122,6 +123,7 @@ cd prosody-player
 - `aligner.py` — `wav2vec2` CTC 强制对齐 + `Praat` 音高提取
 - `npr_fetcher.py` — NPR 栏目抓取与音频/文稿下载
 - `podcast_fetcher.py` — 通用播客 RSS / Atom 订阅管理、官方文稿解析与音频下载
+- `article_fetcher.py` — 纯文本文章 RSS / Atom 订阅管理、网页正文提取与 `edge-tts` 神经语音合成
 - `whisper_asr.py` — 本地离线 Whisper 英文语音识别模块（复用 `torch` + `transformers`）
 - `youtube_fetcher.py` — YouTube 轻量化音轨与英文字幕下载解析（`yt-dlp`）
 - `dictionary.py` — 离线英汉双语词典与离线 IPA 音标查询模块
