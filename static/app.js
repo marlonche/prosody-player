@@ -39,6 +39,7 @@
   const podcastSubmitBtn = $("podcastSubmitBtn");
   const podcastPresetList = $("podcastPresetList");
   const podcastSubsSection = $("podcastSubsSection");
+  const podcastSubsCount = $("podcastSubsCount");
   const podcastSubsList = $("podcastSubsList");
 
   const jobBanner = $("jobBanner");
@@ -6117,6 +6118,7 @@
     if (podcastSubsSection && podcastSubsList) {
       const feeds = state.podcastFeeds || [];
       podcastSubsSection.classList.toggle("hidden", feeds.length === 0);
+      if (podcastSubsCount) podcastSubsCount.textContent = String(feeds.length);
       podcastSubsList.innerHTML = "";
       feeds.forEach((f) => {
         const grp = f.group || f.tag || "";
