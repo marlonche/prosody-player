@@ -179,11 +179,50 @@
               <h1 id="epTitle" class="ep-title"></h1>
             </div>
             <div class="episode-meta-right">
+              <button id="openArticleReaderBtn" type="button" class="meta-link meta-btn hidden">阅读原文排版</button>
               <a id="downloadAudioLink" class="meta-link" download>下载 MP3</a>
               <a id="downloadTextLink" class="meta-link" download>下载文本</a>
               <a id="sourceNprLink" class="meta-link" target="_blank" rel="noopener">NPR 原页 ↗</a>
             </div>
           </div>
+
+          <!-- Editorial Article Reader View (for pure-text RSS articles; TTS synthesis is on-demand!) -->
+          <section id="articleReaderStage" class="article-reader-stage theme-light hidden">
+            <div class="reader-toolbar">
+              <div class="reader-toolbar-left">
+                <span id="readerPubBadge" class="reader-pub-badge">RSS</span>
+                <span id="readerMetaStats" class="reader-meta-stats"></span>
+              </div>
+              <div class="reader-toolbar-right">
+                <select id="readerVoiceSelect" class="reader-voice-select" title="选择朗读合成音色">
+                  <option value="en-US-AndrewMultilingualNeural">美音 · Andrew</option>
+                  <option value="en-US-AvaMultilingualNeural">美音 · Ava</option>
+                  <option value="en-GB-SoniaNeural">英音 · Sonia</option>
+                  <option value="en-GB-RyanNeural">英音 · Ryan</option>
+                </select>
+                <button id="readerSynthesizeBtn" type="button" class="reader-tts-btn" title="点击才开始调用神经语音合成并进入韵律播放">
+                  🔊 语音合成并韵律播放
+                </button>
+                <button id="readerThemeBtn" type="button" class="reader-icon-btn" title="切换浅色纸面 / 深色护眼阅读风格">
+                  ☾ 深色
+                </button>
+                <a id="readerSourceLink" class="reader-icon-btn" target="_blank" rel="noopener noreferrer">原网页 ↗</a>
+              </div>
+            </div>
+
+            <div id="articleReaderScroll" class="article-reader-scroll">
+              <article id="articleReaderPaper" class="article-reader-paper font-serif">
+                <div class="reader-accent-rule"></div>
+                <div id="readerKicker" class="reader-kicker"></div>
+                <h1 id="readerHeadline" class="reader-headline"></h1>
+                <div id="readerByline" class="reader-byline"></div>
+                <figure id="readerHeroWrap" class="reader-hero hidden">
+                  <img id="readerHeroImg" alt="" referrerpolicy="no-referrer" />
+                </figure>
+                <div id="readerBodyHtml" class="reader-body"></div>
+              </article>
+            </div>
+          </section>
 
           <!-- Empty State -->
           <section id="emptyState" class="empty-state">

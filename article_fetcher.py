@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -720,7 +720,7 @@ def extract_article_turns(
     rss_words = len(" ".join(rss_paras).split())
     paras = rss_paras
 
-    if rss_words < 140 and article_url:
+    if rss_words < 300 and article_url:
         try:
             if progress_cb:
                 progress_cb("正在抓取文章正文...", 0.06)
@@ -922,13 +922,363 @@ def synthesize_article_audio(
         tmp_out.replace(out_mp3)
 
 
+# ---------------------------------------------------------------------------
+# Rich Editorial Reader Extraction (Original Publication Style + Safe HTML)
+# ---------------------------------------------------------------------------
+
+PUBLISHER_STYLES = {
+    "BBC": {"accent": "#bb1919", "font": "sans", "label": "BBC News"},
+    "Guardian": {"accent": "#052962", "font": "serif", "label": "The Guardian"},
+    "NYT": {"accent": "#121212", "font": "serif", "label": "The New York Times"},
+    "Aeon": {"accent": "#a83226", "font": "serif", "label": "Aeon"},
+    "Ars": {"accent": "#ff4e00", "font": "sans", "label": "Ars Technica"},
+    "MIT Tech": {"accent": "#006699", "font": "sans", "label": "MIT Technology Review"},
+    "TechCrunch": {"accent": "#0a9e01", "font": "sans", "label": "TechCrunch"},
+    "NPR": {"accent": "#d62021", "font": "sans", "label": "NPR"},
+}
+
+_ALLOWED_TAGS = {
+    "h2", "h3", "h4", "p", "blockquote", "ul", "ol", "li",
+    "figure", "figcaption", "img", "strong", "b", "em", "i",
+    "a", "code", "pre", "hr", "br",
+}
+
+
+def _pick_img_src(img_tag, base_url: str) -> str:
+    for attr in ("src", "data-src", "data-lazy-src", "data-original"):
+        val = (img_tag.get(attr) or "").strip()
+        if val and not val.startswith("data:"):
+            return urljoin(base_url, val)
+    srcset = (img_tag.get("srcset") or img_tag.get("data-srcset") or "").strip()
+    if srcset:
+        first = srcset.split(",")[0].strip().split()[0]
+        if first and not first.startswith("data:"):
+            return urljoin(base_url, first)
+    return ""
+
+
+def _sanitize_node_to_html(container, base_url: str) -> tuple[str, list[str], str]:
+    """Convert an article DOM container into safe, clean editorial HTML + plain paragraphs."""
+    # Deep-copy via re-parse so we never mutate caller's soup
+    frag = BeautifulSoup(str(container), "html.parser")
+
+    for bad in frag.find_all([
+        "script", "style", "noscript", "iframe", "svg", "nav", "header", "footer",
+        "aside", "form", "button", "input", "select", "textarea", "canvas", "video", "audio",
+    ]):
+        bad.decompose()
+    for bad in frag.select(
+        "[role='navigation'], [role='complementary'], [role='banner'], [role='contentinfo'], "
+        ".related, .newsletter, .advertisement, .ad, .share, .comments, .promo, .byline, "
+        ".social, .subscribe, .sign-up, .most-popular, [data-component='links-block'], "
+        "[data-component='tag-list'], [data-component='ad-slot']"
+    ):
+        bad.decompose()
+
+    blocks_html: list[str] = []
+    plain_paras: list[str] = []
+    first_img_url = ""
+
+    def clean_inline(el) -> str:
+        parts: list[str] = []
+        for child in el.children:
+            if isinstance(child, str):
+                parts.append(html_lib.escape(child))
+                continue
+            name = (child.name or "").lower()
+            if name == "br":
+                parts.append("<br/>")
+            elif name in ("strong", "b"):
+                inner = clean_inline(child).strip()
+                if inner:
+                    parts.append(f"<strong>{inner}</strong>")
+            elif name in ("em", "i"):
+                inner = clean_inline(child).strip()
+                if inner:
+                    parts.append(f"<em>{inner}</em>")
+            elif name == "code":
+                inner = html_lib.escape(child.get_text())
+                if inner:
+                    parts.append(f"<code>{inner}</code>")
+            elif name == "a":
+                href = (child.get("href") or "").strip()
+                inner = clean_inline(child).strip()
+                if not inner:
+                    continue
+                if href and not href.lower().startswith(("javascript:", "data:")):
+                    abs_href = html_lib.escape(urljoin(base_url, href), quote=True)
+                    parts.append(f'<a href="{abs_href}" target="_blank" rel="noopener noreferrer">{inner}</a>')
+                else:
+                    parts.append(inner)
+            elif name == "img":
+                src = _pick_img_src(child, base_url)
+                if src:
+                    alt = html_lib.escape((child.get("alt") or "").strip(), quote=True)
+                    parts.append(f'<img src="{html_lib.escape(src, quote=True)}" alt="{alt}" loading="lazy" referrerpolicy="no-referrer"/>')
+            else:
+                parts.append(clean_inline(child))
+        return "".join(parts)
+
+    seen_texts: set[str] = set()
+    for el in frag.find_all(["h2", "h3", "h4", "p", "blockquote", "ul", "ol", "figure", "pre", "hr"]):
+        # Skip nested elements already handled by an ancestor block (e.g. <p> inside <blockquote> or <figure>)
+        if el.find_parent(["blockquote", "ul", "ol", "figure", "pre"]):
+            continue
+        name = (el.name or "").lower()
+
+        if name == "hr":
+            blocks_html.append("<hr/>")
+            continue
+
+        if name == "figure":
+            img = el.find("img")
+            src = _pick_img_src(img, base_url) if img else ""
+            if not src:
+                continue
+            if not first_img_url:
+                first_img_url = src
+            alt = html_lib.escape((img.get("alt") or "").strip(), quote=True)
+            cap_el = el.find("figcaption")
+            cap_txt = re.sub(r"\s+", " ", cap_el.get_text(" ", strip=True)).strip() if cap_el else ""
+            cap_html = f"<figcaption>{html_lib.escape(cap_txt)}</figcaption>" if cap_txt else ""
+            blocks_html.append(
+                f'<figure class="reader-figure"><img src="{html_lib.escape(src, quote=True)}" alt="{alt}" loading="lazy" referrerpolicy="no-referrer"/>{cap_html}</figure>'
+            )
+            continue
+
+        if name == "pre":
+            code_txt = el.get_text().strip()
+            if code_txt:
+                blocks_html.append(f"<pre><code>{html_lib.escape(code_txt)}</code></pre>")
+            continue
+
+        if name in ("ul", "ol"):
+            li_htmls = []
+            for li in el.find_all("li", recursive=False):
+                plain = re.sub(r"\s+", " ", li.get_text(" ", strip=True)).strip()
+                if len(plain) < 4 or _BOILERPLATE_RE.match(plain):
+                    continue
+                li_htmls.append(f"<li>{clean_inline(li).strip()}</li>")
+                if len(plain) >= 18:
+                    plain_paras.append(plain)
+            if li_htmls:
+                blocks_html.append(f"<{name}>{''.join(li_htmls)}</{name}>")
+            continue
+
+        if name == "blockquote":
+            plain = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+            if len(plain) < 12 or _BOILERPLATE_RE.match(plain) or plain in seen_texts:
+                continue
+            seen_texts.add(plain)
+            blocks_html.append(f"<blockquote>{clean_inline(el).strip()}</blockquote>")
+            plain_paras.append(plain)
+            continue
+
+        if name in ("h2", "h3", "h4"):
+            plain = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+            if len(plain) < 3 or len(plain) > 180 or _BOILERPLATE_RE.match(plain) or plain in seen_texts:
+                continue
+            seen_texts.add(plain)
+            blocks_html.append(f"<{name}>{html_lib.escape(plain)}</{name}>")
+            plain_paras.append(plain if plain[-1] in ".!?:;" else plain + ".")
+            continue
+
+        # <p>
+        # Check standalone image wrapped in <p>
+        img_only = el.find("img")
+        plain = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+        if img_only and not plain:
+            src = _pick_img_src(img_only, base_url)
+            if src:
+                if not first_img_url:
+                    first_img_url = src
+                alt = html_lib.escape((img_only.get("alt") or "").strip(), quote=True)
+                blocks_html.append(
+                    f'<figure class="reader-figure"><img src="{html_lib.escape(src, quote=True)}" alt="{alt}" loading="lazy" referrerpolicy="no-referrer"/></figure>'
+                )
+            continue
+        if len(plain) < 18 or _BOILERPLATE_RE.match(plain) or plain in seen_texts:
+            continue
+        seen_texts.add(plain)
+        inner_html = clean_inline(el).strip()
+        if inner_html:
+            blocks_html.append(f"<p>{inner_html}</p>")
+            plain_paras.append(plain)
+
+    return "\n".join(blocks_html), plain_paras, first_img_url
+
+
+def _extract_webpage_reader_bundle(html_text: str, page_url: str) -> dict:
+    soup = BeautifulSoup(html_text, "html.parser")
+
+    # Metadata: hero image, author, site name
+    hero_image = ""
+    for prop in ("og:image", "twitter:image"):
+        m = soup.find("meta", attrs={"property": prop}) or soup.find("meta", attrs={"name": prop})
+        if m and m.get("content"):
+            hero_image = urljoin(page_url, m["content"].strip())
+            break
+
+    author = ""
+    for attr_name in ("author", "byl", "article:author"):
+        m = soup.find("meta", attrs={"name": attr_name}) or soup.find("meta", attrs={"property": attr_name})
+        if m and m.get("content"):
+            cand = m["content"].strip()
+            if cand and not cand.startswith("http") and len(cand) < 80:
+                author = cand
+                break
+
+    # BBC News uses discrete `[data-component='text-block']` / `[data-component='image-block']` / `[data-component='subheadline-block']`
+    bbc_article = soup.find("article")
+    if bbc_article and len(bbc_article.select("[data-component='text-block']")) >= 3:
+        wrapper = BeautifulSoup("<div></div>", "html.parser").div
+        for blk in bbc_article.select("[data-component='text-block'], [data-component='subheadline-block'], [data-component='image-block']"):
+            wrapper.append(BeautifulSoup(str(blk), "html.parser"))
+        body_html, paras, first_img = _sanitize_node_to_html(wrapper, page_url)
+        if len(" ".join(paras).split()) >= 60:
+            return {
+                "body_html": body_html,
+                "paragraphs": paras,
+                "hero_image": "" if (hero_image and hero_image == first_img) else hero_image,
+                "author": author,
+            }
+
+    best_html = ""
+    best_paras: list[str] = []
+    best_first_img = ""
+
+    for sel in (".article-body-commercial-selector", "[itemprop='articleBody']", "article", "main"):
+        node = soup.select_one(sel)
+        if node is None:
+            continue
+        h, ps, fimg = _sanitize_node_to_html(node, page_url)
+        if len(" ".join(ps).split()) > len(" ".join(best_paras).split()):
+            best_html, best_paras, best_first_img = h, ps, fimg
+
+    if len(" ".join(best_paras).split()) < 60:
+        body = soup.body or soup
+        h, ps, fimg = _sanitize_node_to_html(body, page_url)
+        if len(" ".join(ps).split()) > len(" ".join(best_paras).split()):
+            best_html, best_paras, best_first_img = h, ps, fimg
+
+    return {
+        "body_html": best_html,
+        "paragraphs": best_paras,
+        "hero_image": "" if (hero_image and hero_image == best_first_img) else hero_image,
+        "author": author,
+    }
+
+
+def _reader_cache_path(data_dir: Path, art_id: str) -> Path:
+    d = data_dir / "_article_pages"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{art_id}.json"
+
+
+def fetch_article_reader_content(
+    article: dict,
+    data_dir: Path,
+    force_refresh: bool = False,
+) -> dict:
+    """Fetch & cache clean editorial-style HTML + paragraphs for instant reading (NO TTS!)."""
+    art_id = (article.get("id") or "").strip()
+    if not art_id:
+        raise ValueError("缺少文章 ID")
+
+    cache_file = _reader_cache_path(data_dir, art_id)
+    if not force_refresh and cache_file.exists():
+        try:
+            cached_page = json.loads(cache_file.read_text(encoding="utf-8"))
+            if cached_page.get("body_html"):
+                return cached_page
+        except Exception:
+            pass
+
+    if not article.get("content_html"):
+        rss_cached = lookup_cached_article_item(data_dir, art_id)
+        if rss_cached:
+            article = {**rss_cached, **{k: v for k, v in article.items() if v}}
+
+    title = (article.get("title") or art_id).strip()
+    article_url = (article.get("article_url") or article.get("story_url") or "").strip()
+    content_html = (article.get("content_html") or "").strip()
+    summary = (article.get("summary") or "").strip()
+    group = (article.get("group") or infer_article_group(article_url, article.get("program") or "")).strip()
+    pub_style = PUBLISHER_STYLES.get(group, {"accent": "#ffbe4d", "font": "serif", "label": article.get("program") or group or "RSS"})
+
+    rss_html, rss_paras, rss_first_img = ("", [], "")
+    if content_html:
+        rss_html, rss_paras, rss_first_img = _sanitize_node_to_html(
+            BeautifulSoup(f"<div>{content_html}</div>", "html.parser").div,
+            article_url or "https://example.com/",
+        )
+    rss_words = len(" ".join(rss_paras).split())
+
+    body_html = rss_html
+    paras = rss_paras
+    hero_image = ""
+    author = ""
+    fetched_full_web = False
+
+    if rss_words < 300 and article_url:
+        try:
+            resp = _http_get_with_retry(article_url, headers=WEB_HEADERS, retries=2, timeout=18)
+            if resp.status_code == 200 and resp.text:
+                bundle = _extract_webpage_reader_bundle(resp.text, resp.url or article_url)
+                web_words = len(" ".join(bundle["paragraphs"]).split())
+                if web_words > max(rss_words, 45):
+                    body_html = bundle["body_html"]
+                    paras = bundle["paragraphs"]
+                    hero_image = bundle["hero_image"]
+                    author = bundle["author"]
+                    fetched_full_web = True
+                elif bundle["hero_image"] and not rss_first_img:
+                    hero_image = bundle["hero_image"]
+        except Exception:
+            pass
+
+    if not body_html:
+        fallback_txt = summary or "该来源仅提供标题链接，可点击右上角「原文网页 ↗」直接查看原文。"
+        body_html = f"<p>{html_lib.escape(fallback_txt)}</p>"
+        paras = [fallback_txt] if summary else []
+
+    word_count = len(" ".join(paras).split())
+    read_minutes = max(1, int(round(word_count / 210))) if word_count else 1
+
+    result = {
+        "id": art_id,
+        "title": title,
+        "program": (article.get("program") or pub_style["label"]).strip(),
+        "group": group,
+        "date": (article.get("date") or "").strip(),
+        "author": author,
+        "article_url": article_url,
+        "hero_image": hero_image,
+        "body_html": body_html,
+        "paragraphs": paras,
+        "word_count": word_count,
+        "read_minutes": read_minutes,
+        "fetched_full_web": fetched_full_web,
+        "style": pub_style,
+        "fetched_at": time.time(),
+    }
+
+    try:
+        tmp = cache_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(cache_file)
+    except Exception:
+        pass
+    return result
+
+
 def fetch_article_episode(
     article: dict,
     data_dir: Path,
     voice: str = DEFAULT_TTS_VOICE,
     progress_cb: Optional[Callable[[str, float], None]] = None,
 ) -> dict:
-    """Extract full article text, synthesize neural speech MP3, and write meta.json."""
+    """Extract full article text (reusing cached reader paragraphs if available), synthesize neural speech MP3, and write meta.json."""
     ep_id = (article.get("id") or "").strip()
     if not ep_id:
         raise ValueError("缺少文章 ID")
@@ -942,7 +1292,35 @@ def fetch_article_episode(
     ep_dir = data_dir / ep_id
     ep_dir.mkdir(parents=True, exist_ok=True)
 
-    turns = extract_article_turns(article, progress_cb=progress_cb)
+    # Reuse already-extracted reader page paragraphs (0 extra network fetch!)
+    reader_cache = _reader_cache_path(data_dir, ep_id)
+    turns: list[dict] = []
+    if reader_cache.exists():
+        try:
+            rc = json.loads(reader_cache.read_text(encoding="utf-8"))
+            cached_paras = rc.get("paragraphs") or []
+            title = (article.get("title") or rc.get("title") or "").strip()
+            if cached_paras:
+                if title:
+                    clean_title = title if title[-1] in ".!?" else title + "."
+                    if not cached_paras[0].lower().startswith(title[:28].lower()):
+                        cached_paras = [clean_title] + cached_paras
+                trimmed: list[str] = []
+                acc = 0
+                for p in cached_paras:
+                    clean = re.sub(r"\s+", " ", str(p)).strip()
+                    if not clean:
+                        continue
+                    if trimmed and acc + len(clean) > MAX_ARTICLE_CHARS:
+                        break
+                    trimmed.append(clean)
+                    acc += len(clean)
+                turns = [{"speaker": "", "text": p, "spoken_text": p, "is_cue": False} for p in trimmed]
+        except Exception:
+            turns = []
+
+    if not turns:
+        turns = extract_article_turns(article, progress_cb=progress_cb)
     audio_path = ep_dir / "audio.mp3"
     synthesize_article_audio(turns, audio_path, voice=voice, progress_cb=progress_cb)
 

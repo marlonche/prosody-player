@@ -63,9 +63,26 @@
   const episodeMetaBar = $("episodeMetaBar");
   const epDateBadge = $("epDateBadge");
   const epTitle = $("epTitle");
+  const openArticleReaderBtn = $("openArticleReaderBtn");
   const downloadAudioLink = $("downloadAudioLink");
   const downloadTextLink = $("downloadTextLink");
   const sourceNprLink = $("sourceNprLink");
+
+  const articleReaderStage = $("articleReaderStage");
+  const articleReaderScroll = $("articleReaderScroll");
+  const articleReaderPaper = $("articleReaderPaper");
+  const readerPubBadge = $("readerPubBadge");
+  const readerMetaStats = $("readerMetaStats");
+  const readerVoiceSelect = $("readerVoiceSelect");
+  const readerSynthesizeBtn = $("readerSynthesizeBtn");
+  const readerThemeBtn = $("readerThemeBtn");
+  const readerSourceLink = $("readerSourceLink");
+  const readerKicker = $("readerKicker");
+  const readerHeadline = $("readerHeadline");
+  const readerByline = $("readerByline");
+  const readerHeroWrap = $("readerHeroWrap");
+  const readerHeroImg = $("readerHeroImg");
+  const readerBodyHtml = $("readerBodyHtml");
 
   const emptyState = $("emptyState");
   const prosodyStage = $("prosodyStage");
@@ -194,6 +211,8 @@
     articleFetching: false,
     articleFilter: "all", // "all" | "cached" | <group>
     articleTtsVoice: "en-US-AndrewMultilingualNeural",
+    activeArticle: null, // currently open article item in Reader View
+    readerTheme: "light", // "light" | "dark"
     sidebarCollapsed: false,
     loadingEpisodeId: null,
     episode: null, // full prosody.json
@@ -6068,14 +6087,168 @@
   }
 
   function syncArticleVoiceSelect() {
-    if (!articleVoiceSelect) return;
-    if (state.articleVoices && state.articleVoices.length) {
-      articleVoiceSelect.innerHTML = state.articleVoices
-        .map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`)
-        .join("");
+    const optsHtml = (state.articleVoices && state.articleVoices.length)
+      ? state.articleVoices
+          .map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`)
+          .join("")
+      : "";
+    if (articleVoiceSelect) {
+      if (optsHtml) articleVoiceSelect.innerHTML = optsHtml;
+      if (state.articleTtsVoice) articleVoiceSelect.value = state.articleTtsVoice;
     }
-    if (state.articleTtsVoice) {
-      articleVoiceSelect.value = state.articleTtsVoice;
+    if (readerVoiceSelect) {
+      if (optsHtml) readerVoiceSelect.innerHTML = optsHtml;
+      if (state.articleTtsVoice) readerVoiceSelect.value = state.articleTtsVoice;
+    }
+  }
+
+  function applyReaderTheme(theme) {
+    state.readerTheme = theme === "dark" ? "dark" : "light";
+    if (articleReaderStage) {
+      articleReaderStage.classList.toggle("theme-dark", state.readerTheme === "dark");
+      articleReaderStage.classList.toggle("theme-light", state.readerTheme !== "dark");
+    }
+    if (readerThemeBtn) {
+      readerThemeBtn.textContent = state.readerTheme === "dark" ? "☀ 浅色" : "☾ 深色";
+    }
+  }
+
+  function hideArticleReader() {
+    state.activeArticle = null;
+    if (articleReaderStage) articleReaderStage.classList.add("hidden");
+    if (transportBar) transportBar.classList.remove("hidden");
+  }
+
+  function syncReaderSynthesizeButton() {
+    if (!readerSynthesizeBtn || !state.activeArticle) return;
+    const art = state.activeArticle;
+    const isBusy = state.loadingEpisodeId === art.id;
+    const hasAudio = Boolean(art.cached || art.has_audio);
+    readerSynthesizeBtn.disabled = isBusy;
+    readerSynthesizeBtn.classList.toggle("is-ready", !isBusy && hasAudio);
+    if (isBusy) {
+      readerSynthesizeBtn.textContent = "⏳ 正在合成与对齐…";
+    } else if (hasAudio) {
+      readerSynthesizeBtn.textContent = "▶ 进入韵律播放（已合成）";
+    } else {
+      readerSynthesizeBtn.textContent = "🔊 语音合成并韵律播放";
+    }
+  }
+
+  let readerReqSeq = 0;
+  async function openArticleReader(item) {
+    if (!item || !item.id || !articleReaderStage) return;
+    const reqId = ++readerReqSeq;
+
+    // Pause any active audio/YouTube playback cleanly without losing its saved progress
+    if (state.episode && state.episode.id) {
+      const prevT = state.isReplayingPractice ? practice.replay.savedMediaTime : getMediaTime();
+      saveEpisodeProgress(state.episode.id, prevT, true);
+      captureDictationAnchor(state.episode.id, prevT);
+    }
+    if (!isMediaPaused()) mediaPause();
+    if (state.listenFullscreen) setListenFullscreen(false, true);
+
+    state.activeArticle = { ...item };
+    applyReaderTheme(state.readerTheme);
+    syncArticleVoiceSelect();
+
+    emptyState.classList.add("hidden");
+    prosodyStage.classList.add("hidden");
+    episodeMetaBar.classList.add("hidden");
+    if (transportBar) transportBar.classList.add("hidden");
+    articleReaderStage.classList.remove("hidden");
+
+    // Show immediate header & clean loading state
+    const pubLabel = item.program || item.group || "RSS";
+    if (readerPubBadge) readerPubBadge.textContent = pubLabel;
+    if (readerKicker) readerKicker.textContent = [item.group, item.program].filter(Boolean).join(" · ");
+    if (readerHeadline) readerHeadline.textContent = item.title || "";
+    if (readerByline) readerByline.textContent = item.date || "";
+    if (readerMetaStats) readerMetaStats.textContent = "正在加载原文排版…";
+    if (readerHeroWrap) readerHeroWrap.classList.add("hidden");
+    if (readerBodyHtml) readerBodyHtml.innerHTML = `<div class="reader-loading">正在提取原文内容（不会自动合成语音）…</div>`;
+    if (readerSourceLink) {
+      const srcUrl = item.article_url || item.story_url || "";
+      readerSourceLink.href = srcUrl || "#";
+      readerSourceLink.classList.toggle("hidden", !srcUrl);
+    }
+    if (articleReaderScroll) articleReaderScroll.scrollTop = 0;
+    syncReaderSynthesizeButton();
+    renderCatalogSidebar();
+
+    try {
+      const resp = await fetch("/api/articles/content", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          episode_id: item.id,
+          title: item.title,
+          program: item.program,
+          group: item.group,
+          date: item.date,
+          article_url: item.article_url || item.story_url || "",
+          story_url: item.story_url || item.article_url || "",
+          summary: item.summary || "",
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (reqId !== readerReqSeq) return;
+
+      const merged = {
+        ...item,
+        title: data.title || item.title,
+        program: data.program || item.program,
+        group: data.group || item.group,
+        date: data.date || item.date,
+        article_url: data.article_url || item.article_url || item.story_url || "",
+        has_audio: Boolean(data.has_audio || item.cached),
+        cached: Boolean(data.has_audio || item.cached),
+      };
+      state.activeArticle = merged;
+
+      const st = data.style || {};
+      articleReaderStage.style.setProperty("--pub-accent", st.accent || "#bb1919");
+      if (articleReaderPaper) {
+        articleReaderPaper.classList.toggle("font-serif", st.font !== "sans");
+        articleReaderPaper.classList.toggle("font-sans", st.font === "sans");
+      }
+      if (readerPubBadge) readerPubBadge.textContent = data.program || st.label || merged.group || "RSS";
+      if (readerKicker) readerKicker.textContent = [merged.group, data.program].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
+      if (readerHeadline) readerHeadline.textContent = data.title || item.title || "";
+      const byParts = [];
+      if (data.author) byParts.push(`By ${data.author}`);
+      if (data.date) byParts.push(data.date);
+      if (readerByline) readerByline.textContent = byParts.join("  ·  ");
+
+      const statsParts = [];
+      if (data.word_count) statsParts.push(`${data.word_count} 词`);
+      if (data.read_minutes) statsParts.push(`约 ${data.read_minutes} 分钟阅读`);
+      if (readerMetaStats) readerMetaStats.textContent = statsParts.join(" · ");
+
+      if (data.hero_image && readerHeroWrap && readerHeroImg) {
+        readerHeroImg.src = data.hero_image;
+        readerHeroWrap.classList.remove("hidden");
+      } else if (readerHeroWrap) {
+        readerHeroWrap.classList.add("hidden");
+      }
+
+      if (readerBodyHtml) {
+        readerBodyHtml.innerHTML = data.body_html || "";
+      }
+      if (readerSourceLink) {
+        const srcUrl = data.article_url || item.article_url || item.story_url || "";
+        readerSourceLink.href = srcUrl || "#";
+        readerSourceLink.classList.toggle("hidden", !srcUrl);
+      }
+      syncReaderSynthesizeButton();
+    } catch (err) {
+      if (reqId !== readerReqSeq) return;
+      if (readerMetaStats) readerMetaStats.textContent = "加载失败";
+      if (readerBodyHtml) {
+        readerBodyHtml.innerHTML = `<div class="reader-loading">原文提取失败：${escapeHtml(err.message || "网络异常")}，可点击右上角「原网页 ↗」查看。</div>`;
+      }
     }
   }
 
@@ -6560,7 +6733,8 @@
     const frag = document.createDocumentFragment();
 
     filtered.forEach((it) => {
-      const isPlaying = state.episode && state.episode.id === it.id;
+      const isPlaying = (state.episode && state.episode.id === it.id && (!articleReaderStage || articleReaderStage.classList.contains("hidden"))) ||
+        (state.activeArticle && state.activeArticle.id === it.id && articleReaderStage && !articleReaderStage.classList.contains("hidden"));
       const isLoading = state.loadingEpisodeId === it.id;
 
       const card = document.createElement("div");
@@ -6569,13 +6743,11 @@
 
       let badgeHtml = "";
       if (isLoading) {
-        badgeHtml = `<span class="cat-badge loading">解析中…</span>`;
+        badgeHtml = `<span class="cat-badge loading">合成中…</span>`;
       } else if (isPlaying) {
-        badgeHtml = `<span class="cat-badge playing">当前</span>`;
+        badgeHtml = `<span class="cat-badge playing">${isArticleMode && state.activeArticle && state.activeArticle.id === it.id ? "阅读中" : "当前"}</span>`;
       } else if (it.cached) {
-        badgeHtml = `<span class="cat-badge cached">✓ 已下载</span>`;
-      } else if (isArticleMode) {
-        badgeHtml = `<span class="cat-tr-tag is-tts" title="点击后自动提取正文并用神经语音合成朗读">语音合成</span>`;
+        badgeHtml = `<span class="cat-badge cached">${isArticleMode ? "✓ 已合成" : "✓ 已下载"}</span>`;
       } else if (isPodcastMode) {
         badgeHtml = it.has_transcript
           ? `<span class="cat-tr-tag is-official" title="该播客提供官方文稿">官方稿</span>`
@@ -6684,6 +6856,14 @@
   async function handleSelectCatalogItem(item) {
     if (!item) return;
 
+    // Pure-text RSS articles: ALWAYS open clean editorial Reader View first!
+    // TTS synthesis is strictly opt-in via the button in the Reader toolbar.
+    const isArticleItem = item.source === "article" || String(item.id || "").startsWith("art-");
+    if (isArticleItem && state.sidebarSource === "article") {
+      await openArticleReader(item);
+      return;
+    }
+
     // Already downloaded & analyzed locally: load immediately without re-downloading!
     if (item.cached) {
       await loadEpisode(item.id);
@@ -6696,8 +6876,8 @@
       return;
     }
 
-    if (item.source === "article" || String(item.id || "").startsWith("art-")) {
-      await startImportArticle(item, { autoPlay: true });
+    if (isArticleItem) {
+      await openArticleReader(item);
       return;
     }
 
@@ -6712,6 +6892,7 @@
   async function startImportArticle(item, opts = {}) {
     if (!item || !item.id) return;
     state.loadingEpisodeId = item.id;
+    syncReaderSynthesizeButton();
     renderCatalogSidebar();
     showJobProgress("正在提取文章正文并调用神经语音合成...", 0.02);
 
@@ -6746,10 +6927,12 @@
         return;
       }
       state.loadingEpisodeId = data.episode_id;
+      syncReaderSynthesizeButton();
       renderCatalogSidebar();
       pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay) });
     } catch (err) {
       state.loadingEpisodeId = null;
+      syncReaderSynthesizeButton();
       renderCatalogSidebar();
       hideJobProgress();
       showToast(err.message || "文章合成失败", true);
@@ -6872,6 +7055,7 @@
       const isYt = Boolean(data.media_type === "youtube" || data.youtube_id);
 
       // Update UI visibility & meta first so stage geometry includes/excludes video panel
+      hideArticleReader();
       emptyState.classList.add("hidden");
       prosodyStage.classList.remove("hidden");
       episodeMetaBar.classList.remove("hidden");
@@ -6961,6 +7145,9 @@
       downloadAudioLink.textContent = isYt ? "下载音轨" : "下载音频";
       downloadAudioLink.setAttribute("download", isYt ? `${epId}.m4a` : `${epId}.mp3`);
       downloadTextLink.href = `/api/episodes/${encodeURIComponent(epId)}/transcript`;
+      if (openArticleReaderBtn) {
+        openArticleReaderBtn.classList.toggle("hidden", !isArt);
+      }
       if (data.source_url) {
         sourceNprLink.href = data.source_url;
         sourceNprLink.textContent = isYt
@@ -7142,6 +7329,11 @@
           if (foundArt) {
             foundArt.cached = true;
           }
+          if (state.activeArticle && state.activeArticle.id === job.episode_id) {
+            state.activeArticle.cached = true;
+            state.activeArticle.has_audio = true;
+            syncReaderSynthesizeButton();
+          }
           if (found) {
             found.cached = true;
           } else {
@@ -7161,6 +7353,7 @@
         if (job.status === "error") {
           state.activeJobId = null;
           state.loadingEpisodeId = null;
+          syncReaderSynthesizeButton();
           renderCatalogSidebar();
           hideJobProgress();
           showToast(job.error || "处理失败", true);
@@ -7526,6 +7719,7 @@
       podcastFilter: state.podcastFilter,
       articleFilter: state.articleFilter,
       articleTtsVoice: state.articleTtsVoice,
+      readerTheme: state.readerTheme,
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
       updatedAt: Date.now(),
     };
@@ -7664,6 +7858,10 @@
     if (typeof cfg.articleTtsVoice === "string" && cfg.articleTtsVoice.trim()) {
       state.articleTtsVoice = cfg.articleTtsVoice.trim();
       syncArticleVoiceSelect();
+    }
+
+    if (cfg.readerTheme === "light" || cfg.readerTheme === "dark") {
+      applyReaderTheme(cfg.readerTheme);
     }
 
     if (cfg.sidebarSource === "npr" || cfg.sidebarSource === "podcast" || cfg.sidebarSource === "article") {
@@ -7823,7 +8021,59 @@
   if (articleVoiceSelect) {
     articleVoiceSelect.addEventListener("change", () => {
       state.articleTtsVoice = articleVoiceSelect.value || "en-US-AndrewMultilingualNeural";
+      syncArticleVoiceSelect();
       saveSettings();
+    });
+  }
+
+  if (readerVoiceSelect) {
+    readerVoiceSelect.addEventListener("change", () => {
+      state.articleTtsVoice = readerVoiceSelect.value || "en-US-AndrewMultilingualNeural";
+      syncArticleVoiceSelect();
+      saveSettings();
+    });
+  }
+
+  if (readerThemeBtn) {
+    readerThemeBtn.addEventListener("click", () => {
+      applyReaderTheme(state.readerTheme === "dark" ? "light" : "dark");
+      saveSettings();
+    });
+  }
+
+  if (readerSynthesizeBtn) {
+    readerSynthesizeBtn.addEventListener("click", async () => {
+      const art = state.activeArticle;
+      if (!art) return;
+      if (art.cached || art.has_audio) {
+        await loadEpisode(art.id, { autoPlay: true });
+        return;
+      }
+      if (state.loadingEpisodeId && state.loadingEpisodeId !== art.id) {
+        showToast("正在合成或解析另一篇音频，请稍候片刻");
+        return;
+      }
+      await startImportArticle(art, { autoPlay: true });
+    });
+  }
+
+  if (openArticleReaderBtn) {
+    openArticleReaderBtn.addEventListener("click", async () => {
+      const ep = state.episode;
+      if (!ep) return;
+      const fromList = state.articleItems.find((x) => x.id === ep.id);
+      const item = fromList || {
+        id: ep.id,
+        source: "article",
+        title: ep.title,
+        program: ep.show,
+        date: ep.date,
+        article_url: ep.source_url,
+        story_url: ep.source_url,
+        cached: true,
+        has_audio: true,
+      };
+      await openArticleReader(item);
     });
   }
 
@@ -8293,6 +8543,11 @@
       (target && target.isContentEditable);
     if (isTextInput || tag === "SELECT") return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    const inArticleReader = Boolean(articleReaderStage && !articleReaderStage.classList.contains("hidden"));
+    if (inArticleReader && ["Space", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.code)) {
+      return;
+    }
 
     if (e.code === "Space") {
       e.preventDefault();

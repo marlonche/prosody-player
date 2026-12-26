@@ -42,6 +42,7 @@ from article_fetcher import (
     add_article_feed,
     fetch_article_catalog,
     fetch_article_episode,
+    fetch_article_reader_content,
     list_article_feeds,
     remove_article_feed,
 )
@@ -912,6 +913,40 @@ async def handle_article_catalog(request: web.Request) -> web.Response:
     )
 
 
+async def handle_get_article_content(request: web.Request) -> web.Response:
+    """Fetch & return sanitized editorial HTML for instant reading without running TTS."""
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    ep_id = (payload.get("episode_id") or payload.get("id") or "").strip()
+    if not ep_id or not re.match(r"^[A-Za-z0-9_\-]+$", ep_id):
+        return web.json_response({"error": "无效的文章 ID"}, status=400)
+
+    force_refresh = bool(payload.get("refresh", False))
+    article_spec = {
+        "id": ep_id,
+        "title": payload.get("title") or ep_id,
+        "program": payload.get("program") or payload.get("show") or "",
+        "group": payload.get("group") or "",
+        "date": payload.get("date") or "",
+        "article_url": payload.get("article_url") or payload.get("story_url") or "",
+        "story_url": payload.get("story_url") or payload.get("article_url") or "",
+        "summary": payload.get("summary") or "",
+    }
+    try:
+        content = await asyncio.to_thread(fetch_article_reader_content, article_spec, DATA_DIR, force_refresh)
+    except Exception as exc:
+        return web.json_response({"error": f"获取文章正文失败：{exc}"}, status=502)
+
+    ep_dir = _safe_episode_dir(ep_id)
+    has_audio = (ep_dir / "prosody.json").exists() and _find_episode_audio(ep_dir) is not None
+    content = dict(content)
+    content["has_audio"] = has_audio
+    return web.json_response(content)
+
+
 async def handle_import_article(request: web.Request) -> web.Response:
     try:
         payload = await request.json()
@@ -1417,6 +1452,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/articles/feeds", handle_add_article_feed)
     app.router.add_delete("/api/articles/feeds/{feed_id}", handle_delete_article_feed)
     app.router.add_get("/api/articles/catalog", handle_article_catalog)
+    app.router.add_post("/api/articles/content", handle_get_article_content)
     app.router.add_get("/api/episodes", handle_list_episodes)
     app.router.add_get("/api/episodes/{ep_id}/prosody", handle_get_prosody)
     app.router.add_get("/api/episodes/{ep_id}/audio", handle_get_audio)
