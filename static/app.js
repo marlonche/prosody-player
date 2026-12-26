@@ -6156,7 +6156,7 @@
           `;
           box.querySelector("#inlineOpenPodModalBtn").addEventListener("click", openPodcastModal);
           const qList = box.querySelector(".podcast-quick-list");
-          (state.podcastPresets || []).slice(0, 5).forEach((preset) => {
+          (state.podcastPresets || []).forEach((preset) => {
             const qBtn = document.createElement("button");
             qBtn.type = "button";
             qBtn.className = "podcast-quick-btn";

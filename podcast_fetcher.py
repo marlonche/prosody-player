@@ -40,34 +40,88 @@ _CACHE_LOCK = threading.Lock()
 # Curated verified English news & learning podcast RSS feeds for 1-click subscribe
 CURATED_PODCAST_PRESETS = [
     {
-        "title": "BBC Global News Podcast",
-        "tag": "BBC News",
-        "url": "https://podcasts.files.bbci.co.uk/p02nq0gn.rss",
-        "desc": "BBC 全球每日新闻广播（英音 · 纯音频自动识别字幕）",
-    },
-    {
-        "title": "BBC 6 Minute English",
-        "tag": "6 Min Eng",
-        "url": "https://podcasts.files.bbci.co.uk/p02pc9tn.rss",
-        "desc": "BBC 经典 6 分钟英语精听（英音 · 节奏清晰）",
-    },
-    {
         "title": "NPR Up First",
         "tag": "Up First",
         "url": "https://feeds.npr.org/510318/podcast.xml",
-        "desc": "NPR 每日 10 分钟早报（美音 · 新闻速览）",
+        "desc": "NPR 每日 10 分钟早报（美音 · 优先拉取 NPR 官方逐字稿）",
     },
     {
         "title": "NPR Planet Money",
         "tag": "Planet Money",
         "url": "https://feeds.npr.org/510289/podcast.xml",
-        "desc": "NPR 热门经济与商业故事播客（美音）",
+        "desc": "NPR 经济与商业故事（美音 · 优先拉取 NPR 官方逐字稿）",
+    },
+    {
+        "title": "NPR Throughline",
+        "tag": "Throughline",
+        "url": "https://feeds.npr.org/510333/podcast.xml",
+        "desc": "NPR 历史深度纪实（美音 · 优先拉取 NPR 官方逐字稿）",
     },
     {
         "title": "NPR Short Wave",
         "tag": "Short Wave",
         "url": "https://feeds.npr.org/510351/podcast.xml",
-        "desc": "NPR 每日 10 分钟趣味科普（美音）",
+        "desc": "NPR 每日 10 分钟趣味科普（美音 · 优先拉取 NPR 官方逐字稿）",
+    },
+    {
+        "title": "BBC 6 Minute English",
+        "tag": "6 Min Eng",
+        "url": "https://podcasts.files.bbci.co.uk/p02pc9tn.rss",
+        "desc": "BBC 经典 6 分钟英语精听（纯正英音 · 节奏清晰）",
+    },
+    {
+        "title": "BBC Learning English from the News",
+        "tag": "BBC NewsRev",
+        "url": "https://podcasts.files.bbci.co.uk/p05hw4bq.rss",
+        "desc": "BBC 新闻英语精讲（原 News Review · 纯正英音）",
+    },
+    {
+        "title": "BBC Learning English Conversations",
+        "tag": "BBC Conv",
+        "url": "https://podcasts.files.bbci.co.uk/p02pc9zn.rss",
+        "desc": "BBC 地道英文对话与表达（纯正英音）",
+    },
+    {
+        "title": "BBC Global News Podcast",
+        "tag": "BBC Global",
+        "url": "https://podcasts.files.bbci.co.uk/p02nq0gn.rss",
+        "desc": "BBC 全球每日新闻广播（英音 · 常速新闻）",
+    },
+    {
+        "title": "VOA Learning English (As It Is)",
+        "tag": "VOA AsItIs",
+        "url": "https://learningenglish.voanews.com/podcast/?count=20&zoneId=3521",
+        "desc": "VOA 慢速标准美音新闻精选（适合精听跟读）",
+    },
+    {
+        "title": "VOA Learning English Podcast",
+        "tag": "VOA Podcast",
+        "url": "https://learningenglish.voanews.com/podcast/?count=20&zoneId=1689",
+        "desc": "VOA 英语学习每日新闻播客（标准美音）",
+    },
+    {
+        "title": "PBS NewsHour (Segments)",
+        "tag": "PBS News",
+        "url": "https://www.pbs.org/newshour/feeds/rss/podcasts/segments",
+        "desc": "PBS 美式深度新闻单条精选（5–12 分钟/条）",
+    },
+    {
+        "title": "The Daily (NYT)",
+        "tag": "The Daily",
+        "url": "https://feeds.simplecast.com/54nAGcIl",
+        "desc": "纽约时报深度新闻每日播客（美音）",
+    },
+    {
+        "title": "This American Life",
+        "tag": "TAL",
+        "url": "https://www.thisamericanlife.org/podcast/rss.xml",
+        "desc": "美国纪实故事广播（优先拉取官网官方逐字稿）",
+    },
+    {
+        "title": "Freakonomics Radio",
+        "tag": "Freakonomics",
+        "url": "https://feeds.simplecast.com/Y8lFbOT4",
+        "desc": "魔鬼经济学深度访谈播客（美音）",
     },
     {
         "title": "TED Talks Daily",
@@ -643,6 +697,74 @@ def _guess_audio_ext(audio_url: str, content_type: str = "") -> str:
     return "mp3"
 
 
+def _try_fetch_web_transcript(
+    story_url: str,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> list[dict]:
+    """Try fetching an official web transcript for known podcast publishers (NPR, TAL).
+
+    Returns an empty list if unavailable so caller cleanly falls back to local Whisper ASR.
+    """
+    story_url = (story_url or "").strip()
+    if not story_url:
+        return []
+    host = (urlparse(story_url).netloc or "").lower()
+
+    # 1. NPR podcasts (Up First, Planet Money, Throughline, Short Wave, etc.)
+    if "npr.org" in host:
+        try:
+            from npr_fetcher import _parse_transcript_paragraphs, normalize_npr_url, parse_turns
+
+            tr_url, _ = normalize_npr_url(story_url)
+            if progress_cb:
+                progress_cb("正在尝试获取 NPR 官方逐字稿...", 0.17)
+            resp = _http_get_with_retry(tr_url, headers=HTTP_HEADERS, timeout=20)
+            if resp.status_code == 200:
+                paras = _parse_transcript_paragraphs(resp.text)
+                turns = parse_turns(paras)
+                spoken = [t for t in turns if not t.get("is_cue") and t.get("spoken_text")]
+                if len(spoken) >= 3:
+                    return turns
+        except Exception:
+            return []
+
+    # 2. This American Life (https://www.thisamericanlife.org/<episode_num>/transcript)
+    if "thisamericanlife.org" in host:
+        m = re.search(r"thisamericanlife\.org/(\d+)(?:/|$)", story_url)
+        if m:
+            tr_url = f"https://www.thisamericanlife.org/{m.group(1)}/transcript"
+            try:
+                from bs4 import BeautifulSoup
+
+                if progress_cb:
+                    progress_cb("正在获取 This American Life 官方逐字稿...", 0.17)
+                resp = _http_get_with_retry(tr_url, headers=HTTP_HEADERS, timeout=20)
+                if resp.status_code == 200:
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                    turns: list[dict] = []
+                    for block in soup.select("div.act-inner > div"):
+                        sp_el = block.find("h4")
+                        speaker = sp_el.get_text(" ", strip=True) if sp_el else ""
+                        paras = [p.get_text(" ", strip=True) for p in block.find_all("p")]
+                        body = re.sub(r"\s+", " ", " ".join(p for p in paras if p)).strip()
+                        if not body:
+                            continue
+                        turns.append(
+                            {
+                                "speaker": speaker,
+                                "text": body,
+                                "spoken_text": body,
+                                "is_cue": False,
+                            }
+                        )
+                    if len(turns) >= 5:
+                        return turns
+            except Exception:
+                return []
+
+    return []
+
+
 def fetch_podcast_episode(
     episode: dict,
     data_dir: Path,
@@ -725,6 +847,13 @@ def fetch_podcast_episode(
                     transcript_source = "official"
         except Exception:
             turns = []
+
+    if not turns:
+        story_url = (episode.get("story_url") or "").strip()
+        if story_url:
+            turns = _try_fetch_web_transcript(story_url, progress_cb=progress_cb)
+            if turns:
+                transcript_source = "official"
 
     if not turns:
         from whisper_asr import transcribe_audio_to_turns
