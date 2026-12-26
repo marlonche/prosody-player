@@ -24,10 +24,22 @@
   const nprSidebar = $("nprSidebar");
   const collapseSidebarBtn = $("collapseSidebarBtn");
   const refreshCatalogBtn = $("refreshCatalogBtn");
+  const addPodcastBtn = $("addPodcastBtn");
+  const sidebarSourceTabs = $("sidebarSourceTabs");
   const catalogCountBadge = $("catalogCountBadge");
   const catalogSearch = $("catalogSearch");
   const catalogFilterTabs = $("catalogFilterTabs");
+  const podcastFilterTabs = $("podcastFilterTabs");
   const catalogList = $("catalogList");
+
+  const podcastModal = $("podcastModal");
+  const podcastForm = $("podcastForm");
+  const podcastUrlInput = $("podcastUrlInput");
+  const podcastTitleInput = $("podcastTitleInput");
+  const podcastSubmitBtn = $("podcastSubmitBtn");
+  const podcastPresetList = $("podcastPresetList");
+  const podcastSubsSection = $("podcastSubsSection");
+  const podcastSubsList = $("podcastSubsList");
 
   const jobBanner = $("jobBanner");
   const jobMessage = $("jobMessage");
@@ -156,6 +168,12 @@
     catalog: [],
     catalogFetching: false,
     catalogFilter: "latest",
+    sidebarSource: "npr", // "npr" | "podcast"
+    podcastFeeds: [],
+    podcastPresets: [],
+    podcastItems: [],
+    podcastFetching: false,
+    podcastFilter: "all", // "all" | "cached" | <feed_id>
     sidebarCollapsed: false,
     loadingEpisodeId: null,
     episode: null, // full prosody.json
@@ -5913,8 +5931,258 @@
     }
   }
 
+  async function refreshPodcastCatalog(forceRefresh = false) {
+    state.podcastFetching = true;
+    if (state.sidebarSource === "podcast") {
+      refreshCatalogBtn.classList.add("spinning");
+      renderCatalogSidebar();
+    }
+    try {
+      const qs = forceRefresh ? "?refresh=1" : "";
+      const resp = await fetch(`/api/podcasts/catalog${qs}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      state.podcastFeeds = data.feeds || [];
+      if (Array.isArray(data.presets) && data.presets.length) {
+        state.podcastPresets = data.presets;
+      }
+      state.podcastItems = data.items || [];
+      state.podcastFetching = false;
+      renderPodcastFilterChips();
+      renderPodcastModalLists();
+      renderCatalogSidebar();
+      if (forceRefresh) {
+        const errHint = data.errors && data.errors.length ? `（${data.errors.length} 个源暂不可达）` : "";
+        showToast(`已刷新 ${state.podcastItems.length} 期播客节目${errHint}`);
+      }
+      return state.podcastItems;
+    } catch (err) {
+      console.error("Failed to fetch podcast catalog:", err);
+      state.podcastFetching = false;
+      renderCatalogSidebar();
+      if (forceRefresh) {
+        showToast("刷新播客列表失败: " + err.message, true);
+      }
+      return state.podcastItems;
+    } finally {
+      state.podcastFetching = false;
+      if (state.sidebarSource === "podcast") {
+        refreshCatalogBtn.classList.remove("spinning");
+      }
+    }
+  }
+
+  function setSidebarSource(source, persist = true) {
+    if (source !== "npr" && source !== "podcast") source = "npr";
+    state.sidebarSource = source;
+    if (sidebarSourceTabs) {
+      sidebarSourceTabs.querySelectorAll(".source-tab").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.source === source);
+      });
+    }
+    if (catalogFilterTabs) catalogFilterTabs.classList.toggle("hidden", source !== "npr");
+    if (podcastFilterTabs) podcastFilterTabs.classList.toggle("hidden", source !== "podcast");
+    if (addPodcastBtn) addPodcastBtn.classList.toggle("hidden", source !== "podcast");
+    if (source === "podcast") {
+      renderPodcastFilterChips();
+      if (!state.podcastFeeds.length && !state.podcastPresets.length && !state.podcastFetching) {
+        refreshPodcastCatalog(false);
+      }
+    }
+    renderCatalogSidebar();
+    if (persist) saveSettings();
+  }
+
+  function renderPodcastFilterChips() {
+    if (!podcastFilterTabs) return;
+    const validIds = new Set(["all", "cached", ...state.podcastFeeds.map((f) => f.id)]);
+    if (!validIds.has(state.podcastFilter)) {
+      state.podcastFilter = "all";
+    }
+    const chips = [
+      { id: "all", label: "全部" },
+      { id: "cached", label: "已下载" },
+      ...state.podcastFeeds.map((f) => ({ id: f.id, label: f.tag || f.title || "播客" })),
+    ];
+    podcastFilterTabs.innerHTML = "";
+    chips.forEach((c) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `filter-chip${state.podcastFilter === c.id ? " active" : ""}`;
+      btn.dataset.pfilter = c.id;
+      btn.textContent = c.label;
+      podcastFilterTabs.appendChild(btn);
+    });
+    const addChip = document.createElement("button");
+    addChip.type = "button";
+    addChip.className = "filter-chip add-rss-chip";
+    addChip.dataset.paction = "add";
+    addChip.textContent = "+ 订阅 RSS";
+    podcastFilterTabs.appendChild(addChip);
+  }
+
+  async function subscribePodcastFeed(url, customTitle = "", customTag = "") {
+    url = (url || "").trim();
+    if (!url) {
+      showToast("请输入播客 RSS 链接", true);
+      return false;
+    }
+    showToast("正在验证并拉取播客 RSS…");
+    try {
+      const resp = await fetch("/api/podcasts/feeds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, title: customTitle, tag: customTag }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      showToast(`已订阅「${data.feed.title}」（拉取到 ${data.item_count} 期）`);
+      state.podcastFilter = data.feed.id;
+      await refreshPodcastCatalog(false);
+      if (state.sidebarSource !== "podcast") {
+        setSidebarSource("podcast", true);
+      }
+      return true;
+    } catch (err) {
+      showToast(err.message || "订阅失败", true);
+      return false;
+    }
+  }
+
+  async function unsubscribePodcastFeed(feed) {
+    if (!feed || !feed.id) return;
+    if (!confirm(`确定取消订阅「${feed.title}」吗？（已下载到本地的节目会保留）`)) return;
+    try {
+      const resp = await fetch(`/api/podcasts/feeds/${encodeURIComponent(feed.id)}`, { method: "DELETE" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (state.podcastFilter === feed.id) state.podcastFilter = "all";
+      showToast(`已取消订阅「${feed.title}」`);
+      await refreshPodcastCatalog(false);
+    } catch (err) {
+      showToast("取消订阅失败: " + err.message, true);
+    }
+  }
+
+  function renderPodcastModalLists() {
+    if (podcastPresetList) {
+      const subUrls = new Set(state.podcastFeeds.map((f) => (f.url || "").trim()));
+      podcastPresetList.innerHTML = "";
+      (state.podcastPresets || []).forEach((preset) => {
+        const isSub = subUrls.has(preset.url);
+        const row = document.createElement("div");
+        row.className = "podcast-row";
+        row.innerHTML = `
+          <div class="podcast-row-info">
+            <span class="podcast-row-title">${escapeHtml(preset.title)}</span>
+            <span class="podcast-row-sub">${escapeHtml(preset.desc || preset.url)}</span>
+          </div>
+          <button type="button" class="podcast-row-btn" ${isSub ? "disabled" : ""}>${isSub ? "✓ 已订阅" : "+ 订阅"}</button>
+        `;
+        const btn = row.querySelector("button");
+        if (btn && !isSub) {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            btn.textContent = "订阅中…";
+            const ok = await subscribePodcastFeed(preset.url, preset.title, preset.tag || "");
+            if (!ok) {
+              btn.disabled = false;
+              btn.textContent = "+ 订阅";
+            }
+          });
+        }
+        podcastPresetList.appendChild(row);
+      });
+    }
+
+    if (podcastSubsSection && podcastSubsList) {
+      const feeds = state.podcastFeeds || [];
+      podcastSubsSection.classList.toggle("hidden", feeds.length === 0);
+      podcastSubsList.innerHTML = "";
+      feeds.forEach((f) => {
+        const row = document.createElement("div");
+        row.className = "podcast-row";
+        row.innerHTML = `
+          <div class="podcast-row-info">
+            <span class="podcast-row-title">${escapeHtml(f.title || f.url)}</span>
+            <span class="podcast-row-sub">${escapeHtml(f.url)}</span>
+          </div>
+          <button type="button" class="podcast-row-btn danger">取消订阅</button>
+        `;
+        row.querySelector("button").addEventListener("click", () => unsubscribePodcastFeed(f));
+        podcastSubsList.appendChild(row);
+      });
+    }
+  }
+
+  function openPodcastModal() {
+    closeAllOverlays();
+    renderPodcastModalLists();
+    if (podcastModal) podcastModal.classList.remove("hidden");
+    if (podcastUrlInput) setTimeout(() => podcastUrlInput.focus(), 40);
+  }
+
   function renderCatalogSidebar() {
     const query = (catalogSearch.value || "").trim().toLowerCase();
+    const isPodTab = state.sidebarSource === "podcast";
+
+    if (isPodTab) {
+      const pFilter = state.podcastFilter;
+      const filtered = state.podcastItems.filter((it) => {
+        if (pFilter === "cached" && !it.cached) return false;
+        if (pFilter !== "all" && pFilter !== "cached" && it.feed_id !== pFilter) return false;
+        if (query) {
+          const hay = `${it.title || ""} ${it.program || ""} ${it.date || ""}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+
+      catalogCountBadge.textContent = String(filtered.length);
+
+      if (!filtered.length) {
+        if (state.podcastFetching && pFilter !== "cached") {
+          catalogList.innerHTML = `<div class="catalog-loading">正在拉取订阅的播客 RSS…</div>`;
+          return;
+        }
+        if (!state.podcastFeeds.length && pFilter !== "cached") {
+          const box = document.createElement("div");
+          box.className = "podcast-empty-box";
+          box.innerHTML = `
+            <p>还没有订阅播客 RSS。粘贴任意播客 RSS 链接，或直接一键订阅下方推荐节目（无官方文稿时自动本地 Whisper 识别英文字幕）：</p>
+            <button type="button" class="primary-btn" id="inlineOpenPodModalBtn" style="height:34px;font-size:12.5px;">+ 订阅自定义播客 RSS</button>
+            <div class="podcast-quick-list"></div>
+          `;
+          box.querySelector("#inlineOpenPodModalBtn").addEventListener("click", openPodcastModal);
+          const qList = box.querySelector(".podcast-quick-list");
+          (state.podcastPresets || []).slice(0, 5).forEach((preset) => {
+            const qBtn = document.createElement("button");
+            qBtn.type = "button";
+            qBtn.className = "podcast-quick-btn";
+            qBtn.innerHTML = `
+              <div><strong>${escapeHtml(preset.title)}</strong><small>${escapeHtml(preset.desc || "")}</small></div>
+              <span class="podcast-quick-add">+ 订阅</span>
+            `;
+            qBtn.addEventListener("click", async () => {
+              qBtn.disabled = true;
+              qBtn.querySelector(".podcast-quick-add").textContent = "拉取中…";
+              await subscribePodcastFeed(preset.url, preset.title, preset.tag || "");
+            });
+            qList.appendChild(qBtn);
+          });
+          catalogList.innerHTML = "";
+          catalogList.appendChild(box);
+          return;
+        }
+        catalogList.innerHTML = `<div class="catalog-loading">${pFilter === "cached" ? "暂无已下载的播客节目" : "没有匹配的播客节目"}</div>`;
+        return;
+      }
+
+      renderSidebarEpisodeCards(filtered, true);
+      return;
+    }
+
     const filter = state.catalogFilter;
 
     const filtered = state.catalog.filter((it) => {
@@ -5944,6 +6212,10 @@
       return;
     }
 
+    renderSidebarEpisodeCards(filtered, false);
+  }
+
+  function renderSidebarEpisodeCards(filtered, isPodcastMode) {
     catalogList.innerHTML = "";
     const frag = document.createDocumentFragment();
 
@@ -5962,6 +6234,10 @@
         badgeHtml = `<span class="cat-badge playing">当前</span>`;
       } else if (it.cached) {
         badgeHtml = `<span class="cat-badge cached">✓ 已下载</span>`;
+      } else if (isPodcastMode) {
+        badgeHtml = it.has_transcript
+          ? `<span class="cat-tr-tag is-official" title="该播客提供官方文稿">官方稿</span>`
+          : `<span class="cat-tr-tag" title="点击后将下载音频并用本地 Whisper 识别英文字幕">AI字幕</span>`;
       }
 
       const delBtnHtml = it.cached && !isLoading
@@ -5971,7 +6247,7 @@
       const durText = it.duration ? formatTime(it.duration) : "";
       const isYtItem = it.media_type === "youtube" || it.program_tag === "YouTube";
       const metaLeft = [
-        `<span class="cat-prog${isYtItem ? " is-yt" : ""}">${escapeHtml(it.program_tag || it.program || "NPR")}</span>`,
+        `<span class="cat-prog${isYtItem ? " is-yt" : ""}">${escapeHtml(it.program_tag || it.program || (isPodcastMode ? "Podcast" : "NPR"))}</span>`,
         it.date ? `<span>${escapeHtml(it.date.slice(5))}</span>` : "",
         durText ? `<span>${durText}</span>` : "",
       ].filter(Boolean).join("");
@@ -6026,9 +6302,21 @@
               saveSettings();
             }
 
+            // Sync deletion across both NPR & Podcast lists
             it.cached = false;
-            if (it.program_slug === "cached" || it.is_latest === false) {
-              state.catalog = state.catalog.filter((x) => x.id !== it.id);
+            const nprMatch = state.catalog.find((x) => x.id === it.id);
+            if (nprMatch) {
+              nprMatch.cached = false;
+              if (nprMatch.program_slug === "cached" || nprMatch.is_latest === false) {
+                state.catalog = state.catalog.filter((x) => x.id !== it.id);
+              }
+            }
+            const podMatch = state.podcastItems.find((x) => x.id === it.id);
+            if (podMatch) {
+              podMatch.cached = false;
+              if (podMatch.program_slug === "cached") {
+                state.podcastItems = state.podcastItems.filter((x) => x.id !== it.id);
+              }
             }
             renderCatalogSidebar();
             showToast(`已删除「${it.title}」`);
@@ -6059,7 +6347,65 @@
       return;
     }
 
+    if (item.source === "podcast" || String(item.id || "").startsWith("pod-")) {
+      await startImportPodcast(item, { autoPlay: true });
+      return;
+    }
+
     await startImportUrl(item.transcript_url, item.id, { autoPlay: true });
+  }
+
+  async function startImportPodcast(item, opts = {}) {
+    if (!item || !item.audio_url) {
+      showToast("该播客节目缺少可下载的音频链接", true);
+      return;
+    }
+    state.loadingEpisodeId = item.id;
+    renderCatalogSidebar();
+    showJobProgress(
+      item.has_transcript ? "准备下载播客音频与官方文稿..." : "准备下载播客音频（无字幕将自动本地 Whisper 识别）...",
+      0.02
+    );
+
+    try {
+      const resp = await fetch("/api/import/podcast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          episode_id: item.id,
+          audio_url: item.audio_url,
+          title: item.title,
+          program: item.program,
+          program_tag: item.program_tag,
+          feed_id: item.feed_id,
+          date: item.date,
+          duration: item.duration,
+          story_url: item.story_url,
+          transcript_url: item.transcript_url,
+          transcript_type: item.transcript_type,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      if (data.cached) {
+        state.loadingEpisodeId = null;
+        hideJobProgress();
+        item.cached = true;
+        renderCatalogSidebar();
+        await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+        return;
+      }
+      state.loadingEpisodeId = data.episode_id;
+      renderCatalogSidebar();
+      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+    } catch (err) {
+      state.loadingEpisodeId = null;
+      renderCatalogSidebar();
+      hideJobProgress();
+      showToast(err.message || "播客导入失败", true);
+    }
   }
 
   async function loadEpisode(epId, opts = {}) {
@@ -6201,16 +6547,19 @@
       }
 
       epTitle.textContent = data.title || epId;
+      const isPod = Boolean(data.media_type === "podcast" || String(epId).startsWith("pod-"));
       epDateBadge.textContent = isYt
         ? `YouTube${data.date ? " · " + data.date : ""}`
-        : data.date || data.show || "LOCAL";
+        : isPod
+          ? `${data.show || "Podcast"}${data.date ? " · " + data.date : ""}`
+          : data.date || data.show || "LOCAL";
       downloadAudioLink.href = `/api/episodes/${encodeURIComponent(epId)}/audio`;
-      downloadAudioLink.textContent = isYt ? "下载音轨" : "下载 MP3";
+      downloadAudioLink.textContent = isYt ? "下载音轨" : "下载音频";
       downloadAudioLink.setAttribute("download", isYt ? `${epId}.m4a` : `${epId}.mp3`);
       downloadTextLink.href = `/api/episodes/${encodeURIComponent(epId)}/transcript`;
       if (data.source_url) {
         sourceNprLink.href = data.source_url;
-        sourceNprLink.textContent = isYt ? "YouTube 原页 ↗" : "NPR 原页 ↗";
+        sourceNprLink.textContent = isYt ? "YouTube 原页 ↗" : (isPod ? "播客原页 ↗" : "NPR 原页 ↗");
         sourceNprLink.classList.remove("hidden");
       } else {
         sourceNprLink.classList.add("hidden");
@@ -6379,6 +6728,10 @@
           setTimeout(hideJobProgress, 600);
           showToast("下载与韵律解析完成！");
           const found = state.catalog.find((x) => x.id === job.episode_id);
+          const foundPod = state.podcastItems.find((x) => x.id === job.episode_id);
+          if (foundPod) {
+            foundPod.cached = true;
+          }
           if (found) {
             found.cached = true;
           } else {
@@ -6387,10 +6740,11 @@
             if (newItem && !state.catalog.some((x) => x.id === newItem.id)) {
               state.catalog.unshift(newItem);
               renderCatalogSidebar();
-            } else {
+            } else if (!foundPod) {
               await refreshCatalog(false);
             }
           }
+          renderCatalogSidebar();
           await loadEpisode(job.episode_id, { autoPlay: Boolean(opts && opts.autoPlay) });
           return;
         }
@@ -6428,6 +6782,7 @@
     if (bilingualDrawer) bilingualDrawer.classList.add("hidden");
     uploadModal.classList.add("hidden");
     if (youtubeModal) youtubeModal.classList.add("hidden");
+    if (podcastModal) podcastModal.classList.add("hidden");
     drawerBackdrop.classList.add("hidden");
   }
 
@@ -6755,7 +7110,9 @@
       playbackRate: state.preferredAudioRate || parseFloat(speedSelect.value) || 1.0,
       ytSize: state.ytSize,
       sidebarCollapsed: state.sidebarCollapsed,
+      sidebarSource: state.sidebarSource,
       catalogFilter: state.catalogFilter,
+      podcastFilter: state.podcastFilter,
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
       updatedAt: Date.now(),
     };
@@ -6883,6 +7240,14 @@
       }
     }
 
+    if (typeof cfg.podcastFilter === "string" && cfg.podcastFilter) {
+      state.podcastFilter = cfg.podcastFilter;
+    }
+
+    if (cfg.sidebarSource === "npr" || cfg.sidebarSource === "podcast") {
+      setSidebarSource(cfg.sidebarSource, false);
+    }
+
     if (typeof cfg.lastEpisodeId === "string" && cfg.lastEpisodeId) {
       state.lastEpisodeId = cfg.lastEpisodeId;
     }
@@ -6996,8 +7361,68 @@
   });
 
   refreshCatalogBtn.addEventListener("click", () => {
-    refreshCatalog(true);
+    if (state.sidebarSource === "podcast") {
+      refreshPodcastCatalog(true);
+    } else {
+      refreshCatalog(true);
+    }
   });
+
+  if (addPodcastBtn) {
+    addPodcastBtn.addEventListener("click", openPodcastModal);
+  }
+
+  if (sidebarSourceTabs) {
+    sidebarSourceTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest(".source-tab");
+      if (!btn) return;
+      const src = btn.dataset.source;
+      if (src) setSidebarSource(src, true);
+    });
+  }
+
+  if (podcastFilterTabs) {
+    podcastFilterTabs.addEventListener("click", (e) => {
+      const addBtn = e.target.closest('[data-paction="add"]');
+      if (addBtn) {
+        openPodcastModal();
+        return;
+      }
+      const btn = e.target.closest(".filter-chip");
+      if (!btn || !btn.dataset.pfilter) return;
+      state.podcastFilter = btn.dataset.pfilter;
+      podcastFilterTabs.querySelectorAll(".filter-chip").forEach((el) => {
+        el.classList.toggle("active", el === btn);
+      });
+      saveSettings();
+      renderCatalogSidebar();
+    });
+  }
+
+  if (podcastForm) {
+    podcastForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = (podcastUrlInput && podcastUrlInput.value || "").trim();
+      const title = (podcastTitleInput && podcastTitleInput.value || "").trim();
+      if (!url) {
+        showToast("请输入播客 RSS 链接", true);
+        return;
+      }
+      if (podcastSubmitBtn) {
+        podcastSubmitBtn.disabled = true;
+        podcastSubmitBtn.textContent = "订阅中…";
+      }
+      const ok = await subscribePodcastFeed(url, title, "");
+      if (podcastSubmitBtn) {
+        podcastSubmitBtn.disabled = false;
+        podcastSubmitBtn.textContent = "订阅并拉取";
+      }
+      if (ok) {
+        podcastForm.reset();
+        renderPodcastModalLists();
+      }
+    });
+  }
 
   catalogSearch.addEventListener("input", renderCatalogSidebar);
 
@@ -7447,7 +7872,8 @@
         (transcriptDrawer && !transcriptDrawer.classList.contains("hidden")) ||
         (bilingualDrawer && !bilingualDrawer.classList.contains("hidden")) ||
         (uploadModal && !uploadModal.classList.contains("hidden")) ||
-        (youtubeModal && !youtubeModal.classList.contains("hidden"));
+        (youtubeModal && !youtubeModal.classList.contains("hidden")) ||
+        (podcastModal && !podcastModal.classList.contains("hidden"));
       if (anyOverlayOpen) {
         closeAllOverlays();
       } else if (state.listenFullscreen) {
@@ -7720,8 +8146,9 @@
       loadEpisode(target.id);
     }
 
-    // 4. Fetch latest NPR catalog & optional Demucs capabilities in the background
+    // 4. Fetch latest NPR catalog, Podcast RSS subscriptions & optional Demucs capabilities in background
     fetchCapabilities();
     refreshCatalog(false);
+    refreshPodcastCatalog(false);
   })();
 })();

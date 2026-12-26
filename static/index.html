@@ -93,15 +93,24 @@
 
     <!-- Main Horizontal Workspace: Collapsible Left Sidebar + Player Column -->
     <div class="workspace-body">
-      <!-- Collapsible Left Sidebar: NPR Transcript-Backed Audio List -->
-      <aside id="nprSidebar" class="npr-sidebar" aria-label="NPR 配文稿音频列表">
+      <!-- Collapsible Left Sidebar: NPR & Podcast RSS Audio List -->
+      <aside id="nprSidebar" class="npr-sidebar" aria-label="节目列表">
         <div class="sidebar-header">
           <div class="sidebar-title-wrap">
-            <h2>NPR 有稿音频</h2>
+            <div id="sidebarSourceTabs" class="sidebar-source-tabs" role="tablist" aria-label="节目来源">
+              <button type="button" class="source-tab active" data-source="npr">NPR</button>
+              <button type="button" class="source-tab" data-source="podcast">播客 RSS</button>
+            </div>
             <span id="catalogCountBadge" class="count-badge">0</span>
           </div>
           <div class="sidebar-header-btns">
-            <button id="refreshCatalogBtn" class="mini-icon-btn" title="从 NPR 刷新最新节目列表">
+            <button id="addPodcastBtn" class="mini-icon-btn hidden" title="订阅 / 管理播客 RSS">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <line x1="12" y1="5" x2="12" y2="19"/>
+                <line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+            </button>
+            <button id="refreshCatalogBtn" class="mini-icon-btn" title="刷新最新节目列表">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="23 4 23 10 17 10"/>
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
@@ -121,7 +130,7 @@
               <circle cx="11" cy="11" r="8"/>
               <line x1="21" y1="21" x2="16.65" y2="16.65"/>
             </svg>
-            <input id="catalogSearch" type="text" placeholder="搜索文章标题..." autocomplete="off" />
+            <input id="catalogSearch" type="text" placeholder="搜索节目标题..." autocomplete="off" />
           </div>
 
           <div id="catalogFilterTabs" class="filter-chips">
@@ -132,6 +141,8 @@
             <button class="filter-chip" data-filter="Weekend">Weekend</button>
             <button class="filter-chip" data-filter="Fresh Air">Fresh Air</button>
           </div>
+
+          <div id="podcastFilterTabs" class="filter-chips hidden"></div>
         </div>
 
         <div id="catalogList" class="catalog-list">
@@ -488,6 +499,51 @@
             <button type="submit" class="primary-btn">上传并解析</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- Podcast RSS Subscribe & Manage Modal -->
+    <div id="podcastModal" class="modal-backdrop hidden">
+      <div class="modal-card podcast-modal-card">
+        <div class="modal-header">
+          <h3>订阅播客 RSS（无字幕自动 Whisper 识别）</h3>
+          <button class="drawer-close" data-close="podcastModal">✕</button>
+        </div>
+        <form id="podcastForm" class="modal-form">
+          <label>
+            播客 RSS / Atom 链接
+            <input
+              id="podcastUrlInput"
+              type="text"
+              placeholder="例如：https://podcasts.files.bbci.co.uk/p02nq0gn.rss"
+              spellcheck="false"
+              required
+            />
+          </label>
+          <label>
+            自定义简称（可选，留空自动使用播客标题）
+            <input
+              id="podcastTitleInput"
+              type="text"
+              placeholder="例如：BBC Global News"
+            />
+          </label>
+          <p class="modal-hint">支持任意标准播客 RSS。若节目自带官方文稿（Podcasting 2.0）将直接使用，否则下载音频后自动调用本地离线 Whisper 生成英文字幕并做韵律对齐。</p>
+          <div class="modal-actions">
+            <button type="button" class="icon-btn" data-close="podcastModal">关闭</button>
+            <button type="submit" id="podcastSubmitBtn" class="primary-btn">订阅并拉取</button>
+          </div>
+        </form>
+
+        <div class="podcast-modal-section">
+          <div class="podcast-sec-title">推荐英语新闻 / 播客（一键订阅）</div>
+          <div id="podcastPresetList" class="podcast-preset-list"></div>
+        </div>
+
+        <div id="podcastSubsSection" class="podcast-modal-section hidden">
+          <div class="podcast-sec-title">已订阅播客</div>
+          <div id="podcastSubsList" class="podcast-subs-list"></div>
+        </div>
       </div>
     </div>
 

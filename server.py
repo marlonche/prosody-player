@@ -35,6 +35,14 @@ from npr_fetcher import (
     normalize_npr_url,
     parse_turns,
 )
+from podcast_fetcher import (
+    CURATED_PODCAST_PRESETS,
+    add_podcast_feed,
+    fetch_podcast_catalog,
+    fetch_podcast_episode,
+    list_podcast_feeds,
+    remove_podcast_feed,
+)
 from youtube_fetcher import fetch_youtube_episode, parse_youtube_id
 
 
@@ -83,7 +91,10 @@ def _list_local_episodes() -> list[dict]:
                 episodes.append(
                     {
                         "id": data.get("id") or entry.name,
-                        "media_type": data.get("media_type") or ("youtube" if entry.name.startswith("yt-") else "audio"),
+                        "media_type": data.get("media_type") or (
+                            "youtube" if entry.name.startswith("yt-")
+                            else ("podcast" if entry.name.startswith("pod-") else "audio")
+                        ),
                         "youtube_id": data.get("youtube_id") or "",
                         "title": data.get("title") or entry.name,
                         "show": data.get("show") or "",
@@ -395,18 +406,26 @@ async def handle_npr_catalog(request: web.Request) -> web.Response:
         item["is_latest"] = True
         items.append(item)
 
-    # Also include older previously downloaded local & YouTube episodes (shown under "已下载" tab only)
+    # Also include older previously downloaded local, podcast & YouTube episodes (shown under "已下载" tab only)
     for ep in local_eps:
         if ep.get("ready") and ep["id"] not in seen_ids:
             is_yt = ep.get("media_type") == "youtube" or ep["id"].startswith("yt-")
-            tag = "YouTube" if is_yt else ("Local" if ep["id"].startswith("local-") else "已缓存")
+            is_pod = ep.get("media_type") == "podcast" or ep["id"].startswith("pod-")
+            if is_yt:
+                tag = "YouTube"
+            elif is_pod:
+                tag = ep.get("show") or "Podcast"
+            elif ep["id"].startswith("local-"):
+                tag = "Local"
+            else:
+                tag = "已缓存"
             items.append(
                 {
                     "id": ep["id"],
-                    "media_type": "youtube" if is_yt else "audio",
+                    "media_type": "youtube" if is_yt else ("podcast" if is_pod else "audio"),
                     "youtube_id": ep.get("youtube_id") or "",
                     "title": ep.get("title") or ep["id"],
-                    "program": ep.get("show") or ("YouTube" if is_yt else "已下载"),
+                    "program": ep.get("show") or ("YouTube" if is_yt else ("Podcast" if is_pod else "已下载")),
                     "program_tag": tag,
                     "program_slug": "cached",
                     "date": ep.get("date") or "",
@@ -580,6 +599,192 @@ async def handle_import_youtube(request: web.Request) -> web.Response:
                 status="error",
                 error=str(exc),
                 message=f"YouTube 处理失败: {exc}",
+            )
+
+    threading.Thread(target=worker, daemon=True).start()
+    return web.json_response(
+        {"cached": False, "job_id": job_id, "episode_id": ep_id}
+    )
+
+
+# ---------------------------------------------------------------------------
+# Podcast RSS Subscriptions & Auto-Whisper Import
+# ---------------------------------------------------------------------------
+
+async def handle_list_podcast_feeds(request: web.Request) -> web.Response:
+    feeds = await asyncio.to_thread(list_podcast_feeds, DATA_DIR)
+    return web.json_response({"feeds": feeds, "presets": CURATED_PODCAST_PRESETS})
+
+
+async def handle_add_podcast_feed(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    url = (payload.get("url") or "").strip()
+    custom_title = (payload.get("title") or "").strip()
+    custom_tag = (payload.get("tag") or "").strip()
+    if not url:
+        return web.json_response({"error": "请填写播客 RSS 链接"}, status=400)
+
+    try:
+        feed, items = await asyncio.to_thread(
+            add_podcast_feed, url, DATA_DIR, custom_title, custom_tag
+        )
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"订阅失败：{exc}"}, status=502)
+
+    return web.json_response({"feed": feed, "item_count": len(items)})
+
+
+async def handle_delete_podcast_feed(request: web.Request) -> web.Response:
+    feed_id = (request.match_info.get("feed_id") or "").strip()
+    if not feed_id or not re.match(r"^[A-Za-z0-9_\-]+$", feed_id):
+        raise web.HTTPBadRequest(text="Invalid feed ID")
+    removed = await asyncio.to_thread(remove_podcast_feed, feed_id, DATA_DIR)
+    if not removed:
+        raise web.HTTPNotFound(text="Podcast feed not found")
+    return web.json_response({"deleted": feed_id})
+
+
+async def handle_podcast_catalog(request: web.Request) -> web.Response:
+    refresh = request.query.get("refresh", "0") in ("1", "true", "yes")
+    catalog = await asyncio.to_thread(fetch_podcast_catalog, DATA_DIR, refresh)
+    local_eps = await asyncio.to_thread(_list_local_episodes)
+    ready_map = {e["id"]: e for e in local_eps if e.get("ready")}
+
+    items = []
+    seen_ids = set()
+    for raw in catalog.get("items", []):
+        ep_id = raw["id"]
+        seen_ids.add(ep_id)
+        item = dict(raw)
+        item["cached"] = ep_id in ready_map
+        items.append(item)
+
+    # Also include already-downloaded podcast episodes whose feed was later unsubscribed
+    for ep in local_eps:
+        if ep.get("ready") and ep["id"].startswith("pod-") and ep["id"] not in seen_ids:
+            items.append(
+                {
+                    "id": ep["id"],
+                    "source": "podcast",
+                    "feed_id": "cached",
+                    "media_type": "podcast",
+                    "title": ep.get("title") or ep["id"],
+                    "program": ep.get("show") or "Podcast",
+                    "program_tag": ep.get("show") or "Podcast",
+                    "program_slug": "cached",
+                    "date": ep.get("date") or "",
+                    "duration": int(round(ep.get("duration") or 0)),
+                    "audio_url": "",
+                    "story_url": ep.get("source_url") or "",
+                    "transcript_url": "",
+                    "transcript_type": "",
+                    "has_transcript": False,
+                    "cached": True,
+                }
+            )
+
+    return web.json_response(
+        {
+            "fetched_at": catalog.get("fetched_at", 0),
+            "feeds": catalog.get("feeds", []),
+            "presets": CURATED_PODCAST_PRESETS,
+            "count": len(items),
+            "items": items,
+            "errors": catalog.get("errors", []),
+        }
+    )
+
+
+async def handle_import_podcast(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    ep_id = (payload.get("episode_id") or payload.get("id") or "").strip()
+    audio_url = (payload.get("audio_url") or "").strip()
+    force = bool(payload.get("force", False))
+
+    if not ep_id or not re.match(r"^[A-Za-z0-9_\-]+$", ep_id):
+        return web.json_response({"error": "无效的播客节目 ID"}, status=400)
+    if not audio_url:
+        return web.json_response({"error": "缺少播客音频链接"}, status=400)
+
+    ep_dir = _safe_episode_dir(ep_id)
+    if not force and (ep_dir / "prosody.json").exists() and _find_episode_audio(ep_dir) is not None:
+        return web.json_response(
+            {
+                "cached": True,
+                "episode_id": ep_id,
+                "message": "该播客已在本地缓存，立即加载",
+            }
+        )
+
+    with JOBS_LOCK:
+        for existing in JOBS.values():
+            if existing.get("episode_id") == ep_id and existing.get("status") == "running":
+                return web.json_response(
+                    {"cached": False, "job_id": existing["job_id"], "episode_id": ep_id}
+                )
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "episode_id": ep_id,
+            "status": "running",
+            "progress": 0.02,
+            "message": "准备下载播客音频...",
+            "error": None,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    episode_spec = {
+        "id": ep_id,
+        "audio_url": audio_url,
+        "title": payload.get("title") or ep_id,
+        "program": payload.get("program") or payload.get("show") or "Podcast",
+        "program_tag": payload.get("program_tag") or "",
+        "feed_id": payload.get("feed_id") or "",
+        "date": payload.get("date") or "",
+        "duration": payload.get("duration") or 0,
+        "story_url": payload.get("story_url") or "",
+        "transcript_url": payload.get("transcript_url") or "",
+        "transcript_type": payload.get("transcript_type") or "",
+    }
+
+    def worker():
+        def fetch_cb(msg: str, prog: float):
+            _update_job(job_id, message=msg, progress=round(float(prog), 3))
+
+        def align_cb(msg: str, prog: float):
+            # Map aligner's [0.30..0.98] cleanly into [0.46..0.99] after download + Whisper ASR
+            scaled = 0.46 + 0.53 * max(0.0, min(1.0, (float(prog) - 0.25) / 0.75))
+            _update_job(job_id, message=msg, progress=round(scaled, 3))
+
+        try:
+            fetch_podcast_episode(episode_spec, DATA_DIR, progress_cb=fetch_cb)
+            _run_analyze_episode(ep_dir, progress_cb=align_cb)
+            _update_job(
+                job_id,
+                status="done",
+                progress=1.0,
+                message="播客解析完成！正在打开播放器...",
+            )
+            _start_bilingual_prefetch(ep_id, ep_dir)
+        except Exception as exc:
+            _update_job(
+                job_id,
+                status="error",
+                error=str(exc),
+                message=f"播客处理失败: {exc}",
             )
 
     threading.Thread(target=worker, daemon=True).start()
@@ -997,6 +1202,10 @@ def create_app() -> web.Application:
     app.router.add_put("/api/progress", handle_put_progress)
     app.router.add_get("/api/dict", handle_dict_lookup)
     app.router.add_get("/api/npr/catalog", handle_npr_catalog)
+    app.router.add_get("/api/podcasts/feeds", handle_list_podcast_feeds)
+    app.router.add_post("/api/podcasts/feeds", handle_add_podcast_feed)
+    app.router.add_delete("/api/podcasts/feeds/{feed_id}", handle_delete_podcast_feed)
+    app.router.add_get("/api/podcasts/catalog", handle_podcast_catalog)
     app.router.add_get("/api/episodes", handle_list_episodes)
     app.router.add_get("/api/episodes/{ep_id}/prosody", handle_get_prosody)
     app.router.add_get("/api/episodes/{ep_id}/audio", handle_get_audio)
@@ -1012,6 +1221,7 @@ def create_app() -> web.Application:
     app.router.add_delete("/api/episodes/{ep_id}", handle_delete_episode)
     app.router.add_post("/api/import", handle_import_npr)
     app.router.add_post("/api/import/youtube", handle_import_youtube)
+    app.router.add_post("/api/import/podcast", handle_import_podcast)
     app.router.add_post("/api/upload", handle_upload_local)
     app.router.add_get("/api/jobs/{job_id}", handle_job_status)
     return app

@@ -206,6 +206,199 @@ html, body {
   gap: 4px;
 }
 
+.sidebar-source-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--border-subtle);
+}
+.source-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: all 0.14s;
+  white-space: nowrap;
+}
+.source-tab:hover {
+  color: var(--text-primary);
+}
+.source-tab.active {
+  background: rgba(255, 190, 77, 0.18);
+  color: var(--accent-bright);
+}
+
+.filter-chip.add-rss-chip {
+  border-style: dashed;
+  border-color: rgba(255, 190, 77, 0.42);
+  color: var(--accent-bright);
+  background: rgba(255, 190, 77, 0.06);
+}
+.filter-chip.add-rss-chip:hover {
+  background: rgba(255, 190, 77, 0.16);
+}
+
+.cat-tr-tag {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(92, 225, 230, 0.12);
+  color: #8ee6eb;
+  white-space: nowrap;
+}
+.cat-tr-tag.is-official {
+  background: rgba(107, 229, 164, 0.13);
+  color: var(--mint);
+}
+
+.podcast-empty-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+}
+.podcast-empty-box p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.podcast-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.podcast-quick-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s;
+}
+.podcast-quick-btn:hover {
+  border-color: rgba(255, 190, 77, 0.45);
+  background: rgba(255, 190, 77, 0.09);
+}
+.podcast-quick-btn small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.podcast-quick-add {
+  color: var(--accent-bright);
+  font-weight: 600;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.podcast-modal-card {
+  max-width: 580px;
+  max-height: 86vh;
+  overflow-y: auto;
+}
+.podcast-modal-section {
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.podcast-sec-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-secondary);
+}
+.podcast-preset-list,
+.podcast-subs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.podcast-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+}
+.podcast-row-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.podcast-row-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.podcast-row-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.podcast-row-btn {
+  flex-shrink: 0;
+  height: 27px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 190, 77, 0.42);
+  background: rgba(255, 190, 77, 0.14);
+  color: var(--accent-bright);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.podcast-row-btn:hover:not(:disabled) {
+  background: rgba(255, 190, 77, 0.26);
+}
+.podcast-row-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+  border-color: rgba(107, 229, 164, 0.35);
+  background: rgba(107, 229, 164, 0.12);
+  color: var(--mint);
+}
+.podcast-row-btn.danger {
+  border-color: rgba(255, 90, 110, 0.4);
+  background: rgba(255, 90, 110, 0.1);
+  color: #ff8596;
+}
+.podcast-row-btn.danger:hover {
+  background: rgba(255, 90, 110, 0.24);
+  color: #ffd5dc;
+}
+
 .mini-icon-btn {
   width: 28px;
   height: 28px;

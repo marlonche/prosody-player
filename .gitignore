@@ -1,5 +1,6 @@
-# Large speech alignment model (>100MB GitHub limit; auto-downloaded on first analysis)
+# Large speech models (>100MB GitHub limit; auto-downloaded on first use)
 models/wav2vec2-base-960h/
+models/whisper-*/
 models/seed-vc/
 models/openvoice/
 
