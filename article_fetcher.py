@@ -64,35 +64,56 @@ CURATED_ARTICLE_PRESETS = [
         "title": "BBC News - World",
         "tag": "BBC World",
         "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
-        "desc": "BBC 国际新闻精选（自动提取全文 · 英式表达）",
+        "desc": "BBC 国际新闻精选（完整全文 + 配图 · 英式表达）",
     },
     {
         "group": "BBC",
         "title": "BBC News - Technology",
         "tag": "BBC Tech",
         "url": "https://feeds.bbci.co.uk/news/technology/rss.xml",
-        "desc": "BBC 科技新闻报道（自动提取全文）",
+        "desc": "BBC 科技新闻报道（完整全文 + 配图）",
     },
     {
-        "group": "Guardian",
-        "title": "The Guardian - World",
-        "tag": "Guardian",
-        "url": "https://www.theguardian.com/world/rss",
-        "desc": "卫报国际深度报道（免付费墙全文）",
+        "group": "CBC",
+        "title": "CBC News - World",
+        "tag": "CBC World",
+        "url": "https://www.cbc.ca/webfeed/rss/rss-world",
+        "desc": "加拿大广播公司国际深度报道（完整全文 + 配图）",
     },
     {
-        "group": "Guardian",
-        "title": "The Guardian - Tech",
-        "tag": "Guardian Tech",
-        "url": "https://www.theguardian.com/uk/technology/rss",
-        "desc": "卫报科技专栏（免付费墙全文）",
+        "group": "ABC AU",
+        "title": "ABC News (Australia)",
+        "tag": "ABC AU",
+        "url": "https://www.abc.net.au/news/feed/51120/rss.xml",
+        "desc": "澳大利亚广播公司国际与亚太新闻（完整全文 + 配图）",
+    },
+    {
+        "group": "NPR",
+        "title": "NPR News",
+        "tag": "NPR Text",
+        "url": "https://feeds.npr.org/1001/rss.xml",
+        "desc": "NPR 图文新闻头条（完整全文 + 配图）",
     },
     {
         "group": "Ars",
         "title": "Ars Technica",
         "tag": "Ars",
         "url": "https://feeds.arstechnica.com/arstechnica/index",
-        "desc": "硬核科技与科学深度长文（RSS 自带全文）",
+        "desc": "硬核科技与科学深度长文（完整全文 + 配图）",
+    },
+    {
+        "group": "The Verge",
+        "title": "The Verge",
+        "tag": "The Verge",
+        "url": "https://www.theverge.com/rss/index.xml",
+        "desc": "科技、AI 与消费电子深度报道（完整全文 + 配图）",
+    },
+    {
+        "group": "TechCrunch",
+        "title": "TechCrunch",
+        "tag": "TechCrunch",
+        "url": "https://techcrunch.com/feed/",
+        "desc": "硅谷创投与科技资讯（完整全文 + 配图）",
     },
     {
         "group": "MIT Tech",
@@ -102,32 +123,11 @@ CURATED_ARTICLE_PRESETS = [
         "desc": "麻省理工科技评论（前沿 AI 与科技趋势）",
     },
     {
-        "group": "TechCrunch",
-        "title": "TechCrunch",
-        "tag": "TechCrunch",
-        "url": "https://techcrunch.com/feed/",
-        "desc": "硅谷创投与科技资讯",
-    },
-    {
         "group": "Aeon",
         "title": "Aeon Essays",
         "tag": "Aeon",
         "url": "https://aeon.co/feed.rss",
         "desc": "思想、哲学、心理与科学英文随笔（高级阅读）",
-    },
-    {
-        "group": "NPR",
-        "title": "NPR News",
-        "tag": "NPR Text",
-        "url": "https://feeds.npr.org/1001/rss.xml",
-        "desc": "NPR 图文新闻头条（RSS 自带正文）",
-    },
-    {
-        "group": "NYT",
-        "title": "NYT World",
-        "tag": "NYT",
-        "url": "https://rss.nytimes.com/services/xml/rss/nyt/World.xml",
-        "desc": "纽约时报国际新闻摘要",
     },
 ]
 
@@ -178,6 +178,8 @@ def infer_article_group(url: str = "", title: str = "") -> str:
     rules = [
         ("bbci.co.uk", "BBC"),
         ("bbc.co", "BBC"),
+        ("cbc.ca", "CBC"),
+        ("abc.net.au", "ABC AU"),
         ("theguardian", "Guardian"),
         ("arstechnica", "Ars"),
         ("technologyreview", "MIT Tech"),
@@ -928,6 +930,9 @@ def synthesize_article_audio(
 
 PUBLISHER_STYLES = {
     "BBC": {"accent": "#bb1919", "font": "sans", "label": "BBC News"},
+    "CBC": {"accent": "#e60505", "font": "sans", "label": "CBC News"},
+    "ABC AU": {"accent": "#005eb8", "font": "sans", "label": "ABC News"},
+    "The Verge": {"accent": "#e1127a", "font": "sans", "label": "The Verge"},
     "Guardian": {"accent": "#052962", "font": "serif", "label": "The Guardian"},
     "NYT": {"accent": "#121212", "font": "serif", "label": "The New York Times"},
     "Aeon": {"accent": "#a83226", "font": "serif", "label": "Aeon"},
@@ -1190,6 +1195,11 @@ def fetch_article_reader_content(
         try:
             cached_page = json.loads(cache_file.read_text(encoding="utf-8"))
             if cached_page.get("body_html"):
+                if "is_excerpt_only" not in cached_page:
+                    cached_page["is_excerpt_only"] = (
+                        not bool(cached_page.get("fetched_full_web"))
+                        and int(cached_page.get("word_count") or 0) < 260
+                    )
                 return cached_page
         except Exception:
             pass
@@ -1219,10 +1229,12 @@ def fetch_article_reader_content(
     hero_image = ""
     author = ""
     fetched_full_web = False
+    web_fetch_status = 0
 
     if rss_words < 300 and article_url:
         try:
             resp = _http_get_with_retry(article_url, headers=WEB_HEADERS, retries=2, timeout=18)
+            web_fetch_status = int(resp.status_code)
             if resp.status_code == 200 and resp.text:
                 bundle = _extract_webpage_reader_bundle(resp.text, resp.url or article_url)
                 web_words = len(" ".join(bundle["paragraphs"]).split())
@@ -1244,6 +1256,7 @@ def fetch_article_reader_content(
 
     word_count = len(" ".join(paras).split())
     read_minutes = max(1, int(round(word_count / 210))) if word_count else 1
+    is_excerpt_only = (not fetched_full_web) and (word_count < 260)
 
     result = {
         "id": art_id,
@@ -1259,6 +1272,8 @@ def fetch_article_reader_content(
         "word_count": word_count,
         "read_minutes": read_minutes,
         "fetched_full_web": fetched_full_web,
+        "web_fetch_status": web_fetch_status,
+        "is_excerpt_only": is_excerpt_only,
         "style": pub_style,
         "fetched_at": time.time(),
     }

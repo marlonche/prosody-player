@@ -83,6 +83,8 @@
   const readerHeroWrap = $("readerHeroWrap");
   const readerHeroImg = $("readerHeroImg");
   const readerBodyHtml = $("readerBodyHtml");
+  const readerExcerptNotice = $("readerExcerptNotice");
+  const readerExcerptLink = $("readerExcerptLink");
 
   const emptyState = $("emptyState");
   const prosodyStage = $("prosodyStage");
@@ -6167,6 +6169,7 @@
     if (readerByline) readerByline.textContent = item.date || "";
     if (readerMetaStats) readerMetaStats.textContent = "正在加载原文排版…";
     if (readerHeroWrap) readerHeroWrap.classList.add("hidden");
+    if (readerExcerptNotice) readerExcerptNotice.classList.add("hidden");
     if (readerBodyHtml) readerBodyHtml.innerHTML = `<div class="reader-loading">正在提取原文内容（不会自动合成语音）…</div>`;
     if (readerSourceLink) {
       const srcUrl = item.article_url || item.story_url || "";
@@ -6225,6 +6228,7 @@
       const statsParts = [];
       if (data.word_count) statsParts.push(`${data.word_count} 词`);
       if (data.read_minutes) statsParts.push(`约 ${data.read_minutes} 分钟阅读`);
+      if (data.is_excerpt_only) statsParts.push("仅 RSS 摘要");
       if (readerMetaStats) readerMetaStats.textContent = statsParts.join(" · ");
 
       if (data.hero_image && readerHeroWrap && readerHeroImg) {
@@ -6237,10 +6241,18 @@
       if (readerBodyHtml) {
         readerBodyHtml.innerHTML = data.body_html || "";
       }
+      const srcUrl = data.article_url || item.article_url || item.story_url || "";
       if (readerSourceLink) {
-        const srcUrl = data.article_url || item.article_url || item.story_url || "";
         readerSourceLink.href = srcUrl || "#";
         readerSourceLink.classList.toggle("hidden", !srcUrl);
+      }
+      if (readerExcerptNotice) {
+        const showExcerpt = Boolean(data.is_excerpt_only);
+        readerExcerptNotice.classList.toggle("hidden", !showExcerpt);
+        if (readerExcerptLink) {
+          readerExcerptLink.href = srcUrl || "#";
+          readerExcerptLink.classList.toggle("hidden", !srcUrl);
+        }
       }
       syncReaderSynthesizeButton();
     } catch (err) {
