@@ -20,9 +20,9 @@
   // ------------------------------------------------------------------------
   const $ = (id) => document.getElementById(id);
 
-  const sidebarToggleBtn = $("sidebarToggleBtn");
+  const sidebarHoverZone = $("sidebarHoverZone");
   const nprSidebar = $("nprSidebar");
-  const collapseSidebarBtn = $("collapseSidebarBtn");
+  const pinSidebarBtn = $("pinSidebarBtn");
   const refreshCatalogBtn = $("refreshCatalogBtn");
   const addPodcastBtn = $("addPodcastBtn");
   const sidebarSourceTabs = $("sidebarSourceTabs");
@@ -147,7 +147,6 @@
   let lastBilingualActiveEl = null;
   let lastTranscriptActiveEl = null;
 
-  const youtubeToggleBtn = $("youtubeToggleBtn");
   const youtubeModal = $("youtubeModal");
   const youtubeForm = $("youtubeForm");
   const youtubeUrlInput = $("youtubeUrlInput");
@@ -156,7 +155,6 @@
   const ytRemoveBgmHint = $("ytRemoveBgmHint");
   const youtubeSubmitBtn = $("youtubeSubmitBtn");
 
-  const uploadToggleBtn = $("uploadToggleBtn");
   const uploadModal = $("uploadModal");
   const uploadForm = $("uploadForm");
   const uploadTitle = $("uploadTitle");
@@ -215,7 +213,10 @@
     articleTtsVoice: "en-US-AndrewMultilingualNeural",
     activeArticle: null, // currently open article item in Reader View
     readerTheme: "dark", // "dark" (Twilight) | "light"
-    sidebarCollapsed: false,
+    localEpisodes: [], // all ready episodes from /api/episodes (for YouTube & 本地 tabs)
+    localFetching: false,
+    sidebarPinned: false, // false = floating hover sidebar; true = pinned side-by-side
+    sidebarHoverOpen: false,
     loadingEpisodeId: null,
     episode: null, // full prosody.json
     speakerColors: new Map(),
@@ -5890,54 +5891,105 @@
   }
 
   // ------------------------------------------------------------------------
-  // NPR Catalog Sidebar, Episode Loading & Background Job Polling
+  // Floating / Pinnable Left Sidebar, 5 Category Tabs & Background Job Polling
   // ------------------------------------------------------------------------
-  function setSidebarCollapsed(collapsed) {
-    state.sidebarCollapsed = collapsed;
-    nprSidebar.classList.toggle("collapsed", collapsed);
-    sidebarToggleBtn.classList.toggle("active", !collapsed);
-    saveSettings();
-    // Refit stage after sidebar CSS width transition settles
+  let sidebarHideTimer = null;
+
+  function setFloatingSidebarOpen(open) {
+    if (state.sidebarPinned || state.listenFullscreen) {
+      state.sidebarHoverOpen = false;
+      nprSidebar.classList.remove("is-open");
+      return;
+    }
+    state.sidebarHoverOpen = Boolean(open);
+    nprSidebar.classList.toggle("is-open", state.sidebarHoverOpen);
+  }
+
+  function scheduleFloatingSidebarHide(delayMs = 240) {
+    clearTimeout(sidebarHideTimer);
+    if (state.sidebarPinned) return;
+    sidebarHideTimer = setTimeout(() => {
+      if (state.sidebarPinned) return;
+      if (document.activeElement === catalogSearch) return;
+      setFloatingSidebarOpen(false);
+    }, delayMs);
+  }
+
+  function setSidebarPinned(pinned, persist = true) {
+    clearTimeout(sidebarHideTimer);
+    state.sidebarPinned = Boolean(pinned);
+    nprSidebar.classList.toggle("is-pinned", state.sidebarPinned);
+    nprSidebar.classList.toggle("is-floating", !state.sidebarPinned);
+    if (state.sidebarPinned) {
+      state.sidebarHoverOpen = false;
+      nprSidebar.classList.remove("is-open");
+    }
+    if (sidebarHoverZone) {
+      sidebarHoverZone.classList.toggle("hidden-zone", state.sidebarPinned);
+    }
+    if (pinSidebarBtn) {
+      pinSidebarBtn.classList.toggle("is-pinned", state.sidebarPinned);
+      pinSidebarBtn.setAttribute("aria-pressed", String(state.sidebarPinned));
+      pinSidebarBtn.title = state.sidebarPinned
+        ? "取消固定侧边栏（改为悬停浮动） (B)"
+        : "固定侧边栏 (B)";
+    }
+    if (persist) saveSettings();
+    // Refit stage after sidebar layout settles
     setTimeout(() => {
       renderStageLines(true);
       drawTimeline(getMediaTime());
-    }, 260);
+    }, 220);
   }
 
-  async function loadLocalCachedEpisodes() {
+  async function loadLocalCachedEpisodes(showSpinner = false) {
+    state.localFetching = true;
+    if (showSpinner && (state.sidebarSource === "youtube" || state.sidebarSource === "local")) {
+      refreshCatalogBtn.classList.add("spinning");
+    }
     try {
       const resp = await fetch("/api/episodes");
-      if (!resp.ok) return [];
+      if (!resp.ok) return state.localEpisodes || [];
       const data = await resp.json();
       const localEps = (data.episodes || []).filter((e) => e.ready);
       const mapped = localEps.map((ep) => {
-        const isYt = ep.media_type === "youtube" || ep.id.startsWith("yt-");
+        const isYt = ep.media_type === "youtube" || String(ep.id || "").startsWith("yt-");
+        const isLocalUpload = String(ep.id || "").startsWith("local-") || ep.show === "Local Upload";
+        const isPod = ep.media_type === "podcast" || String(ep.id || "").startsWith("pod-");
+        const isArt = ep.media_type === "article" || String(ep.id || "").startsWith("art-");
         return {
           id: ep.id,
-          media_type: isYt ? "youtube" : "audio",
+          media_type: isYt ? "youtube" : (isPod ? "podcast" : (isArt ? "article" : "audio")),
+          is_local_upload: isLocalUpload,
           youtube_id: ep.youtube_id || "",
           title: ep.title || ep.id,
-          program: ep.show || (isYt ? "YouTube" : "已下载"),
-          program_tag: isYt ? "YouTube" : ep.id.startsWith("local-") ? "Local" : "已缓存",
+          program: ep.show || (isYt ? "YouTube" : (isLocalUpload ? "本地音频" : "已下载")),
+          program_tag: isYt ? "YouTube" : (isLocalUpload ? "本地" : (ep.show || "已缓存")),
           program_slug: "cached",
           date: ep.date || "",
           duration: Math.round(ep.duration || 0),
           transcript_url: ep.source_url || `https://www.npr.org/transcripts/${ep.id}`,
-          story_url: "",
+          story_url: ep.source_url || "",
           cached: true,
           is_latest: false,
         };
       });
 
+      state.localEpisodes = mapped;
       // Seed state.catalog immediately if NPR catalog hasn't arrived yet
       if (!state.catalog.length && mapped.length) {
         state.catalog = mapped;
-        renderCatalogSidebar();
       }
+      renderCatalogSidebar();
       return mapped;
     } catch (err) {
       console.error("Failed to list local episodes:", err);
-      return [];
+      return state.localEpisodes || [];
+    } finally {
+      state.localFetching = false;
+      if (state.sidebarSource === "youtube" || state.sidebarSource === "local") {
+        refreshCatalogBtn.classList.remove("spinning");
+      }
     }
   }
 
@@ -6013,8 +6065,8 @@
     }
   }
 
-  function setSidebarSource(source, persist = true) {
-    if (!["npr", "podcast", "article"].includes(source)) source = "npr";
+  function setSidebarSource(source, persist = true, refreshOnSelect = false) {
+    if (!["npr", "podcast", "article", "youtube", "local"].includes(source)) source = "npr";
     state.sidebarSource = source;
     if (sidebarSourceTabs) {
       sidebarSourceTabs.querySelectorAll(".source-tab").forEach((btn) => {
@@ -6025,18 +6077,33 @@
     if (podcastFilterTabs) podcastFilterTabs.classList.toggle("hidden", source !== "podcast");
     if (articleFilterTabs) articleFilterTabs.classList.toggle("hidden", source !== "article");
     if (addPodcastBtn) {
+      // Only NPR hides the '+' button; podcast / article / youtube / local all show '+'
       addPodcastBtn.classList.toggle("hidden", source === "npr");
-      addPodcastBtn.title = source === "article" ? "订阅 / 管理文章 RSS" : "订阅 / 管理播客 RSS";
+      const titles = {
+        podcast: "订阅 / 管理播客 RSS",
+        article: "订阅 / 管理文章 RSS",
+        youtube: "导入 YouTube 视频链接",
+        local: "上传本地音频文件",
+      };
+      addPodcastBtn.title = titles[source] || "添加";
     }
     if (source === "podcast") {
       renderPodcastFilterChips();
-      if (!state.podcastFeeds.length && !state.podcastPresets.length && !state.podcastFetching) {
+      if (refreshOnSelect || (!state.podcastFeeds.length && !state.podcastPresets.length && !state.podcastFetching)) {
         refreshPodcastCatalog(false);
       }
     } else if (source === "article") {
       renderArticleFilterChips();
-      if (!state.articleFeeds.length && !state.articlePresets.length && !state.articleFetching) {
+      if (refreshOnSelect || (!state.articleFeeds.length && !state.articlePresets.length && !state.articleFetching)) {
         refreshArticleCatalog(false);
+      }
+    } else if (source === "npr") {
+      if (refreshOnSelect && !state.catalogFetching) {
+        refreshCatalog(false);
+      }
+    } else if (source === "youtube" || source === "local") {
+      if (refreshOnSelect || !state.localEpisodes.length) {
+        loadLocalCachedEpisodes(true);
       }
     }
     renderCatalogSidebar();
@@ -6564,10 +6631,72 @@
     if (podcastUrlInput) setTimeout(() => podcastUrlInput.focus(), 40);
   }
 
+  function openYouTubeModal() {
+    closeAllOverlays();
+    syncDemucsUi();
+    if (youtubeModal) youtubeModal.classList.remove("hidden");
+    if (youtubeUrlInput) setTimeout(() => youtubeUrlInput.focus(), 40);
+  }
+
+  function openUploadModal() {
+    closeAllOverlays();
+    syncDemucsUi();
+    if (uploadModal) uploadModal.classList.remove("hidden");
+  }
+
   function renderCatalogSidebar() {
     const query = (catalogSearch.value || "").trim().toLowerCase();
     const isPodTab = state.sidebarSource === "podcast";
     const isArtTab = state.sidebarSource === "article";
+    const isYtTab = state.sidebarSource === "youtube";
+    const isLocalTab = state.sidebarSource === "local";
+
+    if (isYtTab || isLocalTab) {
+      const base = (state.localEpisodes || []).filter((it) => {
+        const isYt = it.media_type === "youtube" || String(it.id || "").startsWith("yt-");
+        if (isYtTab) return isYt;
+        return Boolean(it.is_local_upload || String(it.id || "").startsWith("local-") || it.program === "Local Upload");
+      });
+      const filtered = base.filter((it) => {
+        if (!query) return true;
+        const hay = `${it.title || ""} ${it.program || ""} ${it.date || ""}`.toLowerCase();
+        return hay.includes(query);
+      });
+
+      catalogCountBadge.textContent = String(filtered.length);
+
+      if (!filtered.length) {
+        if (state.localFetching) {
+          catalogList.innerHTML = `<div class="catalog-loading">正在刷新列表…</div>`;
+          return;
+        }
+        if (!query) {
+          const box = document.createElement("div");
+          box.className = "podcast-empty-box";
+          if (isYtTab) {
+            box.innerHTML = `
+              <p>还没有导入 YouTube 视频。点击右上角 <strong>+</strong> 或下方按钮粘贴任意带英文字幕的 YouTube 链接即可内嵌播放并同步韵律字幕。</p>
+              <button type="button" class="primary-btn" id="inlineOpenYtBtn" style="height:34px;font-size:12.5px;">+ 导入 YouTube 视频</button>
+            `;
+            box.querySelector("#inlineOpenYtBtn").addEventListener("click", openYouTubeModal);
+          } else {
+            box.innerHTML = `
+              <p>还没有上传本地音频。点击右上角 <strong>+</strong> 或下方按钮选择 MP3 / WAV / M4A 音频（不填文本将自动调用本地 Whisper 提取英文字幕）。</p>
+              <button type="button" class="primary-btn" id="inlineOpenLocalBtn" style="height:34px;font-size:12.5px;">+ 上传本地音频</button>
+            `;
+            box.querySelector("#inlineOpenLocalBtn").addEventListener("click", openUploadModal);
+          }
+          catalogList.innerHTML = "";
+          catalogList.appendChild(box);
+          return;
+        }
+        catalogList.innerHTML = `<div class="catalog-loading">${isYtTab ? "没有匹配的 YouTube 视频" : "没有匹配的本地音频"}</div>`;
+        return;
+      }
+
+      renderSidebarEpisodeCards(filtered, isYtTab ? "youtube" : "local");
+      return;
+    }
 
     if (isArtTab) {
       const aFilter = state.articleFilter;
@@ -6851,6 +6980,7 @@
                 state.articleItems = state.articleItems.filter((x) => x.id !== it.id);
               }
             }
+            state.localEpisodes = (state.localEpisodes || []).filter((x) => x.id !== it.id);
             renderCatalogSidebar();
             showToast(`已删除「${it.title}」`);
           } catch (err) {
@@ -6867,6 +6997,11 @@
 
   async function handleSelectCatalogItem(item) {
     if (!item) return;
+
+    // Auto-collapse floating sidebar right after selecting an item
+    if (!state.sidebarPinned) {
+      setFloatingSidebarOpen(false);
+    }
 
     // Pure-text RSS articles: ALWAYS open clean editorial Reader View first!
     // TTS synthesis is strictly opt-in via the button in the Reader toolbar.
@@ -7348,15 +7483,13 @@
           }
           if (found) {
             found.cached = true;
-          } else {
-            const localItems = await loadLocalCachedEpisodes();
-            const newItem = localItems.find((x) => x.id === job.episode_id);
-            if (newItem && !state.catalog.some((x) => x.id === newItem.id)) {
-              state.catalog.unshift(newItem);
-              renderCatalogSidebar();
-            } else if (!foundPod && !foundArt) {
-              await refreshCatalog(false);
-            }
+          }
+          const localItems = await loadLocalCachedEpisodes(false);
+          const newItem = localItems.find((x) => x.id === job.episode_id);
+          if (!found && newItem && !state.catalog.some((x) => x.id === newItem.id)) {
+            state.catalog.unshift(newItem);
+          } else if (!found && !foundPod && !foundArt && !newItem) {
+            await refreshCatalog(false);
           }
           renderCatalogSidebar();
           await loadEpisode(job.episode_id, { autoPlay: Boolean(opts && opts.autoPlay) });
@@ -7400,6 +7533,9 @@
     if (podcastModal) podcastModal.classList.add("hidden");
     if (articleModal) articleModal.classList.add("hidden");
     drawerBackdrop.classList.add("hidden");
+    if (!state.sidebarPinned && state.sidebarHoverOpen) {
+      setFloatingSidebarOpen(false);
+    }
   }
 
   function renderTranscriptDrawer() {
@@ -7725,7 +7861,7 @@
       practiceAudioMode: state.practiceAudioMode,
       playbackRate: state.preferredAudioRate || parseFloat(speedSelect.value) || 1.0,
       ytSize: state.ytSize,
-      sidebarCollapsed: state.sidebarCollapsed,
+      sidebarPinned: state.sidebarPinned,
       sidebarSource: state.sidebarSource,
       catalogFilter: state.catalogFilter,
       podcastFilter: state.podcastFilter,
@@ -7842,10 +7978,10 @@
       setYouTubeSize(cfg.ytSize, false);
     }
 
-    if (typeof cfg.sidebarCollapsed === "boolean") {
-      state.sidebarCollapsed = cfg.sidebarCollapsed;
-      nprSidebar.classList.toggle("collapsed", state.sidebarCollapsed);
-      sidebarToggleBtn.classList.toggle("active", !state.sidebarCollapsed);
+    if (typeof cfg.sidebarPinned === "boolean") {
+      setSidebarPinned(cfg.sidebarPinned, false);
+    } else {
+      setSidebarPinned(false, false);
     }
 
     if (typeof cfg.catalogFilter === "string" && cfg.catalogFilter) {
@@ -7876,8 +8012,8 @@
       applyReaderTheme(cfg.readerTheme);
     }
 
-    if (cfg.sidebarSource === "npr" || cfg.sidebarSource === "podcast" || cfg.sidebarSource === "article") {
-      setSidebarSource(cfg.sidebarSource, false);
+    if (["npr", "podcast", "article", "youtube", "local"].includes(cfg.sidebarSource)) {
+      setSidebarSource(cfg.sidebarSource, false, false);
     }
 
     if (typeof cfg.lastEpisodeId === "string" && cfg.lastEpisodeId) {
@@ -7984,19 +8120,61 @@
     stopPracticeReplay(true);
   });
 
-  sidebarToggleBtn.addEventListener("click", () => {
-    setSidebarCollapsed(!state.sidebarCollapsed);
-  });
+  if (pinSidebarBtn) {
+    pinSidebarBtn.addEventListener("click", () => {
+      setSidebarPinned(!state.sidebarPinned, true);
+    });
+  }
 
-  collapseSidebarBtn.addEventListener("click", () => {
-    setSidebarCollapsed(true);
-  });
+  if (sidebarHoverZone) {
+    sidebarHoverZone.addEventListener("mouseenter", () => {
+      if (state.sidebarPinned || state.listenFullscreen) return;
+      clearTimeout(sidebarHideTimer);
+      setFloatingSidebarOpen(true);
+    });
+    sidebarHoverZone.addEventListener("click", () => {
+      if (state.sidebarPinned || state.listenFullscreen) return;
+      clearTimeout(sidebarHideTimer);
+      setFloatingSidebarOpen(true);
+    });
+  }
+
+  if (nprSidebar) {
+    nprSidebar.addEventListener("mouseenter", () => {
+      if (state.sidebarPinned) return;
+      clearTimeout(sidebarHideTimer);
+      setFloatingSidebarOpen(true);
+    });
+    nprSidebar.addEventListener("mouseleave", () => {
+      if (state.sidebarPinned) return;
+      scheduleFloatingSidebarHide(240);
+    });
+  }
+
+  if (catalogSearch) {
+    catalogSearch.addEventListener("blur", () => {
+      if (!state.sidebarPinned && nprSidebar && !nprSidebar.matches(":hover")) {
+        scheduleFloatingSidebarHide(260);
+      }
+    });
+  }
+
+  const workspaceMainEl = document.querySelector(".workspace-main");
+  if (workspaceMainEl) {
+    workspaceMainEl.addEventListener("pointerdown", () => {
+      if (!state.sidebarPinned && state.sidebarHoverOpen) {
+        setFloatingSidebarOpen(false);
+      }
+    });
+  }
 
   refreshCatalogBtn.addEventListener("click", () => {
     if (state.sidebarSource === "podcast") {
       refreshPodcastCatalog(true);
     } else if (state.sidebarSource === "article") {
       refreshArticleCatalog(true);
+    } else if (state.sidebarSource === "youtube" || state.sidebarSource === "local") {
+      loadLocalCachedEpisodes(true);
     } else {
       refreshCatalog(true);
     }
@@ -8006,8 +8184,12 @@
     addPodcastBtn.addEventListener("click", () => {
       if (state.sidebarSource === "article") {
         openArticleModal();
-      } else {
+      } else if (state.sidebarSource === "podcast") {
         openPodcastModal();
+      } else if (state.sidebarSource === "youtube") {
+        openYouTubeModal();
+      } else if (state.sidebarSource === "local") {
+        openUploadModal();
       }
     });
   }
@@ -8120,7 +8302,7 @@
       const btn = e.target.closest(".source-tab");
       if (!btn) return;
       const src = btn.dataset.source;
-      if (src) setSidebarSource(src, true);
+      if (src) setSidebarSource(src, true, true);
     });
   }
 
@@ -8459,16 +8641,6 @@
       loadBilingual(true);
     });
   }
-  if (youtubeToggleBtn && youtubeModal) {
-    youtubeToggleBtn.addEventListener("click", () => {
-      closeAllOverlays();
-      syncDemucsUi();
-      youtubeModal.classList.remove("hidden");
-      if (youtubeUrlInput) {
-        setTimeout(() => youtubeUrlInput.focus(), 40);
-      }
-    });
-  }
   if (youtubeForm) {
     youtubeForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -8491,11 +8663,6 @@
       if (sz) setYouTubeSize(sz, true);
     });
   }
-  uploadToggleBtn.addEventListener("click", () => {
-    closeAllOverlays();
-    syncDemucsUi();
-    uploadModal.classList.remove("hidden");
-  });
   drawerBackdrop.addEventListener("click", closeAllOverlays);
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", closeAllOverlays);
@@ -8580,7 +8747,7 @@
       e.preventDefault();
       jumpLine(1);
     } else if (e.key === "b" || e.key === "B") {
-      setSidebarCollapsed(!state.sidebarCollapsed);
+      setSidebarPinned(!state.sidebarPinned, true);
     } else if (e.key === "m" || e.key === "M") {
       if (!state.episode || !state.episode.words || !state.episode.words.length) return;
       e.preventDefault();
@@ -8602,6 +8769,7 @@
         setListenFullscreen(!state.listenFullscreen, true);
       }
     } else if (e.key === "t" || e.key === "T") {
+      if (inArticleReader || !state.episode) return;
       if (transcriptDrawer.classList.contains("hidden")) {
         openDrawer(transcriptDrawer);
         lastTranscriptActiveEl = null;
@@ -8610,6 +8778,7 @@
         closeAllOverlays();
       }
     } else if (e.key === "g" || e.key === "G") {
+      if (inArticleReader || !state.episode) return;
       if (bilingualDrawer && bilingualDrawer.classList.contains("hidden")) {
         openDrawer(bilingualDrawer);
         lastBilingualActiveEl = null;
@@ -8791,6 +8960,19 @@
     lastFsPtrY = e.clientY;
     revealFsBtnOnActivity();
 
+    // Reveal floating sidebar when cursor reaches the left edge (unpinned & non-fullscreen)
+    if (!state.sidebarPinned && !state.listenFullscreen) {
+      const anyModalOpen =
+        (uploadModal && !uploadModal.classList.contains("hidden")) ||
+        (youtubeModal && !youtubeModal.classList.contains("hidden")) ||
+        (podcastModal && !podcastModal.classList.contains("hidden")) ||
+        (articleModal && !articleModal.classList.contains("hidden"));
+      if (!anyModalOpen && e.clientX <= 14) {
+        clearTimeout(sidebarHideTimer);
+        if (!state.sidebarHoverOpen) setFloatingSidebarOpen(true);
+      }
+    }
+
     if (state.listenFullscreen && transportBar) {
       if (state.isScrubbing || isHoveringFsTransport || isPointerInFsBottomZone(e.clientY)) {
         showFsTransportWithIdleTimer();
@@ -8864,10 +9046,12 @@
       if (raw) {
         localCfg = JSON.parse(raw);
         applySettings(localCfg);
-      } else if (localStorage.getItem("prosody_sidebar_collapsed") === "1") {
-        applySettings({ sidebarCollapsed: true });
+      } else {
+        setSidebarPinned(false, false);
       }
-    } catch (_) { }
+    } catch (_) {
+      setSidebarPinned(false, false);
+    }
 
     // 2. Also load portable server-side data/_settings.json (survives browser/computer switches)
     try {

@@ -141,13 +141,14 @@ html, body {
 }
 
 /* ==========================================================================
-   Horizontal Workspace: Collapsible Left NPR Sidebar + Main Column
+   Horizontal Workspace: Floating / Pinnable Left Sidebar + Main Column
    ========================================================================== */
 .workspace-body {
   flex: 1;
   display: flex;
   min-height: 0;
   overflow: hidden;
+  position: relative;
 }
 
 .workspace-main {
@@ -159,51 +160,92 @@ html, body {
   position: relative;
 }
 
+/* Left-edge hotzone that reveals the floating sidebar on cursor hover */
+.sidebar-hover-zone {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 16px;
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-left: 3px;
+  cursor: pointer;
+}
+.sidebar-hover-zone.hidden-zone {
+  display: none;
+}
+.sidebar-edge-pill {
+  width: 4px;
+  height: 54px;
+  border-radius: 99px;
+  background: rgba(255, 190, 77, 0.28);
+  transition: background 0.16s ease, height 0.16s ease, opacity 0.16s ease;
+  opacity: 0.72;
+}
+.sidebar-hover-zone:hover .sidebar-edge-pill {
+  background: rgba(255, 190, 77, 0.78);
+  height: 76px;
+  opacity: 1;
+}
+
 .npr-sidebar {
-  width: 332px;
+  width: 368px;
+  max-width: 90vw;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: rgba(14, 18, 28, 0.92);
+  background: rgba(14, 18, 28, 0.96);
   border-right: 1px solid var(--border-subtle);
   overflow: hidden;
-  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, border-color 0.2s ease;
-  z-index: 15;
+  z-index: 30;
 }
 
-.npr-sidebar.collapsed {
-  width: 0;
+/* Pinned: sits cleanly side-by-side with content */
+.npr-sidebar.is-pinned {
+  position: relative;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Floating (unpinned): slides out over content on left-edge hover */
+.npr-sidebar.is-floating {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: rgba(14, 18, 28, 0.94);
+  backdrop-filter: blur(18px);
+  box-shadow: 12px 0 42px rgba(0, 0, 0, 0.56);
+  transform: translateX(-100%);
   opacity: 0;
-  border-right-color: transparent;
   pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+.npr-sidebar.is-floating.is-open {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .sidebar-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 13px 14px 10px;
+  gap: 6px;
+  padding: 10px 10px 9px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
-}
-
-.sidebar-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.sidebar-title-wrap h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--text-primary);
-  white-space: nowrap;
 }
 
 .sidebar-header-btns {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .sidebar-source-tabs {
@@ -214,14 +256,15 @@ html, body {
   border-radius: var(--radius-pill);
   background: rgba(0, 0, 0, 0.32);
   border: 1px solid var(--border-subtle);
+  min-width: 0;
 }
 .source-tab {
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 3px 8px;
+  padding: 3px 7px;
   border-radius: var(--radius-pill);
   cursor: pointer;
   transition: all 0.14s;
@@ -233,6 +276,19 @@ html, body {
 .source-tab.active {
   background: rgba(255, 190, 77, 0.18);
   color: var(--accent-bright);
+}
+
+.pin-btn svg {
+  transform: rotate(45deg);
+  transition: transform 0.18s ease;
+}
+.pin-btn.is-pinned {
+  color: var(--accent-bright);
+  background: rgba(255, 190, 77, 0.14);
+  border-color: rgba(255, 190, 77, 0.35);
+}
+.pin-btn.is-pinned svg {
+  transform: rotate(0deg);
 }
 
 .filter-chip.add-rss-chip {
@@ -830,7 +886,7 @@ html, body {
 
 .toast {
   position: fixed;
-  top: 74px;
+  top: 16px;
   left: 50%;
   transform: translateX(-50%);
   padding: 10px 18px;
@@ -864,15 +920,48 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 8px;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 2px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 6px;
   flex-shrink: 0;
 }
 .episode-meta-left {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 9px;
+  min-width: 160px;
+  flex: 1;
+}
+.episode-meta-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.mode-switcher.compact {
+  padding: 2px;
+}
+.mode-switcher.compact .mode-tab {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12px;
+  gap: 5px;
+}
+.mode-switcher.compact .mode-tab svg {
+  width: 13px;
+  height: 13px;
+}
+.icon-btn.compact-tool-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  gap: 5px;
+}
+.icon-btn.compact-tool-btn svg {
+  width: 13.5px;
+  height: 13.5px;
 }
 .meta-pill {
   font-size: 11px;
@@ -885,7 +974,7 @@ html, body {
 }
 .ep-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 550;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -895,7 +984,7 @@ html, body {
 .episode-meta-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 .meta-link {
@@ -1560,9 +1649,9 @@ html, body {
 }
 
 /* Fullscreen Immersive Listen Mode: hide top/side/tuning bars; transport bar floats on bottom hover */
-body.listen-fullscreen .topbar,
 body.listen-fullscreen .episode-meta,
 body.listen-fullscreen .npr-sidebar,
+body.listen-fullscreen .sidebar-hover-zone,
 body.listen-fullscreen .tuning-bar,
 body.listen-fullscreen .yt-size-bar {
   display: none !important;
