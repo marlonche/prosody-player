@@ -58,7 +58,7 @@
           </svg>
           <span>YouTube</span>
         </button>
-        <button id="uploadToggleBtn" class="icon-btn" title="导入本地音频与文本">
+        <button id="uploadToggleBtn" class="icon-btn" title="导入本地音频（文本可选，无字幕自动 Whisper 识别）">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="17 8 12 3 7 8"/>
@@ -522,7 +522,7 @@
     <div id="uploadModal" class="modal-backdrop hidden">
       <div class="modal-card">
         <div class="modal-header">
-          <h3>导入本地音频与英文文本</h3>
+          <h3>导入本地音频（无字幕自动 Whisper 识别）</h3>
           <button class="drawer-close" data-close="uploadModal">✕</button>
         </div>
         <form id="uploadForm" class="modal-form">
@@ -535,8 +535,8 @@
             <input id="uploadAudio" type="file" accept="audio/*" required />
           </label>
           <label>
-            对应英文文本（支持 <code>SPEAKER: text</code> 格式）
-            <textarea id="uploadTranscript" rows="7" placeholder="粘贴英文文本..." required></textarea>
+            对应英文文本（可选，留空将自动通过本地 Whisper 识别字幕；支持 <code>SPEAKER: text</code>）
+            <textarea id="uploadTranscript" rows="7" placeholder="粘贴英文文本（留空则自动调用本地离线 Whisper 提取英文字幕）..."></textarea>
           </label>
           <label id="uploadRemoveBgmLabel" class="modal-checkbox">
             <input id="uploadRemoveBgm" type="checkbox" />

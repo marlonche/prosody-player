@@ -1036,7 +1036,7 @@ async def handle_import_article(request: web.Request) -> web.Response:
 
 
 async def handle_upload_local(request: web.Request) -> web.Response:
-    """Support uploading a custom local audio file + transcript text."""
+    """Support uploading a custom local audio file (optional transcript; falls back to local Whisper ASR)."""
     reader = await request.multipart()
     title = ""
     transcript_text = ""
@@ -1066,9 +1066,9 @@ async def handle_upload_local(request: web.Request) -> web.Response:
                     break
                 audio_bytes.extend(chunk)
 
-    if not audio_bytes or not transcript_text:
+    if not audio_bytes:
         return web.json_response(
-            {"error": "请同时提供音频文件和英文文本"}, status=400
+            {"error": "请先选择音频文件"}, status=400
         )
 
     ep_id = f"local-{int(time.time())}-{uuid.uuid4().hex[:5]}"
@@ -1077,10 +1077,15 @@ async def handle_upload_local(request: web.Request) -> web.Response:
 
     audio_path = ep_dir / f"audio.{audio_ext}"
     audio_path.write_bytes(bytes(audio_bytes))
-    (ep_dir / "transcript.txt").write_text(transcript_text, encoding="utf-8")
 
-    paragraphs = [p.strip() for p in re.split(r"\n+", transcript_text) if p.strip()]
-    turns = parse_turns(paragraphs)
+    has_manual_transcript = bool(transcript_text)
+    if has_manual_transcript:
+        (ep_dir / "transcript.txt").write_text(transcript_text, encoding="utf-8")
+        paragraphs = [p.strip() for p in re.split(r"\n+", transcript_text) if p.strip()]
+        turns = parse_turns(paragraphs)
+    else:
+        turns = []
+
     meta = {
         "id": ep_id,
         "title": title or f"Local Audio ({ep_id})",
@@ -1090,6 +1095,7 @@ async def handle_upload_local(request: web.Request) -> web.Response:
         "source_url": "",
         "story_url": "",
         "audio_file": audio_path.name,
+        "transcript_source": "manual" if has_manual_transcript else "whisper",
         "turn_count": len(turns),
         "turns": turns,
     }
@@ -1097,14 +1103,19 @@ async def handle_upload_local(request: web.Request) -> web.Response:
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
+    init_msg = (
+        "已上传本地音频与文本，开始对齐分析..."
+        if has_manual_transcript
+        else "已上传本地音频，准备本地 Whisper 自动识别字幕..."
+    )
     job_id = uuid.uuid4().hex[:12]
     with JOBS_LOCK:
         JOBS[job_id] = {
             "job_id": job_id,
             "episode_id": ep_id,
             "status": "running",
-            "progress": 0.25,
-            "message": "已上传本地音频与文本，开始对齐分析...",
+            "progress": 0.25 if has_manual_transcript else 0.12,
+            "message": init_msg,
             "error": None,
             "created_at": time.time(),
             "updated_at": time.time(),
@@ -1115,13 +1126,40 @@ async def handle_upload_local(request: web.Request) -> web.Response:
             _update_job(job_id, message=msg, progress=round(float(prog), 3))
 
         try:
+            vocals_path = ep_dir / "vocals.m4a"
             if remove_bgm:
                 from vocal_separator import is_demucs_installed, separate_full_vocals
 
                 if is_demucs_installed():
-                    separate_full_vocals(audio_path, ep_dir / "vocals.m4a", progress_cb=cb)
+                    separate_full_vocals(audio_path, vocals_path, progress_cb=cb)
                 else:
-                    cb("未安装 demucs，跳过整轨去背景音乐，继续对齐...", 0.30)
+                    cb("未安装 demucs，跳过整轨去背景音乐，继续处理...", 0.20 if not has_manual_transcript else 0.30)
+
+            if not has_manual_transcript:
+                from whisper_asr import transcribe_audio_to_turns
+
+                asr_source = vocals_path if vocals_path.exists() else audio_path
+                asr_turns = transcribe_audio_to_turns(
+                    asr_source,
+                    progress_cb=cb,
+                    prog_start=0.22 if remove_bgm else 0.14,
+                    prog_end=0.46,
+                )
+                spoken_turns = [t for t in asr_turns if not t.get("is_cue") and t.get("spoken_text")]
+                if not spoken_turns:
+                    raise ValueError("Whisper 未能从该音频中识别出有效英文字幕")
+
+                transcript_lines = [
+                    f"{t['speaker']}: {t['text']}" if t.get("speaker") else t["text"]
+                    for t in asr_turns
+                ]
+                (ep_dir / "transcript.txt").write_text("\n\n".join(transcript_lines), encoding="utf-8")
+                meta["turns"] = asr_turns
+                meta["turn_count"] = len(asr_turns)
+                meta["transcript_source"] = "whisper"
+                (ep_dir / "meta.json").write_text(
+                    json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
 
             _run_analyze_episode(ep_dir, progress_cb=cb)
             _update_job(job_id, status="done", progress=1.0, message="分析完成！")

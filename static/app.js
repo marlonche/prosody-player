@@ -8513,25 +8513,27 @@
     e.preventDefault();
     const file = uploadAudio.files && uploadAudio.files[0];
     const text = uploadTranscript.value.trim();
-    if (!file || !text) {
-      showToast("请选择音频文件并输入英文文本", true);
+    if (!file) {
+      showToast("请先选择音频文件", true);
       return;
     }
 
     const fd = new FormData();
     fd.append("title", uploadTitle.value.trim() || file.name.replace(/\.[^.]+$/, ""));
     fd.append("audio", file);
-    fd.append("transcript", text);
+    if (text) fd.append("transcript", text);
     const removeBgm = Boolean(uploadRemoveBgm && !uploadRemoveBgm.disabled && uploadRemoveBgm.checked);
     fd.append("remove_bgm", removeBgm ? "1" : "0");
 
     closeAllOverlays();
-    showJobProgress(
-      removeBgm
-        ? "正在上传本地音频（将执行 Demucs 整轨去背景音乐）..."
-        : "正在上传本地音频与文本...",
-      0.15
-    );
+    const initProgressMsg = !text
+      ? (removeBgm
+          ? "正在上传本地音频（将依次执行去背景音乐、Whisper 识别字幕与韵律对齐）..."
+          : "正在上传本地音频（未提供文本，将自动调用本地 Whisper 识别字幕）...")
+      : (removeBgm
+          ? "正在上传本地音频（将执行 Demucs 整轨去背景音乐）..."
+          : "正在上传本地音频与文本...");
+    showJobProgress(initProgressMsg, 0.12);
     try {
       const resp = await fetch("/api/upload", { method: "POST", body: fd });
       const data = await resp.json();
