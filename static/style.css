@@ -934,9 +934,14 @@ html, body {
   --reader-toolbar-bg: rgba(248, 247, 243, 0.94);
   --reader-border: rgba(15, 23, 42, 0.1);
   --reader-ink: #16181d;
+  --reader-bold: #111318;
   --reader-muted: #5b6472;
   --reader-link: #0b57d0;
+  --reader-code: #243b53;
+  --reader-code-bg: rgba(15, 23, 42, 0.06);
   --reader-quote-bg: rgba(15, 23, 42, 0.035);
+  --reader-selection-bg: rgba(11, 87, 208, 0.18);
+  --reader-selection-ink: #111318;
 
   flex: 1;
   min-height: 0;
@@ -949,15 +954,59 @@ html, body {
   color: var(--reader-ink);
   box-shadow: 0 14px 44px rgba(0, 0, 0, 0.32);
 }
+/* macOS Terminal "Twilight" palette */
 .article-reader-stage.theme-dark {
-  --reader-bg: #111520;
-  --reader-surface: #151a27;
-  --reader-toolbar-bg: rgba(19, 24, 37, 0.94);
-  --reader-border: rgba(255, 255, 255, 0.1);
-  --reader-ink: #e8ecf4;
-  --reader-muted: #98a4bc;
-  --reader-link: #7cc4ff;
-  --reader-quote-bg: rgba(255, 255, 255, 0.04);
+  --reader-bg: #262e31;
+  --reader-surface: #2d3639;
+  --reader-toolbar-bg: rgba(38, 46, 49, 0.96);
+  --reader-border: rgba(138, 152, 155, 0.22);
+  --reader-ink: #bfb5a7;
+  --reader-bold: #ffffd4;
+  --reader-muted: #8a989b;
+  --reader-link: #e2c47e;
+  --reader-code: #ccd88c;
+  --reader-code-bg: #22292b;
+  --reader-quote-bg: rgba(20, 20, 20, 0.28);
+  --reader-selection-bg: #18442f;
+  --reader-selection-ink: #ffffd4;
+}
+.article-reader-stage.theme-dark .reader-pub-badge {
+  background: #c06d44;
+  color: #ffffd4;
+}
+.article-reader-stage.theme-dark .reader-accent-rule {
+  background: #c06d44;
+}
+.article-reader-stage.theme-dark .reader-kicker {
+  color: #e2c47e;
+}
+.article-reader-stage.theme-dark .reader-voice-select,
+.article-reader-stage.theme-dark .reader-icon-btn {
+  background: #262e31;
+  border-color: rgba(138, 152, 155, 0.28);
+  color: #bfb5a7;
+}
+.article-reader-stage.theme-dark .reader-icon-btn:hover,
+.article-reader-stage.theme-dark .reader-voice-select:hover {
+  border-color: #e2c47e;
+  color: #ffffd4;
+}
+.article-reader-stage.theme-dark .article-reader-paper {
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.22);
+}
+.article-reader-stage.theme-dark .article-reader-scroll {
+  scrollbar-color: rgba(191, 181, 167, 0.25) transparent;
+}
+.article-reader-stage.theme-dark .reader-body a:hover {
+  color: #ffffd4;
+}
+.article-reader-stage.theme-dark .reader-body blockquote {
+  border-left-color: #c06d44;
+  color: #d2c9bc;
+}
+.article-reader-stage.theme-dark .reader-excerpt-btn {
+  background: #c06d44;
+  color: #ffffd4;
 }
 
 .reader-toolbar {
@@ -1097,13 +1146,18 @@ html, body {
   color: var(--pub-accent);
   margin-bottom: 10px;
 }
+.article-reader-paper ::selection,
+.article-reader-paper::selection {
+  background: var(--reader-selection-bg);
+  color: var(--reader-selection-ink);
+}
 .reader-headline {
   margin: 0 0 14px;
   font-size: clamp(24px, 3vw, 34px);
   line-height: 1.22;
   font-weight: 750;
   letter-spacing: -0.015em;
-  color: var(--reader-ink);
+  color: var(--reader-bold);
 }
 .reader-byline {
   font-family: var(--font-ui);
@@ -1136,6 +1190,7 @@ html, body {
   font-size: 1.32em;
   line-height: 1.3;
   font-weight: 700;
+  color: var(--reader-bold);
 }
 .reader-body h3,
 .reader-body h4 {
@@ -1143,6 +1198,19 @@ html, body {
   font-size: 1.12em;
   line-height: 1.35;
   font-weight: 700;
+  color: var(--reader-bold);
+}
+.reader-body strong,
+.reader-body b {
+  color: var(--reader-bold);
+}
+.reader-body code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--reader-code-bg);
+  color: var(--reader-code);
 }
 .reader-body a {
   color: var(--reader-link);
@@ -1186,10 +1254,16 @@ html, body {
 .reader-body pre {
   padding: 14px 16px;
   border-radius: 8px;
-  background: rgba(0, 0, 0, 0.08);
+  background: var(--reader-code-bg);
+  color: var(--reader-code);
+  border: 1px solid var(--reader-border);
   overflow-x: auto;
   font-size: 14px;
   line-height: 1.55;
+}
+.reader-body pre code {
+  background: transparent;
+  padding: 0;
 }
 .reader-loading {
   text-align: center;

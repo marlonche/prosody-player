@@ -214,7 +214,7 @@
     articleFilter: "all", // "all" | "cached" | <group>
     articleTtsVoice: "en-US-AndrewMultilingualNeural",
     activeArticle: null, // currently open article item in Reader View
-    readerTheme: "light", // "light" | "dark"
+    readerTheme: "dark", // "dark" (Twilight) | "light"
     sidebarCollapsed: false,
     loadingEpisodeId: null,
     episode: null, // full prosody.json
@@ -6111,7 +6111,7 @@
       articleReaderStage.classList.toggle("theme-light", state.readerTheme !== "dark");
     }
     if (readerThemeBtn) {
-      readerThemeBtn.textContent = state.readerTheme === "dark" ? "☀ 浅色" : "☾ 深色";
+      readerThemeBtn.textContent = state.readerTheme === "dark" ? "☀ 浅色" : "☾ Twilight";
     }
   }
 
