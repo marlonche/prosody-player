@@ -5894,25 +5894,43 @@
   // Floating / Pinnable Left Sidebar, 5 Category Tabs & Background Job Polling
   // ------------------------------------------------------------------------
   let sidebarHideTimer = null;
+  let lastSidebarPtrX = -1;
+  let lastSidebarPtrY = -1;
+  const SIDEBAR_IDLE_HIDE_MS = 4000;
 
   function setFloatingSidebarOpen(open) {
     if (state.sidebarPinned || state.listenFullscreen) {
+      clearTimeout(sidebarHideTimer);
       state.sidebarHoverOpen = false;
       nprSidebar.classList.remove("is-open");
       return;
     }
     state.sidebarHoverOpen = Boolean(open);
     nprSidebar.classList.toggle("is-open", state.sidebarHoverOpen);
+    if (state.sidebarHoverOpen) {
+      bumpFloatingSidebarIdle();
+    } else {
+      clearTimeout(sidebarHideTimer);
+    }
   }
 
   function scheduleFloatingSidebarHide(delayMs = 240) {
     clearTimeout(sidebarHideTimer);
-    if (state.sidebarPinned) return;
+    if (state.sidebarPinned || !state.sidebarHoverOpen) return;
     sidebarHideTimer = setTimeout(() => {
       if (state.sidebarPinned) return;
       if (document.activeElement === catalogSearch) return;
       setFloatingSidebarOpen(false);
     }, delayMs);
+  }
+
+  function bumpFloatingSidebarIdle() {
+    if (state.sidebarPinned || !state.sidebarHoverOpen) return;
+    if (document.activeElement === catalogSearch) {
+      clearTimeout(sidebarHideTimer);
+      return;
+    }
+    scheduleFloatingSidebarHide(SIDEBAR_IDLE_HIDE_MS);
   }
 
   function setSidebarPinned(pinned, persist = true) {
@@ -5949,7 +5967,11 @@
     }
     try {
       const resp = await fetch("/api/episodes");
-      if (!resp.ok) return state.localEpisodes || [];
+      if (!resp.ok) {
+        state.localFetching = false;
+        renderCatalogSidebar();
+        return state.localEpisodes || [];
+      }
       const data = await resp.json();
       const localEps = (data.episodes || []).filter((e) => e.ready);
       const mapped = localEps.map((ep) => {
@@ -5980,10 +6002,13 @@
       if (!state.catalog.length && mapped.length) {
         state.catalog = mapped;
       }
+      state.localFetching = false;
       renderCatalogSidebar();
       return mapped;
     } catch (err) {
       console.error("Failed to list local episodes:", err);
+      state.localFetching = false;
+      renderCatalogSidebar();
       return state.localEpisodes || [];
     } finally {
       state.localFetching = false;
@@ -6998,9 +7023,9 @@
   async function handleSelectCatalogItem(item) {
     if (!item) return;
 
-    // Auto-collapse floating sidebar right after selecting an item
+    // Keep floating sidebar visible while switching items; it hides on mouseleave or after idle timeout
     if (!state.sidebarPinned) {
-      setFloatingSidebarOpen(false);
+      bumpFloatingSidebarIdle();
     }
 
     // Pure-text RSS articles: ALWAYS open clean editorial Reader View first!
@@ -8145,15 +8170,48 @@
       clearTimeout(sidebarHideTimer);
       setFloatingSidebarOpen(true);
     });
+    nprSidebar.addEventListener("mousemove", (e) => {
+      if (state.sidebarPinned || !state.sidebarHoverOpen) return;
+      if (Math.abs(e.clientX - lastSidebarPtrX) <= 1 && Math.abs(e.clientY - lastSidebarPtrY) <= 1) {
+        return;
+      }
+      lastSidebarPtrX = e.clientX;
+      lastSidebarPtrY = e.clientY;
+      bumpFloatingSidebarIdle();
+    }, { passive: true });
+    nprSidebar.addEventListener("wheel", () => {
+      if (!state.sidebarPinned && state.sidebarHoverOpen) {
+        bumpFloatingSidebarIdle();
+      }
+    }, { passive: true });
+    nprSidebar.addEventListener("pointerdown", () => {
+      if (!state.sidebarPinned && state.sidebarHoverOpen) {
+        bumpFloatingSidebarIdle();
+      }
+    });
     nprSidebar.addEventListener("mouseleave", () => {
       if (state.sidebarPinned) return;
-      scheduleFloatingSidebarHide(240);
+      scheduleFloatingSidebarHide(260);
     });
   }
 
+  if (catalogList) {
+    catalogList.addEventListener("scroll", () => {
+      if (!state.sidebarPinned && state.sidebarHoverOpen) {
+        bumpFloatingSidebarIdle();
+      }
+    }, { passive: true });
+  }
+
   if (catalogSearch) {
+    catalogSearch.addEventListener("focus", () => {
+      if (!state.sidebarPinned) clearTimeout(sidebarHideTimer);
+    });
     catalogSearch.addEventListener("blur", () => {
-      if (!state.sidebarPinned && nprSidebar && !nprSidebar.matches(":hover")) {
+      if (state.sidebarPinned || !state.sidebarHoverOpen) return;
+      if (nprSidebar && nprSidebar.matches(":hover")) {
+        bumpFloatingSidebarIdle();
+      } else {
         scheduleFloatingSidebarHide(260);
       }
     });
