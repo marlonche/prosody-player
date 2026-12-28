@@ -1751,6 +1751,20 @@ html, body {
 .article-reader-paper.is-zh-view .reader-body blockquote {
   line-height: 1.85;
 }
+.reader-prosody-anchor {
+  background: rgba(255, 190, 77, 0.24);
+  color: inherit;
+  border-radius: 4px;
+  padding: 1px 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  border-bottom: 2px solid rgba(255, 190, 77, 0.72);
+  transition: background 0.35s ease;
+}
+.article-reader-stage.theme-light .reader-prosody-anchor {
+  background: rgba(11, 87, 208, 0.14);
+  border-bottom-color: rgba(11, 87, 208, 0.58);
+}
 .reader-ai-body {
   display: flex;
   flex-direction: column;
@@ -1978,6 +1992,21 @@ html, body {
   letter-spacing: 0.04em;
   color: var(--reader-muted);
 }
+.rl-section-label.rl-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rl-ai-model {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.78;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .rl-dict-zh {
   display: flex;
   flex-direction: column;
@@ -2004,6 +2033,12 @@ html, body {
   line-height: 1.65;
   color: var(--reader-bold);
   word-break: break-word;
+}
+.rl-trans-box.is-ai {
+  border-left-color: var(--mint);
+}
+.article-reader-stage.theme-light .rl-trans-box.is-ai {
+  border-left-color: #188038;
 }
 .rl-muted {
   font-size: 12.5px;
