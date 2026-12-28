@@ -215,6 +215,8 @@
     articleFilter: "all", // "all" | "cached" | <group>
     articleTtsVoice: "en-US-AndrewMultilingualNeural",
     activeArticle: null, // currently open article item in Reader View
+    lastView: "audio", // "audio" | "article"
+    lastArticle: null, // lightweight metadata of last opened article
     readerTheme: "dark", // "dark" (Twilight) | "light"
     localEpisodes: [], // all ready episodes from /api/episodes (for YouTube & 本地 tabs)
     localFetching: false,
@@ -6464,6 +6466,19 @@
     if (state.listenFullscreen) setListenFullscreen(false, true);
 
     state.activeArticle = { ...item };
+    state.lastView = "article";
+    state.lastArticle = {
+      id: item.id,
+      source: "article",
+      title: item.title || "",
+      program: item.program || "",
+      group: item.group || "",
+      date: item.date || "",
+      article_url: item.article_url || item.story_url || "",
+      story_url: item.story_url || item.article_url || "",
+      summary: item.summary || "",
+    };
+    saveSettings();
     closeReaderLookup();
     applyReaderTheme(state.readerTheme);
     syncArticleVoiceSelect();
@@ -7448,6 +7463,7 @@
       const isYt = Boolean(data.media_type === "youtube" || data.youtube_id);
 
       // Update UI visibility & meta first so stage geometry includes/excludes video panel
+      state.lastView = "audio";
       hideArticleReader();
       emptyState.classList.add("hidden");
       prosodyStage.classList.remove("hidden");
@@ -8114,6 +8130,10 @@
       articleFilter: state.articleFilter,
       articleTtsVoice: state.articleTtsVoice,
       readerTheme: state.readerTheme,
+      lastView: (state.activeArticle && articleReaderStage && !articleReaderStage.classList.contains("hidden"))
+        ? "article"
+        : (state.lastView || "audio"),
+      lastArticle: state.lastArticle || null,
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
       updatedAt: Date.now(),
     };
@@ -8260,6 +8280,14 @@
 
     if (["npr", "podcast", "article", "youtube", "local"].includes(cfg.sidebarSource)) {
       setSidebarSource(cfg.sidebarSource, false, false);
+    }
+
+    if (cfg.lastView === "article" || cfg.lastView === "audio") {
+      state.lastView = cfg.lastView;
+    }
+
+    if (cfg.lastArticle && typeof cfg.lastArticle === "object" && cfg.lastArticle.id) {
+      state.lastArticle = { ...cfg.lastArticle };
     }
 
     if (typeof cfg.lastEpisodeId === "string" && cfg.lastEpisodeId) {
@@ -9363,23 +9391,44 @@
       }
     } catch (_) { }
 
-    // 3. Load local downloaded episodes & merge server-side playback progress before opening
+    // 3. Load local downloaded episodes & merge server-side playback progress
     const [localItems] = await Promise.all([
       loadLocalCachedEpisodes(),
       syncProgressFromServer(),
     ]);
-    const preferred = state.lastEpisodeId
-      ? localItems.find((e) => e.id === state.lastEpisodeId)
-      : null;
-    const target = preferred || localItems[0];
-    if (target) {
-      loadEpisode(target.id);
-    }
 
-    // 4. Fetch latest NPR catalog, Podcast RSS, Text Article RSS & optional Demucs capabilities
+    // 4. Fetch latest catalogs & capabilities in background
     fetchCapabilities();
     refreshCatalog(false);
     refreshPodcastCatalog(false);
-    refreshArticleCatalog(false);
+    const artPromise = refreshArticleCatalog(false);
+
+    // 5. Restore the right-hand view consistently with the user's last view / active sidebar tab
+    if (state.lastView === "article" && state.lastArticle && state.lastArticle.id) {
+      openArticleReader(state.lastArticle);
+    } else if (state.sidebarSource === "article") {
+      // User exited on the 文章 tab before lastArticle was saved: open first matching article instead of an unrelated audio episode
+      const artItems = await artPromise;
+      if (!state.activeArticle && !state.episode && Array.isArray(artItems) && artItems.length) {
+        const aFilter = state.articleFilter;
+        const firstMatch = artItems.find((it) => {
+          if (aFilter === "cached") return Boolean(it.cached);
+          if (aFilter && aFilter !== "all") {
+            const g = (it.group || it.program_tag || it.program || "").trim();
+            return g === aFilter || it.feed_id === aFilter;
+          }
+          return true;
+        }) || artItems[0];
+        if (firstMatch) openArticleReader(firstMatch);
+      }
+    } else {
+      const preferred = state.lastEpisodeId
+        ? localItems.find((e) => e.id === state.lastEpisodeId)
+        : null;
+      const target = preferred || localItems[0];
+      if (target) {
+        loadEpisode(target.id);
+      }
+    }
   })();
 })();
