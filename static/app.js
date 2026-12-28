@@ -6224,13 +6224,100 @@
   // ------------------------------------------------------------------------
   const readerDictCache = new Map();
   const readerTransCache = new Map();
+  const readerAudioUrlCache = new Map();
+  const readerSpeakAudio = new Audio();
+  let activeSpeakBtn = null;
   let readerLookupSeq = 0;
   let lastReaderLookupQuery = "";
   let readerSelDebounceTimer = null;
 
+  function stopReaderSpeak() {
+    try {
+      readerSpeakAudio.pause();
+      readerSpeakAudio.currentTime = 0;
+    } catch (_) { }
+    try {
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
+    } catch (_) { }
+    if (activeSpeakBtn) {
+      activeSpeakBtn.classList.remove("is-loading", "is-playing");
+      activeSpeakBtn = null;
+    }
+  }
+
+  readerSpeakAudio.addEventListener("ended", () => {
+    if (activeSpeakBtn) {
+      activeSpeakBtn.classList.remove("is-loading", "is-playing");
+      activeSpeakBtn = null;
+    }
+  });
+  readerSpeakAudio.addEventListener("error", () => {
+    if (activeSpeakBtn) {
+      activeSpeakBtn.classList.remove("is-loading", "is-playing");
+      activeSpeakBtn = null;
+    }
+  });
+
+  function speakViaWebSpeechFallback(text, accent, btnEl) {
+    if (!window.speechSynthesis) return;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = accent === "uk" ? "en-GB" : "en-US";
+      u.rate = 0.95;
+      u.onend = () => {
+        if (btnEl) btnEl.classList.remove("is-loading", "is-playing");
+        if (activeSpeakBtn === btnEl) activeSpeakBtn = null;
+      };
+      u.onerror = () => {
+        if (btnEl) btnEl.classList.remove("is-loading", "is-playing");
+        if (activeSpeakBtn === btnEl) activeSpeakBtn = null;
+      };
+      if (btnEl) {
+        btnEl.classList.remove("is-loading");
+        btnEl.classList.add("is-playing");
+      }
+      window.speechSynthesis.speak(u);
+    } catch (_) {
+      if (btnEl) btnEl.classList.remove("is-loading", "is-playing");
+    }
+  }
+
+  async function speakReaderText(text, accent, btnEl) {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    stopReaderSpeak();
+    activeSpeakBtn = btnEl || null;
+    if (btnEl) btnEl.classList.add("is-loading");
+
+    const key = `${accent}|${clean.toLowerCase()}`;
+    try {
+      let objUrl = readerAudioUrlCache.get(key);
+      if (!objUrl) {
+        const resp = await fetch(
+          `/api/tts/speak?text=${encodeURIComponent(clean)}&accent=${encodeURIComponent(accent)}`
+        );
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        objUrl = URL.createObjectURL(blob);
+        readerAudioUrlCache.set(key, objUrl);
+      }
+      if (activeSpeakBtn !== btnEl) return;
+      readerSpeakAudio.src = objUrl;
+      if (btnEl) {
+        btnEl.classList.remove("is-loading");
+        btnEl.classList.add("is-playing");
+      }
+      await readerSpeakAudio.play();
+    } catch (_) {
+      if (activeSpeakBtn !== btnEl) return;
+      speakViaWebSpeechFallback(clean, accent, btnEl);
+    }
+  }
+
   function closeReaderLookup() {
     readerLookupSeq++;
     lastReaderLookupQuery = "";
+    stopReaderSpeak();
     if (readerLookupPane) readerLookupPane.classList.add("hidden");
     if (readerLookupContent) readerLookupContent.innerHTML = "";
   }
@@ -6248,28 +6335,41 @@
 
     const parts = [];
 
+    const speakerSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+
     // 1. Selected word or sentence header
     if (isSingleWord) {
-      const head = escapeHtml(dictQuery || queryText);
+      const speakWord = dictQuery || queryText;
+      const head = escapeHtml(speakWord);
       const phonetic = dictEntry && dictEntry.phonetic ? `/${escapeHtml(dictEntry.phonetic)}/` : "";
       const lemmaNote = dictEntry && dictEntry.lemma
         ? [dictEntry.form ? `${dictEntry.form}` : "", `原形: ${dictEntry.lemma}`].filter(Boolean).join(" · ")
         : "";
+      const safeSpeakAttr = escapeHtml(speakWord);
       parts.push(`
         <div class="rl-query-block">
           <div class="rl-headword">${head}</div>
-          ${(phonetic || lemmaNote) ? `
-            <div class="rl-phonetic-row">
-              ${phonetic ? `<span class="rl-phonetic">${phonetic}</span>` : ""}
-              ${lemmaNote ? `<span class="rl-lemma">${escapeHtml(lemmaNote)}</span>` : ""}
-            </div>
-          ` : ""}
+          <div class="rl-phonetic-row">
+            ${phonetic ? `<span class="rl-phonetic">${phonetic}</span>` : ""}
+            <span class="rl-speak-group">
+              <button type="button" class="rl-speak-btn" data-accent="us" data-speak="${safeSpeakAttr}" title="美式发音">${speakerSvg}<span>美</span></button>
+              <button type="button" class="rl-speak-btn" data-accent="uk" data-speak="${safeSpeakAttr}" title="英式发音">${speakerSvg}<span>英</span></button>
+            </span>
+            ${lemmaNote ? `<span class="rl-lemma">${escapeHtml(lemmaNote)}</span>` : ""}
+          </div>
         </div>
       `);
     } else {
+      const safeSpeakAttr = escapeHtml(queryText.slice(0, 400));
       parts.push(`
         <div class="rl-query-block">
           <div class="rl-sentence-src">${escapeHtml(queryText)}</div>
+          <div class="rl-phonetic-row">
+            <span class="rl-speak-group">
+              <button type="button" class="rl-speak-btn" data-accent="us" data-speak="${safeSpeakAttr}" title="美式朗读">${speakerSvg}<span>美</span></button>
+              <button type="button" class="rl-speak-btn" data-accent="uk" data-speak="${safeSpeakAttr}" title="英式朗读">${speakerSvg}<span>英</span></button>
+            </span>
+          </div>
         </div>
       `);
     }
@@ -8545,6 +8645,16 @@
   if (readerLookupCloseBtn) {
     readerLookupCloseBtn.addEventListener("click", () => {
       closeReaderLookup();
+    });
+  }
+
+  if (readerLookupContent) {
+    readerLookupContent.addEventListener("click", (e) => {
+      const btn = e.target.closest(".rl-speak-btn");
+      if (!btn) return;
+      const text = btn.dataset.speak || "";
+      const accent = btn.dataset.accent || "us";
+      if (text) speakReaderText(text, accent, btn);
     });
   }
 

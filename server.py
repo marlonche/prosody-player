@@ -1297,6 +1297,103 @@ async def handle_translate_text(request: web.Request) -> web.Response:
     return web.json_response({"text": text, "translation": translation})
 
 
+_TTS_SPEAK_CACHE: dict[tuple[str, str], bytes] = {}
+_TTS_SPEAK_MAX_CACHE = 256
+
+
+def _fetch_pronunciation_mp3(text: str, accent: str = "us") -> bytes:
+    """Fetch fast studio US/UK pronunciation MP3 via Youdao dictvoice with Google TTS fallback."""
+    import requests as _requests
+
+    is_uk = accent in ("uk", "gb", "en-gb")
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    # 1. Youdao dictionary voice (type=2 US, type=1 UK) — ~150ms, studio quality
+    if len(text) <= 220:
+        try:
+            r = _requests.get(
+                "https://dict.youdao.com/dictvoice",
+                params={"audio": text, "type": "1" if is_uk else "2"},
+                headers=headers,
+                timeout=5,
+            )
+            ct = (r.headers.get("content-type") or "").lower()
+            if r.status_code == 200 and len(r.content) > 800 and ("audio" in ct or "mpeg" in ct or "octet" in ct):
+                return r.content
+        except Exception:
+            pass
+
+    # 2. Google Translate TTS fallback (handles up to ~200 chars per request)
+    try:
+        r = _requests.get(
+            "https://translate.googleapis.com/translate_tts",
+            params={
+                "ie": "UTF-8",
+                "client": "tw-ob",
+                "tl": "en-GB" if is_uk else "en-US",
+                "q": text[:200],
+            },
+            headers=headers,
+            timeout=6,
+        )
+        ct = (r.headers.get("content-type") or "").lower()
+        if r.status_code == 200 and len(r.content) > 600 and ("audio" in ct or "mpeg" in ct):
+            return r.content
+    except Exception:
+        pass
+
+    return b""
+
+
+async def handle_tts_speak(request: web.Request) -> web.Response:
+    """Return fast cached US/UK pronunciation MP3 for a selected word or sentence."""
+    text = re.sub(r"\s+", " ", (request.query.get("text") or "").strip())
+    if not text:
+        raise web.HTTPBadRequest(text="Missing text parameter")
+    if len(text) > 300:
+        text = text[:300].rstrip()
+
+    accent = (request.query.get("accent") or "us").strip().lower()
+    norm_accent = "uk" if accent in ("uk", "gb", "en-gb") else "us"
+
+    cache_key = (norm_accent, text.lower())
+    audio_bytes = _TTS_SPEAK_CACHE.get(cache_key)
+
+    if audio_bytes is None:
+        audio_bytes = await asyncio.to_thread(_fetch_pronunciation_mp3, text, norm_accent)
+        if not audio_bytes:
+            # Final fallback: edge-tts with a tight timeout
+            try:
+                import edge_tts
+
+                voice = "en-GB-SoniaNeural" if norm_accent == "uk" else "en-US-AndrewMultilingualNeural"
+
+                async def _run_edge() -> bytes:
+                    comm = edge_tts.Communicate(text, voice=voice)
+                    buf = bytearray()
+                    async for chunk in comm.stream():
+                        if chunk.get("type") == "audio" and chunk.get("data"):
+                            buf.extend(chunk["data"])
+                    return bytes(buf)
+
+                audio_bytes = await asyncio.wait_for(_run_edge(), timeout=6.0)
+            except Exception as exc:
+                return web.json_response({"error": f"发音获取失败：{exc}"}, status=502)
+
+        if not audio_bytes:
+            return web.json_response({"error": "发音获取失败"}, status=502)
+
+        if len(_TTS_SPEAK_CACHE) >= _TTS_SPEAK_MAX_CACHE:
+            _TTS_SPEAK_CACHE.clear()
+        _TTS_SPEAK_CACHE[cache_key] = audio_bytes
+
+    return web.Response(
+        body=audio_bytes,
+        content_type="audio/mpeg",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
 async def handle_get_episode_ipa(request: web.Request) -> web.Response:
     ep_id = request.match_info["ep_id"]
     ep_dir = _safe_episode_dir(ep_id)
@@ -1509,6 +1606,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/dict", handle_dict_lookup)
     app.router.add_get("/api/translate", handle_translate_text)
     app.router.add_post("/api/translate", handle_translate_text)
+    app.router.add_get("/api/tts/speak", handle_tts_speak)
     app.router.add_get("/api/npr/catalog", handle_npr_catalog)
     app.router.add_get("/api/podcasts/feeds", handle_list_podcast_feeds)
     app.router.add_post("/api/podcasts/feeds", handle_add_podcast_feed)

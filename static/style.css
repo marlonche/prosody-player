@@ -1500,6 +1500,46 @@ html, body {
   font-size: 12.5px;
   color: var(--reader-link);
 }
+.rl-speak-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.rl-speak-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 99px;
+  border: 1px solid var(--reader-border);
+  background: var(--reader-quote-bg);
+  color: var(--reader-ink);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+  white-space: nowrap;
+}
+.rl-speak-btn svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+.rl-speak-btn:hover {
+  border-color: var(--reader-link);
+  color: var(--reader-bold);
+}
+.rl-speak-btn.is-loading {
+  opacity: 0.65;
+  cursor: wait;
+}
+.rl-speak-btn.is-playing {
+  border-color: var(--reader-link);
+  color: var(--reader-link);
+  background: rgba(226, 196, 126, 0.14);
+}
 .rl-lemma {
   font-size: 11px;
   padding: 1px 6px;
