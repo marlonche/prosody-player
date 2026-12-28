@@ -71,8 +71,7 @@
   const articleReaderStage = $("articleReaderStage");
   const articleReaderScroll = $("articleReaderScroll");
   const articleReaderPaper = $("articleReaderPaper");
-  const readerPubBadge = $("readerPubBadge");
-  const readerMetaStats = $("readerMetaStats");
+  const readerToolbarTitle = $("readerToolbarTitle");
   const readerVoiceSelect = $("readerVoiceSelect");
   const readerSynthesizeBtn = $("readerSynthesizeBtn");
   const readerThemeBtn = $("readerThemeBtn");
@@ -6757,11 +6756,13 @@
 
     // Show immediate header & clean loading state
     const pubLabel = item.program || item.group || "RSS";
-    if (readerPubBadge) readerPubBadge.textContent = pubLabel;
+    if (readerToolbarTitle) {
+      readerToolbarTitle.textContent = item.title || "";
+      readerToolbarTitle.title = item.title || "";
+    }
     if (readerKicker) readerKicker.textContent = [item.group, item.program].filter(Boolean).join(" · ");
     if (readerHeadline) readerHeadline.textContent = item.title || "";
     if (readerByline) readerByline.textContent = item.date || "";
-    if (readerMetaStats) readerMetaStats.textContent = "正在加载原文排版…";
     if (readerInfoSource) readerInfoSource.textContent = pubLabel;
     if (readerInfoDate) readerInfoDate.textContent = item.date || "";
     if (readerInfoTitle) readerInfoTitle.textContent = item.title || "";
@@ -6824,7 +6825,11 @@
         articleReaderPaper.classList.toggle("font-serif", st.font !== "sans");
         articleReaderPaper.classList.toggle("font-sans", st.font === "sans");
       }
-      if (readerPubBadge) readerPubBadge.textContent = data.program || st.label || merged.group || "RSS";
+      if (readerToolbarTitle) {
+        const finalTitle = data.title || item.title || "";
+        readerToolbarTitle.textContent = finalTitle;
+        readerToolbarTitle.title = finalTitle;
+      }
       if (readerKicker) readerKicker.textContent = [merged.group, data.program].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
       if (readerHeadline) readerHeadline.textContent = data.title || item.title || "";
       const byParts = [];
@@ -6836,7 +6841,6 @@
       if (data.word_count) statsParts.push(`${data.word_count} 词`);
       if (data.read_minutes) statsParts.push(`约 ${data.read_minutes} 分钟阅读`);
       if (data.is_excerpt_only) statsParts.push("仅 RSS 摘要");
-      if (readerMetaStats) readerMetaStats.textContent = statsParts.join(" · ");
 
       // Update left-margin article overview & summary pane
       if (readerInfoSource) readerInfoSource.textContent = data.program || st.label || merged.group || "RSS";
@@ -6881,7 +6885,6 @@
       syncReaderSynthesizeButton();
     } catch (err) {
       if (reqId !== readerReqSeq) return;
-      if (readerMetaStats) readerMetaStats.textContent = "加载失败";
       if (readerBodyHtml) {
         readerBodyHtml.innerHTML = `<div class="reader-loading">原文提取失败：${escapeHtml(err.message || "网络异常")}，可点击右上角「原网页 ↗」查看。</div>`;
       }
