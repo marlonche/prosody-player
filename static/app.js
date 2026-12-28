@@ -88,6 +88,12 @@
   const readerLookupPane = $("readerLookupPane");
   const readerLookupContent = $("readerLookupContent");
   const readerLookupCloseBtn = $("readerLookupCloseBtn");
+  const readerInfoSource = $("readerInfoSource");
+  const readerInfoDate = $("readerInfoDate");
+  const readerInfoTitle = $("readerInfoTitle");
+  const readerInfoMeta = $("readerInfoMeta");
+  const readerInfoSummaryWrap = $("readerInfoSummaryWrap");
+  const readerInfoSummary = $("readerInfoSummary");
 
   const emptyState = $("emptyState");
   const prosodyStage = $("prosodyStage");
@@ -6596,6 +6602,15 @@
     if (readerHeadline) readerHeadline.textContent = item.title || "";
     if (readerByline) readerByline.textContent = item.date || "";
     if (readerMetaStats) readerMetaStats.textContent = "正在加载原文排版…";
+    if (readerInfoSource) readerInfoSource.textContent = pubLabel;
+    if (readerInfoDate) readerInfoDate.textContent = item.date || "";
+    if (readerInfoTitle) readerInfoTitle.textContent = item.title || "";
+    if (readerInfoMeta) readerInfoMeta.textContent = "";
+    if (readerInfoSummaryWrap && readerInfoSummary) {
+      const initSummary = (item.summary || "").trim();
+      readerInfoSummary.textContent = initSummary;
+      readerInfoSummaryWrap.classList.toggle("hidden", !initSummary);
+    }
     if (readerHeroWrap) readerHeroWrap.classList.add("hidden");
     if (readerExcerptNotice) readerExcerptNotice.classList.add("hidden");
     if (readerBodyHtml) readerBodyHtml.innerHTML = `<div class="reader-loading">正在提取原文内容（不会自动合成语音）…</div>`;
@@ -6658,6 +6673,22 @@
       if (data.read_minutes) statsParts.push(`约 ${data.read_minutes} 分钟阅读`);
       if (data.is_excerpt_only) statsParts.push("仅 RSS 摘要");
       if (readerMetaStats) readerMetaStats.textContent = statsParts.join(" · ");
+
+      // Update left-margin article overview & summary pane
+      if (readerInfoSource) readerInfoSource.textContent = data.program || st.label || merged.group || "RSS";
+      if (readerInfoDate) readerInfoDate.textContent = data.date || item.date || "";
+      if (readerInfoTitle) readerInfoTitle.textContent = data.title || item.title || "";
+      if (readerInfoMeta) {
+        const metaParts = [];
+        if (data.author) metaParts.push(data.author);
+        if (statsParts.length) metaParts.push(statsParts.join(" · "));
+        readerInfoMeta.textContent = metaParts.join(" · ");
+      }
+      if (readerInfoSummaryWrap && readerInfoSummary) {
+        const sumText = (data.summary || item.summary || (Array.isArray(data.paragraphs) && data.paragraphs[0]) || "").trim();
+        readerInfoSummary.textContent = sumText;
+        readerInfoSummaryWrap.classList.toggle("hidden", !sumText);
+      }
 
       if (data.hero_image && readerHeroWrap && readerHeroImg) {
         readerHeroImg.src = data.hero_image;

@@ -1200,6 +1200,14 @@ def fetch_article_reader_content(
                         not bool(cached_page.get("fetched_full_web"))
                         and int(cached_page.get("word_count") or 0) < 260
                     )
+                if not cached_page.get("summary"):
+                    rss_sum = (article.get("summary") or "").strip()
+                    if not rss_sum:
+                        rss_cached = lookup_cached_article_item(data_dir, art_id)
+                        rss_sum = ((rss_cached or {}).get("summary") or "").strip()
+                    if not rss_sum and cached_page.get("paragraphs"):
+                        rss_sum = str(cached_page["paragraphs"][0]).strip()
+                    cached_page["summary"] = rss_sum[:360]
                 return cached_page
         except Exception:
             pass
@@ -1257,6 +1265,9 @@ def fetch_article_reader_content(
     word_count = len(" ".join(paras).split())
     read_minutes = max(1, int(round(word_count / 210))) if word_count else 1
     is_excerpt_only = (not fetched_full_web) and (word_count < 260)
+    final_summary = summary or (paras[0] if paras else "")
+    if len(final_summary) > 360:
+        final_summary = final_summary[:357].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
 
     result = {
         "id": art_id,
@@ -1266,6 +1277,7 @@ def fetch_article_reader_content(
         "date": (article.get("date") or "").strip(),
         "author": author,
         "article_url": article_url,
+        "summary": final_summary,
         "hero_image": hero_image,
         "body_html": body_html,
         "paragraphs": paras,
