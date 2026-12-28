@@ -20,7 +20,7 @@ from pathlib import Path
 from aiohttp import web
 
 from dictionary import get_words_ipa_map, lookup_word
-from translator import build_bilingual_sentences, translate_sentences
+from translator import build_bilingual_sentences, translate_sentences, translate_text
 from voice_converter import (
     convert_episode_to_my_voice,
     get_episode_myvoice_paths,
@@ -1271,6 +1271,32 @@ async def handle_dict_lookup(request: web.Request) -> web.Response:
     return web.json_response(entry)
 
 
+async def handle_translate_text(request: web.Request) -> web.Response:
+    """Translate a selected word, phrase, or sentence via Google Translate."""
+    if request.method == "GET":
+        text = (request.query.get("q") or "").strip()
+        source = (request.query.get("sl") or "en").strip() or "en"
+        target = (request.query.get("tl") or "zh-CN").strip() or "zh-CN"
+    else:
+        try:
+            payload = await request.json()
+        except Exception:
+            raise web.HTTPBadRequest(text="Expected JSON body")
+        text = (payload.get("text") or "").strip()
+        source = (payload.get("source") or "en").strip() or "en"
+        target = (payload.get("target") or "zh-CN").strip() or "zh-CN"
+
+    if not text:
+        return web.json_response({"text": "", "translation": ""})
+
+    try:
+        translation = await asyncio.to_thread(translate_text, text, source, target)
+    except Exception as exc:
+        return web.json_response({"text": text, "translation": "", "error": f"Google 翻译暂不可用：{exc}"}, status=502)
+
+    return web.json_response({"text": text, "translation": translation})
+
+
 async def handle_get_episode_ipa(request: web.Request) -> web.Response:
     ep_id = request.match_info["ep_id"]
     ep_dir = _safe_episode_dir(ep_id)
@@ -1481,6 +1507,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/progress", handle_get_progress)
     app.router.add_put("/api/progress", handle_put_progress)
     app.router.add_get("/api/dict", handle_dict_lookup)
+    app.router.add_get("/api/translate", handle_translate_text)
+    app.router.add_post("/api/translate", handle_translate_text)
     app.router.add_get("/api/npr/catalog", handle_npr_catalog)
     app.router.add_get("/api/podcasts/feeds", handle_list_podcast_feeds)
     app.router.add_post("/api/podcasts/feeds", handle_add_podcast_feed)

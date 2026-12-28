@@ -85,6 +85,9 @@
   const readerBodyHtml = $("readerBodyHtml");
   const readerExcerptNotice = $("readerExcerptNotice");
   const readerExcerptLink = $("readerExcerptLink");
+  const readerLookupPane = $("readerLookupPane");
+  const readerLookupContent = $("readerLookupContent");
+  const readerLookupCloseBtn = $("readerLookupCloseBtn");
 
   const emptyState = $("emptyState");
   const prosodyStage = $("prosodyStage");
@@ -6209,8 +6212,225 @@
 
   function hideArticleReader() {
     state.activeArticle = null;
+    closeReaderLookup();
     if (articleReaderStage) articleReaderStage.classList.add("hidden");
     if (transportBar) transportBar.classList.remove("hidden");
+  }
+
+  // ------------------------------------------------------------------------
+  // Article Reader Selection Lookup (Offline ECDICT + Google Translate)
+  // ------------------------------------------------------------------------
+  const readerDictCache = new Map();
+  const readerTransCache = new Map();
+  let readerLookupSeq = 0;
+  let lastReaderLookupQuery = "";
+  let readerSelDebounceTimer = null;
+
+  function closeReaderLookup() {
+    readerLookupSeq++;
+    lastReaderLookupQuery = "";
+    if (readerLookupPane) readerLookupPane.classList.add("hidden");
+    if (readerLookupContent) readerLookupContent.innerHTML = "";
+  }
+
+  function cleanDictLookupTerm(text) {
+    return String(text || "")
+      .replace(/^[\s"'“”‘’()\[\]{}<>,.!?;:—–-]+|[\s"'“”‘’()\[\]{}<>,.!?;:—–-]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function renderReaderLookupPane(view) {
+    if (!readerLookupPane || !readerLookupContent) return;
+    const { queryText, dictQuery, isSingleWord, wantDict, dictEntry, dictLoading, transText, transLoading, transError } = view;
+
+    const parts = [];
+
+    // 1. Selected word or sentence header
+    if (isSingleWord) {
+      const head = escapeHtml(dictQuery || queryText);
+      const phonetic = dictEntry && dictEntry.phonetic ? `/${escapeHtml(dictEntry.phonetic)}/` : "";
+      const lemmaNote = dictEntry && dictEntry.lemma
+        ? [dictEntry.form ? `${dictEntry.form}` : "", `原形: ${dictEntry.lemma}`].filter(Boolean).join(" · ")
+        : "";
+      parts.push(`
+        <div class="rl-query-block">
+          <div class="rl-headword">${head}</div>
+          ${(phonetic || lemmaNote) ? `
+            <div class="rl-phonetic-row">
+              ${phonetic ? `<span class="rl-phonetic">${phonetic}</span>` : ""}
+              ${lemmaNote ? `<span class="rl-lemma">${escapeHtml(lemmaNote)}</span>` : ""}
+            </div>
+          ` : ""}
+        </div>
+      `);
+    } else {
+      parts.push(`
+        <div class="rl-query-block">
+          <div class="rl-sentence-src">${escapeHtml(queryText)}</div>
+        </div>
+      `);
+    }
+
+    // 2. Offline ECDICT Dictionary section
+    if (wantDict) {
+      if (dictLoading) {
+        parts.push(`
+          <div class="rl-section">
+            <div class="rl-section-label">词典释义</div>
+            <div class="rl-muted">正在查询离线词典…</div>
+          </div>
+        `);
+      } else if (dictEntry && dictEntry.found && ((dictEntry.zh && dictEntry.zh.length) || (dictEntry.en && dictEntry.en.length))) {
+        const zhHtml = (dictEntry.zh || []).map((line) => `<div>${escapeHtml(line)}</div>`).join("");
+        const enHtml = (dictEntry.en || []).map((line) => `<div>${escapeHtml(line)}</div>`).join("");
+        parts.push(`
+          <div class="rl-section">
+            <div class="rl-section-label">词典释义</div>
+            ${zhHtml ? `<div class="rl-dict-zh">${zhHtml}</div>` : ""}
+            ${enHtml ? `<div class="rl-dict-en">${enHtml}</div>` : ""}
+          </div>
+        `);
+      } else if (isSingleWord) {
+        parts.push(`
+          <div class="rl-section">
+            <div class="rl-section-label">词典释义</div>
+            <div class="rl-muted">离线词典未收录该词</div>
+          </div>
+        `);
+      }
+    }
+
+    // 3. Google Translate section
+    parts.push(`
+      <div class="rl-section">
+        <div class="rl-section-label">Google 翻译</div>
+        ${transLoading
+          ? `<div class="rl-muted">正在调用 Google 翻译…</div>`
+          : (transError
+              ? `<div class="rl-error">${escapeHtml(transError)}</div>`
+              : (transText
+                  ? `<div class="rl-trans-box">${escapeHtml(transText)}</div>`
+                  : `<div class="rl-muted">未获取到翻译结果</div>`))}
+      </div>
+    `);
+
+    readerLookupContent.innerHTML = parts.join("");
+    readerLookupPane.classList.remove("hidden");
+  }
+
+  async function lookupReaderSelection(rawSelected) {
+    if (!readerLookupPane || !readerLookupContent) return;
+    let queryText = String(rawSelected || "").replace(/\s+/g, " ").trim();
+    if (!queryText) return;
+    if (queryText.length > 1500) {
+      queryText = queryText.slice(0, 1500).trim();
+    }
+
+    const dictQuery = cleanDictLookupTerm(queryText);
+    // Require at least one letter/number so stray punctuation selections don't pop up the panel
+    if (!/[A-Za-z0-9]/.test(dictQuery || queryText)) return;
+
+    const tokens = dictQuery ? dictQuery.split(/\s+/).filter(Boolean) : [];
+    const isSingleWord = tokens.length === 1 && !/[.!?;:\n]/.test(dictQuery);
+    const wantDict = tokens.length >= 1 && tokens.length <= 4 && dictQuery.length <= 48;
+
+    const cacheKey = `${dictQuery.toLowerCase()}|${queryText}`;
+    if (cacheKey === lastReaderLookupQuery && !readerLookupPane.classList.contains("hidden")) {
+      return;
+    }
+    lastReaderLookupQuery = cacheKey;
+
+    const seq = ++readerLookupSeq;
+    const dictKey = dictQuery.toLowerCase();
+    const cachedDict = wantDict && readerDictCache.has(dictKey) ? readerDictCache.get(dictKey) : null;
+    const cachedTrans = readerTransCache.has(queryText) ? readerTransCache.get(queryText) : null;
+
+    const view = {
+      queryText,
+      dictQuery,
+      isSingleWord,
+      wantDict,
+      dictEntry: cachedDict,
+      dictLoading: wantDict && !cachedDict,
+      transText: cachedTrans || "",
+      transLoading: !cachedTrans,
+      transError: "",
+    };
+    renderReaderLookupPane(view);
+
+    const tasks = [];
+
+    if (wantDict && !cachedDict) {
+      tasks.push(
+        fetch(`/api/dict?w=${encodeURIComponent(dictQuery)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((entry) => {
+            if (entry) readerDictCache.set(dictKey, entry);
+            if (seq !== readerLookupSeq) return;
+            view.dictEntry = entry;
+            view.dictLoading = false;
+            renderReaderLookupPane(view);
+          })
+          .catch(() => {
+            if (seq !== readerLookupSeq) return;
+            view.dictLoading = false;
+            renderReaderLookupPane(view);
+          })
+      );
+    }
+
+    if (!cachedTrans) {
+      tasks.push(
+        fetch("/api/translate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: queryText, source: "en", target: "zh-CN" }),
+        })
+          .then(async (r) => {
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+            return data.translation || "";
+          })
+          .then((tr) => {
+            if (tr) readerTransCache.set(queryText, tr);
+            if (seq !== readerLookupSeq) return;
+            view.transText = tr;
+            view.transLoading = false;
+            renderReaderLookupPane(view);
+          })
+          .catch((err) => {
+            if (seq !== readerLookupSeq) return;
+            view.transLoading = false;
+            view.transError = err && err.message ? err.message : "Google 翻译请求失败";
+            renderReaderLookupPane(view);
+          })
+      );
+    }
+
+    if (tasks.length) {
+      await Promise.allSettled(tasks);
+    }
+  }
+
+  function scheduleReaderSelectionLookup() {
+    clearTimeout(readerSelDebounceTimer);
+    readerSelDebounceTimer = setTimeout(() => {
+      if (!articleReaderStage || articleReaderStage.classList.contains("hidden") || !articleReaderPaper) {
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) return;
+      const anchorNode = sel.anchorNode;
+      const focusNode = sel.focusNode;
+      if (!anchorNode || !focusNode) return;
+      if (!articleReaderPaper.contains(anchorNode) || !articleReaderPaper.contains(focusNode)) {
+        return;
+      }
+      const text = sel.toString();
+      if (!text || !text.trim()) return;
+      lookupReaderSelection(text);
+    }, 30);
   }
 
   function syncReaderSynthesizeButton() {
@@ -6244,6 +6464,7 @@
     if (state.listenFullscreen) setListenFullscreen(false, true);
 
     state.activeArticle = { ...item };
+    closeReaderLookup();
     applyReaderTheme(state.readerTheme);
     syncArticleVoiceSelect();
 
@@ -8290,6 +8511,22 @@
     readerThemeBtn.addEventListener("click", () => {
       applyReaderTheme(state.readerTheme === "dark" ? "light" : "dark");
       saveSettings();
+    });
+  }
+
+  if (readerLookupCloseBtn) {
+    readerLookupCloseBtn.addEventListener("click", () => {
+      closeReaderLookup();
+    });
+  }
+
+  if (articleReaderPaper) {
+    articleReaderPaper.addEventListener("mouseup", scheduleReaderSelectionLookup);
+    articleReaderPaper.addEventListener("dblclick", scheduleReaderSelectionLookup);
+    articleReaderPaper.addEventListener("keyup", (e) => {
+      if (e.shiftKey && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+        scheduleReaderSelectionLookup();
+      }
     });
   }
 

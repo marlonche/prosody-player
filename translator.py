@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 from typing import Any
 
@@ -177,6 +178,39 @@ def _google_translate_raw(text: str, source: str = "en", target: str = "zh-CN", 
     if last_err is not None:
         raise last_err
     return ""
+
+
+_TEXT_TRANSLATE_CACHE: dict[tuple[str, str, str], str] = {}
+_TEXT_TRANSLATE_LOCK = threading.Lock()
+_TEXT_TRANSLATE_MAX_CACHE = 512
+
+
+def translate_text(
+    text: str,
+    source: str = "en",
+    target: str = "zh-CN",
+    timeout: float = 12.0,
+) -> str:
+    """Translate a single word, phrase, or sentence via Google Translate with in-memory caching."""
+    cleaned = _clean_text(text)
+    if not cleaned:
+        return ""
+    if len(cleaned) > 1500:
+        cleaned = cleaned[:1500].rstrip()
+
+    key = (source, target, cleaned)
+    with _TEXT_TRANSLATE_LOCK:
+        hit = _TEXT_TRANSLATE_CACHE.get(key)
+        if hit is not None:
+            return hit
+
+    translated = _google_translate_raw(cleaned, source=source, target=target, timeout=timeout).strip()
+    if translated:
+        with _TEXT_TRANSLATE_LOCK:
+            if len(_TEXT_TRANSLATE_CACHE) >= _TEXT_TRANSLATE_MAX_CACHE:
+                _TEXT_TRANSLATE_CACHE.clear()
+            _TEXT_TRANSLATE_CACHE[key] = translated
+    return translated
 
 
 def _translate_batch(batch: list[str], source: str = "en", target: str = "zh-CN") -> list[str]:
