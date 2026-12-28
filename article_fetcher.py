@@ -1188,6 +1188,146 @@ def _reader_cache_path(data_dir: Path, art_id: str) -> Path:
     return d / f"{art_id}.json"
 
 
+def _reader_assets_dir(data_dir: Path, art_id: str) -> Path:
+    d = data_dir / "_article_pages" / f"{art_id}_assets"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+_IMG_CT_EXT = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+    "image/svg+xml": ".svg",
+}
+
+
+def _download_article_image(img_url: str, art_id: str, assets_dir: Path) -> str:
+    """Download an external image locally for offline article reading; returns local URL or original on failure."""
+    raw = (img_url or "").strip()
+    if not raw or raw.startswith("/api/articles/assets/") or raw.startswith("data:"):
+        return raw
+    if not (raw.startswith("http://") or raw.startswith("https://")):
+        return raw
+
+    url_hash = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+    # Reuse already-downloaded file if present
+    for existing in assets_dir.glob(f"{url_hash}.*"):
+        if existing.is_file() and existing.stat().st_size > 0:
+            return f"/api/articles/assets/{art_id}/{existing.name}"
+
+    try:
+        resp = requests.get(
+            raw,
+            headers={
+                "User-Agent": WEB_HEADERS["User-Agent"],
+                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            },
+            timeout=10,
+            stream=True,
+        )
+        if resp.status_code != 200:
+            return raw
+        ct = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        ext = _IMG_CT_EXT.get(ct)
+        if not ext:
+            path_ext = Path(urlparse(raw).path).suffix.lower()
+            if path_ext in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg"):
+                ext = ".jpg" if path_ext == ".jpeg" else path_ext
+            else:
+                ext = ".jpg"
+
+        chunks = []
+        total = 0
+        max_bytes = 10 * 1024 * 1024
+        for chunk in resp.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                return raw
+            chunks.append(chunk)
+        if not chunks:
+            return raw
+
+        fname = f"{url_hash}{ext}"
+        out_path = assets_dir / fname
+        tmp_path = assets_dir / f"{fname}.tmp"
+        tmp_path.write_bytes(b"".join(chunks))
+        tmp_path.replace(out_path)
+        return f"/api/articles/assets/{art_id}/{fname}"
+    except Exception:
+        return raw
+
+
+def cache_article_offline_assets(article: dict, data_dir: Path) -> dict:
+    """Fetch & cache article reader HTML + all embedded/hero images locally for full offline reading."""
+    art_id = (article.get("id") or "").strip()
+    if not art_id:
+        raise ValueError("缺少文章 ID")
+
+    page = fetch_article_reader_content(article, data_dir, force_refresh=False)
+    page = dict(page)
+    assets_dir = _reader_assets_dir(data_dir, art_id)
+    changed = False
+
+    hero = (page.get("hero_image") or "").strip()
+    if hero and (hero.startswith("http://") or hero.startswith("https://")):
+        local_hero = _download_article_image(hero, art_id, assets_dir)
+        if local_hero != hero:
+            page["hero_image"] = local_hero
+            changed = True
+
+    body_html = page.get("body_html") or ""
+    if body_html and "<img" in body_html:
+        soup = BeautifulSoup(body_html, "html.parser")
+        img_changed = False
+        for img in soup.find_all("img"):
+            src = (img.get("src") or "").strip()
+            if src.startswith("http://") or src.startswith("https://"):
+                local_src = _download_article_image(src, art_id, assets_dir)
+                if local_src != src:
+                    img["src"] = local_src
+                    img_changed = True
+        if img_changed:
+            page["body_html"] = str(soup)
+            changed = True
+
+    if changed or not page.get("offline_assets_cached"):
+        page["offline_assets_cached"] = True
+        cache_file = _reader_cache_path(data_dir, art_id)
+        try:
+            tmp = cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(page, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(cache_file)
+        except Exception:
+            pass
+
+    return page
+
+
+def delete_article_local_cache(art_id: str, data_dir: Path) -> None:
+    """Delete locally cached reader JSON and offline images for an article."""
+    if not art_id or not re.match(r"^[A-Za-z0-9_\-]+$", art_id):
+        return
+    pages_dir = data_dir / "_article_pages"
+    json_path = pages_dir / f"{art_id}.json"
+    if json_path.exists():
+        try:
+            json_path.unlink()
+        except Exception:
+            pass
+    assets_dir = pages_dir / f"{art_id}_assets"
+    if assets_dir.exists() and assets_dir.is_dir():
+        try:
+            shutil.rmtree(assets_dir)
+        except Exception:
+            pass
+
+
 def fetch_article_reader_content(
     article: dict,
     data_dir: Path,
@@ -1199,6 +1339,7 @@ def fetch_article_reader_content(
         raise ValueError("缺少文章 ID")
 
     cache_file = _reader_cache_path(data_dir, art_id)
+    stale_cached_fallback: dict | None = None
     if not force_refresh and cache_file.exists():
         try:
             cached_page = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -1216,7 +1357,20 @@ def fetch_article_reader_content(
                     if not rss_sum and cached_page.get("paragraphs"):
                         rss_sum = str(cached_page["paragraphs"][0]).strip()
                     cached_page["summary"] = rss_sum[:360]
-                return cached_page
+
+                # Auto-heal previously poisoned transient network failures (status=0, excerpt only)
+                # unless this page was explicitly saved for offline use.
+                was_network_fail = (
+                    bool(cached_page.get("is_excerpt_only"))
+                    and not bool(cached_page.get("fetched_full_web"))
+                    and int(cached_page.get("web_fetch_status") or 0) == 0
+                    and bool(cached_page.get("article_url") or article.get("article_url") or article.get("story_url"))
+                    and not bool(cached_page.get("offline_assets_cached"))
+                )
+                if was_network_fail:
+                    stale_cached_fallback = cached_page
+                else:
+                    return cached_page
         except Exception:
             pass
 
@@ -1246,8 +1400,10 @@ def fetch_article_reader_content(
     author = ""
     fetched_full_web = False
     web_fetch_status = 0
+    attempted_web_fetch = False
 
     if rss_words < 300 and article_url:
+        attempted_web_fetch = True
         try:
             resp = _http_get_with_retry(article_url, headers=WEB_HEADERS, retries=2, timeout=18)
             web_fetch_status = int(resp.status_code)
@@ -1266,6 +1422,8 @@ def fetch_article_reader_content(
             pass
 
     if not body_html:
+        if stale_cached_fallback is not None:
+            return stale_cached_fallback
         fallback_txt = summary or "该来源仅提供标题链接，可点击右上角「原文网页 ↗」直接查看原文。"
         body_html = f"<p>{html_lib.escape(fallback_txt)}</p>"
         paras = [fallback_txt] if summary else []
@@ -1298,12 +1456,16 @@ def fetch_article_reader_content(
         "fetched_at": time.time(),
     }
 
-    try:
-        tmp = cache_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(cache_file)
-    except Exception:
-        pass
+    # Avoid poisoning the disk cache when a transient network error (status=0) prevented
+    # fetching the full webpage; allow immediate retry next time the user opens the article.
+    transient_web_error = attempted_web_fetch and not fetched_full_web and web_fetch_status == 0
+    if not transient_web_error:
+        try:
+            tmp = cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(cache_file)
+        except Exception:
+            pass
     return result
 
 

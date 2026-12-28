@@ -18,7 +18,7 @@
         <span class="sidebar-edge-pill"></span>
       </div>
 
-      <!-- Floating / Pinnable Left Sidebar: 5 Category Tabs & Content List -->
+      <!-- Floating / Pinnable Left Sidebar: 6 Category Tabs & Content List -->
       <aside id="nprSidebar" class="npr-sidebar is-floating" aria-label="节目列表">
         <div class="sidebar-header">
           <div id="sidebarSourceTabs" class="sidebar-source-tabs" role="tablist" aria-label="内容大类">
@@ -27,6 +27,7 @@
             <button type="button" class="source-tab" data-source="article">文章</button>
             <button type="button" class="source-tab" data-source="youtube">YouTube</button>
             <button type="button" class="source-tab" data-source="local">本地</button>
+            <button type="button" class="source-tab" data-source="favorites">收藏</button>
           </div>
           <div class="sidebar-header-btns">
             <button id="addPodcastBtn" class="mini-icon-btn hidden" title="添加 / 订阅">
@@ -75,6 +76,11 @@
 
           <div id="podcastFilterTabs" class="filter-chips hidden"></div>
           <div id="articleFilterTabs" class="filter-chips hidden"></div>
+          <div id="favoritesFilterTabs" class="filter-chips hidden">
+            <button class="filter-chip active" data-ffilter="all">全部</button>
+            <button class="filter-chip" data-ffilter="audio">音频</button>
+            <button class="filter-chip" data-ffilter="article">文章</button>
+          </div>
         </div>
 
         <div id="catalogList" class="catalog-list">

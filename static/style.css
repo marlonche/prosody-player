@@ -192,8 +192,8 @@ html, body {
 }
 
 .npr-sidebar {
-  width: 368px;
-  max-width: 90vw;
+  width: 408px;
+  max-width: 92vw;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -264,7 +264,7 @@ html, body {
   color: var(--text-secondary);
   font-size: 11px;
   font-weight: 600;
-  padding: 3px 7px;
+  padding: 3px 6.5px;
   border-radius: var(--radius-pill);
   cursor: pointer;
   transition: all 0.14s;
@@ -718,11 +718,73 @@ html, body {
   color: var(--cyan);
 }
 
-.cat-del {
+.cat-actions {
   position: absolute;
   top: 6px;
   right: 6px;
   z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cat-fav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 190, 77, 0.34);
+  background: rgba(16, 20, 30, 0.88);
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.88);
+  transition: opacity 0.14s ease, transform 0.14s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.cat-fav svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+.catalog-item:hover .cat-fav {
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1);
+}
+.cat-fav:hover {
+  color: #17120a;
+  border-color: var(--accent-bright);
+  background: var(--accent-bright);
+}
+.cat-fav.is-favorited {
+  color: var(--accent-bright);
+  border-color: rgba(255, 190, 77, 0.52);
+  background: rgba(34, 26, 14, 0.92);
+}
+.cat-fav.is-favorited:hover {
+  color: #17120a;
+  border-color: var(--accent-bright);
+  background: var(--accent-bright);
+}
+.cat-fav.is-saving {
+  color: var(--cyan);
+  border-color: rgba(92, 225, 230, 0.5);
+  background: rgba(14, 26, 34, 0.92);
+  cursor: wait;
+}
+.cat-fav.is-saving svg {
+  animation: favSpin 0.9s linear infinite;
+}
+@keyframes favSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.cat-del {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -751,6 +813,23 @@ html, body {
   background: #ff4d67;
   border-color: #ff4d67;
   color: #ffffff;
+}
+
+.cat-kind-tag {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.cat-kind-tag.is-article {
+  background: rgba(185, 160, 255, 0.15);
+  color: #cbb8ff;
+}
+.cat-kind-tag.is-audio {
+  background: rgba(92, 225, 230, 0.13);
+  color: #8ee6eb;
 }
 
 .primary-btn {

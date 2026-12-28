@@ -41,6 +41,8 @@ from article_fetcher import (
     DEFAULT_AI_SUMMARY_MODEL,
     DEFAULT_TTS_VOICE,
     add_article_feed,
+    cache_article_offline_assets,
+    delete_article_local_cache,
     fetch_article_catalog,
     fetch_article_episode,
     fetch_article_reader_content,
@@ -79,6 +81,166 @@ JOBS_LOCK = threading.Lock()
 BILINGUAL_LOCK = threading.Lock()
 BILINGUAL_INFLIGHT: set[str] = set()
 BILINGUAL_INFLIGHT_GUARD = threading.Lock()
+
+# Favorites persistence (`data/_favorites.json`)
+FAVORITES_PATH = DATA_DIR / "_favorites.json"
+FAVORITES_LOCK = threading.Lock()
+
+
+def _read_favorites() -> list[dict]:
+    with FAVORITES_LOCK:
+        if not FAVORITES_PATH.exists():
+            return []
+        try:
+            raw = json.loads(FAVORITES_PATH.read_text(encoding="utf-8"))
+            items = raw.get("items") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            return [dict(x) for x in items if isinstance(x, dict) and x.get("id")]
+        except Exception:
+            return []
+
+
+def _write_favorites(items: list[dict]) -> None:
+    with FAVORITES_LOCK:
+        payload = {"updated_at": time.time(), "items": items}
+        tmp = FAVORITES_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(FAVORITES_PATH)
+
+
+def _normalize_favorite_entry(entry: dict) -> dict:
+    ep_id = str(entry.get("id") or "").strip()
+    raw_source = str(entry.get("source") or "").strip().lower()
+    raw_media = str(entry.get("media_type") or "").strip().lower()
+    raw_kind = str(entry.get("kind") or "").strip().lower()
+
+    if raw_kind == "article" or raw_source == "article" or raw_media == "article" or ep_id.startswith("art-"):
+        kind = "article"
+        source = "article"
+        media_type = "article"
+    else:
+        kind = "audio"
+        if raw_source in ("npr", "podcast", "youtube", "local"):
+            source = raw_source
+        elif ep_id.startswith("pod-") or raw_media == "podcast":
+            source = "podcast"
+        elif ep_id.startswith("yt-") or raw_media == "youtube":
+            source = "youtube"
+        elif ep_id.startswith("local-"):
+            source = "local"
+        else:
+            source = "npr"
+        media_type = raw_media or ("youtube" if source == "youtube" else ("podcast" if source == "podcast" else "audio"))
+
+    return {
+        "id": ep_id,
+        "kind": kind,
+        "source": source,
+        "media_type": media_type,
+        "youtube_id": str(entry.get("youtube_id") or "").strip(),
+        "title": str(entry.get("title") or ep_id).strip(),
+        "program": str(entry.get("program") or entry.get("show") or "").strip(),
+        "program_tag": str(entry.get("program_tag") or entry.get("program") or entry.get("show") or "").strip(),
+        "group": str(entry.get("group") or "").strip(),
+        "date": str(entry.get("date") or "").strip(),
+        "duration": int(round(float(entry.get("duration") or 0))),
+        "story_url": str(entry.get("story_url") or entry.get("article_url") or "").strip(),
+        "article_url": str(entry.get("article_url") or entry.get("story_url") or "").strip(),
+        "transcript_url": str(entry.get("transcript_url") or "").strip(),
+        "audio_url": str(entry.get("audio_url") or "").strip(),
+        "summary": str(entry.get("summary") or "").strip(),
+        "saved_at": float(entry.get("saved_at") or time.time()),
+    }
+
+
+def _upsert_favorite(entry: dict) -> dict:
+    norm = _normalize_favorite_entry(entry)
+    ep_id = norm["id"]
+    with FAVORITES_LOCK:
+        items: list[dict] = []
+        if FAVORITES_PATH.exists():
+            try:
+                raw = json.loads(FAVORITES_PATH.read_text(encoding="utf-8"))
+                raw_items = raw.get("items") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+                items = [dict(x) for x in raw_items if isinstance(x, dict) and x.get("id")]
+            except Exception:
+                items = []
+        items = [x for x in items if x.get("id") != ep_id]
+        items.insert(0, norm)
+        payload = {"updated_at": time.time(), "items": items}
+        tmp = FAVORITES_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(FAVORITES_PATH)
+    return norm
+
+
+def _remove_favorite_entry(ep_id: str) -> bool:
+    with FAVORITES_LOCK:
+        if not FAVORITES_PATH.exists():
+            return False
+        try:
+            raw = json.loads(FAVORITES_PATH.read_text(encoding="utf-8"))
+            raw_items = raw.get("items") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            items = [dict(x) for x in raw_items if isinstance(x, dict) and x.get("id")]
+        except Exception:
+            return False
+        new_items = [x for x in items if x.get("id") != ep_id]
+        if len(new_items) == len(items):
+            return False
+        payload = {"updated_at": time.time(), "items": new_items}
+        tmp = FAVORITES_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(FAVORITES_PATH)
+        return True
+
+
+def _enrich_favorite_item(raw: dict, ready_map: dict[str, dict]) -> dict:
+    item = _normalize_favorite_entry(raw)
+    ep_id = item["id"]
+    ep = ready_map.get(ep_id)
+    item["cached"] = ep is not None
+    if ep is not None:
+        if not item["duration"] and ep.get("duration"):
+            item["duration"] = int(round(float(ep.get("duration") or 0)))
+        if not item["youtube_id"] and ep.get("youtube_id"):
+            item["youtube_id"] = str(ep.get("youtube_id") or "")
+        if not item["program"] and ep.get("show"):
+            item["program"] = str(ep.get("show") or "")
+        if not item["program_tag"]:
+            item["program_tag"] = item["program"] or ("YouTube" if item["source"] == "youtube" else "本地")
+    if item["kind"] == "article":
+        page_exists = (DATA_DIR / "_article_pages" / f"{ep_id}.json").exists()
+        item["offline_ready"] = bool(page_exists or item["cached"])
+    else:
+        item["offline_ready"] = bool(item["cached"])
+    return item
+
+
+def _finalize_favorite_if_requested(job_id: str, ep_dir: Path) -> None:
+    fav_entry = None
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job and job.get("favorite_on_done"):
+            fav_entry = dict(job["favorite_on_done"])
+    if not fav_entry:
+        return
+    prosody_path = ep_dir / "prosody.json"
+    if prosody_path.exists():
+        try:
+            pdata = json.loads(prosody_path.read_text(encoding="utf-8"))
+            if pdata.get("duration"):
+                fav_entry["duration"] = int(round(float(pdata.get("duration") or 0)))
+            if pdata.get("title") and not fav_entry.get("title"):
+                fav_entry["title"] = pdata["title"]
+            if pdata.get("date") and not fav_entry.get("date"):
+                fav_entry["date"] = pdata["date"]
+            if pdata.get("show") and not fav_entry.get("program"):
+                fav_entry["program"] = pdata["show"]
+            if pdata.get("youtube_id") and not fav_entry.get("youtube_id"):
+                fav_entry["youtube_id"] = pdata["youtube_id"]
+        except Exception:
+            pass
+    fav_entry["saved_at"] = time.time()
+    _upsert_favorite(fav_entry)
 
 
 def _update_job(job_id: str, **kwargs) -> None:
@@ -401,6 +563,11 @@ async def handle_delete_episode(request: web.Request) -> web.Response:
     ep_dir = _safe_episode_dir(ep_id)
     if ep_dir.exists():
         await asyncio.to_thread(shutil.rmtree, ep_dir)
+    # If this was an audio episode (not an article with a cached offline reader page),
+    # keep Favorites in sync since the local audio files were removed.
+    article_page = DATA_DIR / "_article_pages" / f"{ep_id}.json"
+    if not article_page.exists():
+        await asyncio.to_thread(_remove_favorite_entry, ep_id)
     return web.json_response({"deleted": ep_id})
 
 
@@ -515,6 +682,7 @@ async def handle_import_npr(request: web.Request) -> web.Response:
         try:
             fetch_npr_episode(transcript_url, DATA_DIR, progress_cb=cb)
             _run_analyze_episode(ep_dir, progress_cb=cb)
+            _finalize_favorite_if_requested(job_id, ep_dir)
             _update_job(
                 job_id,
                 status="done",
@@ -790,6 +958,7 @@ async def handle_import_podcast(request: web.Request) -> web.Response:
         try:
             fetch_podcast_episode(episode_spec, DATA_DIR, progress_cb=fetch_cb)
             _run_analyze_episode(ep_dir, progress_cb=align_cb)
+            _finalize_favorite_if_requested(job_id, ep_dir)
             _update_job(
                 job_id,
                 status="done",
@@ -948,6 +1117,240 @@ async def handle_get_article_content(request: web.Request) -> web.Response:
     content = dict(content)
     content["has_audio"] = has_audio
     return web.json_response(content)
+
+
+async def handle_get_article_asset(request: web.Request) -> web.StreamResponse:
+    """Serve locally cached article images so favorited articles render 100% offline."""
+    art_id = (request.match_info.get("art_id") or "").strip()
+    filename = (request.match_info.get("filename") or "").strip()
+    if not art_id or not re.match(r"^[A-Za-z0-9_\-]+$", art_id):
+        raise web.HTTPBadRequest(text="Invalid article ID")
+    if not filename or not re.match(r"^[A-Za-z0-9._\-]+$", filename) or ".." in filename:
+        raise web.HTTPBadRequest(text="Invalid asset filename")
+    assets_root = (DATA_DIR / "_article_pages" / f"{art_id}_assets").resolve()
+    target = (assets_root / filename).resolve()
+    if target.parent != assets_root or not target.is_file():
+        raise web.HTTPNotFound(text="Article asset not found")
+    return web.FileResponse(target, headers={"Cache-Control": "public, max-age=86400"})
+
+
+async def handle_list_favorites(request: web.Request) -> web.Response:
+    """Return all favorited audio episodes and articles (works 100% offline)."""
+    raw_items = await asyncio.to_thread(_read_favorites)
+    local_eps = await asyncio.to_thread(_list_local_episodes)
+    ready_map = {e["id"]: e for e in local_eps if e.get("ready")}
+    items = [_enrich_favorite_item(it, ready_map) for it in raw_items]
+    items.sort(key=lambda x: float(x.get("saved_at") or 0), reverse=True)
+    return web.json_response({"count": len(items), "items": items})
+
+
+async def handle_add_favorite(request: web.Request) -> web.Response:
+    """Favorite an audio episode or article and save it locally for offline browsing."""
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    ep_id = (payload.get("id") or payload.get("episode_id") or "").strip()
+    if not ep_id or not re.match(r"^[A-Za-z0-9_\-]+$", ep_id):
+        return web.json_response({"error": "无效的项目 ID"}, status=400)
+
+    fav_base = _normalize_favorite_entry({**payload, "id": ep_id, "saved_at": time.time()})
+
+    # 1. Article: fetch & cache full reader HTML + images locally (offline-ready immediately!)
+    if fav_base["kind"] == "article":
+        article_spec = {
+            "id": ep_id,
+            "title": fav_base["title"],
+            "program": fav_base["program"],
+            "group": fav_base["group"],
+            "date": fav_base["date"],
+            "article_url": fav_base["article_url"] or fav_base["story_url"],
+            "story_url": fav_base["story_url"] or fav_base["article_url"],
+            "summary": fav_base["summary"],
+        }
+        try:
+            page = await asyncio.to_thread(cache_article_offline_assets, article_spec, DATA_DIR)
+        except Exception as exc:
+            return web.json_response({"error": f"离线保存文章失败：{exc}"}, status=502)
+
+        fav_base["title"] = page.get("title") or fav_base["title"]
+        fav_base["program"] = page.get("program") or fav_base["program"]
+        fav_base["program_tag"] = fav_base["program_tag"] or fav_base["program"] or fav_base["group"] or "文章"
+        fav_base["group"] = page.get("group") or fav_base["group"]
+        fav_base["date"] = page.get("date") or fav_base["date"]
+        fav_base["article_url"] = page.get("article_url") or fav_base["article_url"]
+        fav_base["story_url"] = fav_base["article_url"] or fav_base["story_url"]
+        fav_base["summary"] = page.get("summary") or fav_base["summary"]
+        saved = await asyncio.to_thread(_upsert_favorite, fav_base)
+        local_eps = await asyncio.to_thread(_list_local_episodes)
+        ready_map = {e["id"]: e for e in local_eps if e.get("ready")}
+        return web.json_response({
+            "status": "saved",
+            "cached": True,
+            "item": _enrich_favorite_item(saved, ready_map),
+        })
+
+    # 2. Audio already downloaded & analyzed locally (NPR cached / Podcast cached / YouTube / Local)
+    ep_dir = _safe_episode_dir(ep_id)
+    if (ep_dir / "prosody.json").exists() and _find_episode_audio(ep_dir) is not None:
+        try:
+            pdata = json.loads((ep_dir / "prosody.json").read_text(encoding="utf-8"))
+            if pdata.get("title") and fav_base["title"] == ep_id:
+                fav_base["title"] = pdata["title"]
+            if pdata.get("duration"):
+                fav_base["duration"] = int(round(float(pdata.get("duration") or 0)))
+            if pdata.get("show") and not fav_base["program"]:
+                fav_base["program"] = pdata["show"]
+            if pdata.get("date") and not fav_base["date"]:
+                fav_base["date"] = pdata["date"]
+            if pdata.get("youtube_id") and not fav_base["youtube_id"]:
+                fav_base["youtube_id"] = pdata["youtube_id"]
+            if pdata.get("source_url") and not fav_base["story_url"]:
+                fav_base["story_url"] = pdata["source_url"]
+        except Exception:
+            pass
+        saved = await asyncio.to_thread(_upsert_favorite, fav_base)
+        local_eps = await asyncio.to_thread(_list_local_episodes)
+        ready_map = {e["id"]: e for e in local_eps if e.get("ready")}
+        return web.json_response({
+            "status": "saved",
+            "cached": True,
+            "item": _enrich_favorite_item(saved, ready_map),
+        })
+
+    # 3. Audio not yet downloaded locally -> reuse existing running job or launch download + analysis
+    with JOBS_LOCK:
+        for existing in JOBS.values():
+            if existing.get("episode_id") == ep_id and existing.get("status") == "running":
+                existing["favorite_on_done"] = fav_base
+                return web.json_response({
+                    "status": "downloading",
+                    "cached": False,
+                    "job_id": existing["job_id"],
+                    "episode_id": ep_id,
+                })
+
+    if fav_base["source"] == "podcast":
+        audio_url = fav_base["audio_url"]
+        if not audio_url:
+            return web.json_response({"error": "缺少播客音频链接，无法下载收藏"}, status=400)
+        job_id = uuid.uuid4().hex[:12]
+        with JOBS_LOCK:
+            JOBS[job_id] = {
+                "job_id": job_id,
+                "episode_id": ep_id,
+                "status": "running",
+                "progress": 0.02,
+                "message": "正在下载播客音频以离线收藏...",
+                "error": None,
+                "favorite_on_done": fav_base,
+                "created_at": time.time(),
+                "updated_at": time.time(),
+            }
+        episode_spec = {
+            "id": ep_id,
+            "audio_url": audio_url,
+            "title": fav_base["title"],
+            "program": fav_base["program"] or "Podcast",
+            "program_tag": fav_base["program_tag"],
+            "feed_id": str(payload.get("feed_id") or ""),
+            "date": fav_base["date"],
+            "duration": fav_base["duration"],
+            "story_url": fav_base["story_url"],
+            "transcript_url": fav_base["transcript_url"],
+            "transcript_type": str(payload.get("transcript_type") or ""),
+        }
+
+        def pod_worker():
+            def fetch_cb(msg: str, prog: float):
+                _update_job(job_id, message=msg, progress=round(float(prog), 3))
+
+            def align_cb(msg: str, prog: float):
+                scaled = 0.46 + 0.53 * max(0.0, min(1.0, (float(prog) - 0.25) / 0.75))
+                _update_job(job_id, message=msg, progress=round(scaled, 3))
+
+            try:
+                fetch_podcast_episode(episode_spec, DATA_DIR, progress_cb=fetch_cb)
+                _run_analyze_episode(ep_dir, progress_cb=align_cb)
+                _finalize_favorite_if_requested(job_id, ep_dir)
+                _update_job(job_id, status="done", progress=1.0, message="已离线保存并加入收藏！")
+                _start_bilingual_prefetch(ep_id, ep_dir)
+            except Exception as exc:
+                _update_job(job_id, status="error", error=str(exc), message=f"收藏下载失败: {exc}")
+
+        threading.Thread(target=pod_worker, daemon=True).start()
+        return web.json_response({
+            "status": "downloading",
+            "cached": False,
+            "job_id": job_id,
+            "episode_id": ep_id,
+        })
+
+    # NPR download + analysis
+    npr_url = fav_base["transcript_url"] or fav_base["story_url"] or f"https://www.npr.org/transcripts/{ep_id}"
+    try:
+        transcript_url, norm_id = normalize_npr_url(npr_url)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+    ep_id = norm_id
+    ep_dir = _safe_episode_dir(ep_id)
+    fav_base["id"] = ep_id
+    fav_base["transcript_url"] = transcript_url
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "episode_id": ep_id,
+            "status": "running",
+            "progress": 0.02,
+            "message": "正在下载 NPR 音频与文稿以离线收藏...",
+            "error": None,
+            "favorite_on_done": fav_base,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    def npr_worker():
+        def cb(msg: str, prog: float):
+            _update_job(job_id, message=msg, progress=round(float(prog), 3))
+
+        try:
+            fetch_npr_episode(transcript_url, DATA_DIR, progress_cb=cb)
+            _run_analyze_episode(ep_dir, progress_cb=cb)
+            _finalize_favorite_if_requested(job_id, ep_dir)
+            _update_job(job_id, status="done", progress=1.0, message="已离线保存并加入收藏！")
+            _start_bilingual_prefetch(ep_id, ep_dir)
+        except Exception as exc:
+            _update_job(job_id, status="error", error=str(exc), message=f"收藏下载失败: {exc}")
+
+    threading.Thread(target=npr_worker, daemon=True).start()
+    return web.json_response({
+        "status": "downloading",
+        "cached": False,
+        "job_id": job_id,
+        "episode_id": ep_id,
+    })
+
+
+async def handle_delete_favorite(request: web.Request) -> web.Response:
+    """Remove an item from Favorites and (by default) delete all its local offline files."""
+    ep_id = (request.match_info.get("ep_id") or "").strip()
+    if not ep_id or not re.match(r"^[A-Za-z0-9_\-]+$", ep_id):
+        raise web.HTTPBadRequest(text="Invalid favorite ID")
+
+    delete_local = request.query.get("delete_local", "1") in ("1", "true", "yes")
+    await asyncio.to_thread(_remove_favorite_entry, ep_id)
+
+    if delete_local:
+        ep_dir = _safe_episode_dir(ep_id)
+        if ep_dir.exists():
+            await asyncio.to_thread(shutil.rmtree, ep_dir)
+        await asyncio.to_thread(delete_article_local_cache, ep_id, DATA_DIR)
+
+    return web.json_response({"deleted": ep_id, "deleted_local": delete_local})
 
 
 async def handle_list_ai_models(request: web.Request) -> web.Response:
@@ -1667,7 +2070,11 @@ def create_app() -> web.Application:
     app.router.add_delete("/api/articles/feeds/{feed_id}", handle_delete_article_feed)
     app.router.add_get("/api/articles/catalog", handle_article_catalog)
     app.router.add_post("/api/articles/content", handle_get_article_content)
+    app.router.add_get("/api/articles/assets/{art_id}/{filename}", handle_get_article_asset)
     app.router.add_post("/api/articles/summary", handle_article_ai_summary)
+    app.router.add_get("/api/favorites", handle_list_favorites)
+    app.router.add_post("/api/favorites", handle_add_favorite)
+    app.router.add_delete("/api/favorites/{ep_id}", handle_delete_favorite)
     app.router.add_get("/api/ai/models", handle_list_ai_models)
     app.router.add_get("/api/episodes", handle_list_episodes)
     app.router.add_get("/api/episodes/{ep_id}/prosody", handle_get_prosody)

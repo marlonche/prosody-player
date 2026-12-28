@@ -31,6 +31,7 @@
   const catalogFilterTabs = $("catalogFilterTabs");
   const podcastFilterTabs = $("podcastFilterTabs");
   const articleFilterTabs = $("articleFilterTabs");
+  const favoritesFilterTabs = $("favoritesFilterTabs");
   const catalogList = $("catalogList");
 
   const podcastModal = $("podcastModal");
@@ -210,7 +211,12 @@
     catalog: [],
     catalogFetching: false,
     catalogFilter: "latest",
-    sidebarSource: "npr", // "npr" | "podcast" | "article"
+    sidebarSource: "npr", // "npr" | "podcast" | "article" | "youtube" | "local" | "favorites"
+    favorites: [],
+    favoriteIds: new Set(),
+    favoritesSavingIds: new Set(),
+    favoritesFetching: false,
+    favoritesFilter: "all", // "all" | "audio" | "article"
     podcastFeeds: [],
     podcastPresets: [],
     podcastItems: [],
@@ -6107,8 +6113,272 @@
     }
   }
 
+  function syncFavoritesFromItems(items) {
+    state.favorites = Array.isArray(items) ? items : [];
+    state.favoriteIds = new Set(state.favorites.map((x) => x && x.id).filter(Boolean));
+  }
+
+  async function loadFavorites(showSpinner = false) {
+    state.favoritesFetching = true;
+    if (showSpinner && state.sidebarSource === "favorites") {
+      refreshCatalogBtn.classList.add("spinning");
+      renderCatalogSidebar();
+    }
+    try {
+      const resp = await fetch("/api/favorites");
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      syncFavoritesFromItems(data.items || []);
+      state.favoritesFetching = false;
+      renderCatalogSidebar();
+      return state.favorites;
+    } catch (err) {
+      console.error("Failed to fetch favorites:", err);
+      state.favoritesFetching = false;
+      renderCatalogSidebar();
+      if (showSpinner) {
+        showToast("加载收藏列表失败: " + err.message, true);
+      }
+      return state.favorites;
+    } finally {
+      state.favoritesFetching = false;
+      if (state.sidebarSource === "favorites") {
+        refreshCatalogBtn.classList.remove("spinning");
+      }
+    }
+  }
+
+  function inferFavoriteSource(item, modeKind) {
+    const id = String((item && item.id) || "");
+    if (modeKind === "article" || item.kind === "article" || item.source === "article" || item.media_type === "article" || id.startsWith("art-")) {
+      return { kind: "article", source: "article", media_type: "article" };
+    }
+    if (modeKind === "podcast" || item.source === "podcast" || item.media_type === "podcast" || id.startsWith("pod-")) {
+      return { kind: "audio", source: "podcast", media_type: "podcast" };
+    }
+    if (modeKind === "youtube" || item.source === "youtube" || item.media_type === "youtube" || id.startsWith("yt-")) {
+      return { kind: "audio", source: "youtube", media_type: "youtube" };
+    }
+    if (modeKind === "local" || item.source === "local" || item.is_local_upload || id.startsWith("local-")) {
+      return { kind: "audio", source: "local", media_type: "audio" };
+    }
+    return { kind: "audio", source: "npr", media_type: "audio" };
+  }
+
+  function pollFavoriteJob(jobId, epId, title) {
+    const ownsBanner = !state.activeJobId;
+    if (ownsBanner) {
+      showJobProgress(`正在后台下载并收藏「${title}」…`, 0.04);
+    }
+    const tick = async () => {
+      try {
+        const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const job = await resp.json();
+        if (!state.activeJobId) {
+          showJobProgress(job.message || `正在收藏「${title}」…`, job.progress || 0);
+        }
+        if (job.status === "done") {
+          state.favoritesSavingIds.delete(epId);
+          if (!state.activeJobId) setTimeout(hideJobProgress, 600);
+          const foundNpr = state.catalog.find((x) => x.id === epId);
+          const foundPod = state.podcastItems.find((x) => x.id === epId);
+          const foundArt = state.articleItems.find((x) => x.id === epId);
+          if (foundNpr) foundNpr.cached = true;
+          if (foundPod) foundPod.cached = true;
+          if (foundArt) foundArt.cached = true;
+          await Promise.all([loadFavorites(false), loadLocalCachedEpisodes(false)]);
+          renderCatalogSidebar();
+          showToast(`已收藏并保存到本地「${title}」`);
+          return;
+        }
+        if (job.status === "error") {
+          state.favoritesSavingIds.delete(epId);
+          if (!state.activeJobId) hideJobProgress();
+          renderCatalogSidebar();
+          showToast(job.error || `收藏「${title}」失败`, true);
+          return;
+        }
+        setTimeout(tick, 500);
+      } catch (err) {
+        state.favoritesSavingIds.delete(epId);
+        if (!state.activeJobId) hideJobProgress();
+        renderCatalogSidebar();
+        showToast("收藏进度查询失败: " + err.message, true);
+      }
+    };
+    tick();
+  }
+
+  async function toggleFavoriteItem(item, modeKind) {
+    if (!item || !item.id) return;
+    const epId = item.id;
+    if (state.favoritesSavingIds.has(epId)) return;
+
+    // Already favorited: clicking star in original list un-favorites without wiping downloaded files
+    if (state.favoriteIds.has(epId)) {
+      try {
+        const resp = await fetch(`/api/favorites/${encodeURIComponent(epId)}?delete_local=0`, {
+          method: "DELETE",
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        state.favoriteIds.delete(epId);
+        state.favorites = state.favorites.filter((x) => x.id !== epId);
+        renderCatalogSidebar();
+        showToast(`已取消收藏「${item.title || epId}」`);
+      } catch (err) {
+        showToast("取消收藏失败: " + err.message, true);
+      }
+      return;
+    }
+
+    const inferred = inferFavoriteSource(item, modeKind);
+    state.favoritesSavingIds.add(epId);
+    renderCatalogSidebar();
+
+    try {
+      const resp = await fetch("/api/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: epId,
+          kind: inferred.kind,
+          source: inferred.source,
+          media_type: inferred.media_type,
+          youtube_id: item.youtube_id || "",
+          title: item.title || epId,
+          program: item.program || item.show || "",
+          program_tag: item.program_tag || item.program || item.show || "",
+          group: item.group || "",
+          feed_id: item.feed_id || "",
+          date: item.date || "",
+          duration: item.duration || 0,
+          story_url: item.story_url || item.article_url || "",
+          article_url: item.article_url || item.story_url || "",
+          transcript_url: item.transcript_url || "",
+          transcript_type: item.transcript_type || "",
+          audio_url: item.audio_url || "",
+          summary: item.summary || "",
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+
+      if (data.status === "saved" && data.item) {
+        state.favoritesSavingIds.delete(epId);
+        state.favorites = [data.item, ...state.favorites.filter((x) => x.id !== data.item.id)];
+        state.favoriteIds.add(data.item.id);
+        renderCatalogSidebar();
+        showToast(`已收藏并保存到本地「${data.item.title || item.title}」`);
+        return;
+      }
+
+      if (data.status === "downloading" && data.job_id) {
+        showToast(`正在下载并离线收藏「${item.title || epId}」…`);
+        pollFavoriteJob(data.job_id, data.episode_id || epId, item.title || epId);
+        return;
+      }
+
+      state.favoritesSavingIds.delete(epId);
+      await loadFavorites(false);
+    } catch (err) {
+      state.favoritesSavingIds.delete(epId);
+      renderCatalogSidebar();
+      showToast(err.message || "收藏失败", true);
+    }
+  }
+
+  async function deleteFavoriteItemFromLocal(it) {
+    if (!it || !it.id) return;
+    if (!confirm(`确定将「${it.title}」从本地删除吗？`)) return;
+    try {
+      const resp = await fetch(`/api/favorites/${encodeURIComponent(it.id)}?delete_local=1`, {
+        method: "DELETE",
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+      // Clean up saved green word marks & playback progress for this item
+      try { localStorage.removeItem(marksStorageKey(it.id)); } catch (_) { }
+      deleteEpisodeProgress(it.id);
+
+      // If deleting the currently open audio episode, cleanly stop playback & reset stage
+      if (state.episode && state.episode.id === it.id) {
+        resetPracticeSession(true);
+        preloadWordClipAudio(null);
+        audioEl.pause();
+        audioEl.removeAttribute("src");
+        audioEl.load();
+        stopYouTubePlayer();
+        state.episode = null;
+        state.markedWords = new Set();
+        state.renderedLineKey = "";
+        state.twoLine = null;
+        if (state.lastEpisodeId === it.id) state.lastEpisodeId = "";
+        if (youtubeStageWrap) youtubeStageWrap.classList.add("hidden");
+        prosodyStage.classList.add("hidden");
+        episodeMetaBar.classList.add("hidden");
+        if (!state.activeArticle) {
+          emptyState.classList.remove("hidden");
+        }
+        transportBar.classList.add("disabled");
+        syncSpeedOptionsForMedia(false);
+        updatePlayIcons();
+        saveSettings();
+      }
+
+      // If deleting the currently open article in Reader View, cleanly close it
+      if (state.activeArticle && state.activeArticle.id === it.id) {
+        hideArticleReader();
+        if (state.lastArticle && state.lastArticle.id === it.id) {
+          state.lastArticle = null;
+          state.lastView = "audio";
+        }
+        if (!state.episode) {
+          prosodyStage.classList.add("hidden");
+          episodeMetaBar.classList.add("hidden");
+          emptyState.classList.remove("hidden");
+          transportBar.classList.add("disabled");
+        }
+        saveSettings();
+      }
+
+      // Sync deletion across Favorites, NPR, Podcast, Article & Local lists
+      state.favoriteIds.delete(it.id);
+      state.favorites = state.favorites.filter((x) => x.id !== it.id);
+
+      const nprMatch = state.catalog.find((x) => x.id === it.id);
+      if (nprMatch) {
+        nprMatch.cached = false;
+        if (nprMatch.program_slug === "cached" || nprMatch.is_latest === false) {
+          state.catalog = state.catalog.filter((x) => x.id !== it.id);
+        }
+      }
+      const podMatch = state.podcastItems.find((x) => x.id === it.id);
+      if (podMatch) {
+        podMatch.cached = false;
+        if (podMatch.program_slug === "cached") {
+          state.podcastItems = state.podcastItems.filter((x) => x.id !== it.id);
+        }
+      }
+      const artMatch = state.articleItems.find((x) => x.id === it.id);
+      if (artMatch) {
+        artMatch.cached = false;
+        if (artMatch.program_slug === "cached") {
+          state.articleItems = state.articleItems.filter((x) => x.id !== it.id);
+        }
+      }
+      state.localEpisodes = (state.localEpisodes || []).filter((x) => x.id !== it.id);
+      renderCatalogSidebar();
+      showToast(`已从本地删除「${it.title}」`);
+    } catch (err) {
+      showToast("删除失败: " + err.message, true);
+    }
+  }
+
   function setSidebarSource(source, persist = true, refreshOnSelect = false) {
-    if (!["npr", "podcast", "article", "youtube", "local"].includes(source)) source = "npr";
+    if (!["npr", "podcast", "article", "youtube", "local", "favorites"].includes(source)) source = "npr";
     state.sidebarSource = source;
     if (sidebarSourceTabs) {
       sidebarSourceTabs.querySelectorAll(".source-tab").forEach((btn) => {
@@ -6118,9 +6388,17 @@
     if (catalogFilterTabs) catalogFilterTabs.classList.toggle("hidden", source !== "npr");
     if (podcastFilterTabs) podcastFilterTabs.classList.toggle("hidden", source !== "podcast");
     if (articleFilterTabs) articleFilterTabs.classList.toggle("hidden", source !== "article");
+    if (favoritesFilterTabs) {
+      favoritesFilterTabs.classList.toggle("hidden", source !== "favorites");
+      if (source === "favorites") {
+        favoritesFilterTabs.querySelectorAll(".filter-chip").forEach((el) => {
+          el.classList.toggle("active", el.dataset.ffilter === state.favoritesFilter);
+        });
+      }
+    }
     if (addPodcastBtn) {
-      // Only NPR hides the '+' button; podcast / article / youtube / local all show '+'
-      addPodcastBtn.classList.toggle("hidden", source === "npr");
+      // NPR and Favorites hide the '+' button; podcast / article / youtube / local all show '+'
+      addPodcastBtn.classList.toggle("hidden", source === "npr" || source === "favorites");
       const titles = {
         podcast: "订阅 / 管理播客 RSS",
         article: "订阅 / 管理文章 RSS",
@@ -6146,6 +6424,10 @@
     } else if (source === "youtube" || source === "local") {
       if (refreshOnSelect || !state.localEpisodes.length) {
         loadLocalCachedEpisodes(true);
+      }
+    } else if (source === "favorites") {
+      if (refreshOnSelect || !state.favorites.length) {
+        loadFavorites(refreshOnSelect);
       }
     }
     renderCatalogSidebar();
@@ -7210,6 +7492,39 @@
     const isArtTab = state.sidebarSource === "article";
     const isYtTab = state.sidebarSource === "youtube";
     const isLocalTab = state.sidebarSource === "local";
+    const isFavTab = state.sidebarSource === "favorites";
+
+    if (isFavTab) {
+      const fFilter = state.favoritesFilter || "all";
+      const filtered = (state.favorites || []).filter((it) => {
+        const isArt = it.kind === "article" || it.source === "article" || String(it.id || "").startsWith("art-");
+        if (fFilter === "article" && !isArt) return false;
+        if (fFilter === "audio" && isArt) return false;
+        if (query) {
+          const hay = `${it.title || ""} ${it.program || ""} ${it.program_tag || ""} ${it.group || ""} ${it.date || ""}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+
+      catalogCountBadge.textContent = String(filtered.length);
+
+      if (!filtered.length) {
+        if (state.favoritesFetching) {
+          catalogList.innerHTML = `<div class="catalog-loading">正在加载收藏列表…</div>`;
+          return;
+        }
+        if (!query && fFilter === "all") {
+          catalogList.innerHTML = `<div class="catalog-loading">还没有收藏任何音频或文章。<br/>点击原列表条目右上角的 ☆ 即可离线保存到本地。</div>`;
+          return;
+        }
+        catalogList.innerHTML = `<div class="catalog-loading">${fFilter === "article" ? "暂无收藏的文章" : (fFilter === "audio" ? "暂无收藏的音频" : "没有匹配的收藏内容")}</div>`;
+        return;
+      }
+
+      renderSidebarEpisodeCards(filtered, "favorites");
+      return;
+    }
 
     if (isYtTab || isLocalTab) {
       const base = (state.localEpisodes || []).filter((it) => {
@@ -7430,23 +7745,41 @@
   function renderSidebarEpisodeCards(filtered, modeKind) {
     const isPodcastMode = modeKind === "podcast";
     const isArticleMode = modeKind === "article";
+    const isFavMode = modeKind === "favorites";
     catalogList.innerHTML = "";
     const frag = document.createDocumentFragment();
 
+    const starOutlineSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+    const starFilledSvg = `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+    const savingSpinnerSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+
     filtered.forEach((it) => {
+      const isItemArticle = isArticleMode || it.kind === "article" || it.source === "article" || it.media_type === "article" || String(it.id || "").startsWith("art-");
       const isPlaying = (state.episode && state.episode.id === it.id && (!articleReaderStage || articleReaderStage.classList.contains("hidden"))) ||
         (state.activeArticle && state.activeArticle.id === it.id && articleReaderStage && !articleReaderStage.classList.contains("hidden"));
       const isLoading = state.loadingEpisodeId === it.id;
+      const isFav = state.favoriteIds.has(it.id);
+      const isSavingFav = state.favoritesSavingIds.has(it.id);
 
       const card = document.createElement("div");
-      card.className = `catalog-item${isPlaying ? " is-active" : ""}${isLoading ? " is-loading" : ""}`;
+      card.className = `catalog-item${isPlaying ? " is-active" : ""}${isLoading || isSavingFav ? " is-loading" : ""}`;
       card.dataset.epId = it.id;
 
       let badgeHtml = "";
-      if (isLoading) {
+      if (isSavingFav) {
+        badgeHtml = `<span class="cat-badge loading">收藏中…</span>`;
+      } else if (isLoading) {
         badgeHtml = `<span class="cat-badge loading">合成中…</span>`;
       } else if (isPlaying) {
-        badgeHtml = `<span class="cat-badge playing">${isArticleMode && state.activeArticle && state.activeArticle.id === it.id ? "阅读中" : "当前"}</span>`;
+        badgeHtml = `<span class="cat-badge playing">${isItemArticle && state.activeArticle && state.activeArticle.id === it.id ? "阅读中" : "当前"}</span>`;
+      } else if (isFavMode) {
+        if (isItemArticle) {
+          badgeHtml = it.cached
+            ? `<span class="cat-badge cached">✓ 已离线·含语音</span>`
+            : `<span class="cat-badge cached">✓ 已离线</span>`;
+        } else {
+          badgeHtml = `<span class="cat-badge cached">✓ 已离线</span>`;
+        }
       } else if (it.cached) {
         badgeHtml = `<span class="cat-badge cached">${isArticleMode ? "✓ 已合成" : "✓ 已下载"}</span>`;
       } else if (isPodcastMode) {
@@ -7455,20 +7788,35 @@
           : `<span class="cat-tr-tag" title="点击后将下载音频并用本地 Whisper 识别英文字幕">AI字幕</span>`;
       }
 
-      const delBtnHtml = it.cached && !isLoading
-        ? `<button class="cat-del" title="删除本地已下载文件" aria-label="删除">✕</button>`
-        : "";
+      let actionsHtml = "";
+      if (isFavMode) {
+        actionsHtml = `<div class="cat-actions"><button class="cat-del" title="从本地删除该收藏" aria-label="从本地删除">✕</button></div>`;
+      } else {
+        const favTitle = isSavingFav
+          ? "正在保存到本地…"
+          : (isFav ? "已收藏（点击取消收藏）" : "收藏并保存到本地（支持离线浏览）");
+        const favIcon = isSavingFav ? savingSpinnerSvg : (isFav ? starFilledSvg : starOutlineSvg);
+        const favBtnHtml = `<button class="cat-fav${isFav ? " is-favorited" : ""}${isSavingFav ? " is-saving" : ""}" title="${favTitle}" aria-label="${favTitle}" aria-pressed="${isFav ? "true" : "false"}">${favIcon}</button>`;
+        const delBtnHtml = it.cached && !isLoading
+          ? `<button class="cat-del" title="删除本地已下载文件" aria-label="删除">✕</button>`
+          : "";
+        actionsHtml = `<div class="cat-actions">${delBtnHtml}${favBtnHtml}</div>`;
+      }
 
       const durText = it.duration ? formatTime(it.duration) : "";
       const isYtItem = it.media_type === "youtube" || it.program_tag === "YouTube";
+      const kindPill = isFavMode
+        ? `<span class="cat-kind-tag ${isItemArticle ? "is-article" : "is-audio"}">${isItemArticle ? "文章" : "音频"}</span>`
+        : "";
       const metaLeft = [
-        `<span class="cat-prog${isYtItem ? " is-yt" : ""}">${escapeHtml(it.program_tag || it.program || (isPodcastMode ? "Podcast" : "NPR"))}</span>`,
+        kindPill,
+        `<span class="cat-prog${isYtItem ? " is-yt" : ""}">${escapeHtml(it.program_tag || it.program || (isItemArticle ? "文章" : (isPodcastMode ? "Podcast" : "NPR")))}</span>`,
         it.date ? `<span>${escapeHtml(it.date.slice(5))}</span>` : "",
         durText ? `<span>${durText}</span>` : "",
       ].filter(Boolean).join("");
 
       card.innerHTML = `
-        ${delBtnHtml}
+        ${actionsHtml}
         <div class="cat-title">${escapeHtml(it.title)}</div>
         <div class="cat-meta">
           <div class="cat-meta-left">${metaLeft}</div>
@@ -7477,76 +7825,95 @@
       `;
 
       card.addEventListener("click", (e) => {
-        if (e.target.closest(".cat-del")) return;
+        if (e.target.closest(".cat-del, .cat-fav")) return;
         handleSelectCatalogItem(it);
       });
 
+      const favBtn = card.querySelector(".cat-fav");
+      if (favBtn) {
+        favBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleFavoriteItem(it, modeKind);
+        });
+      }
+
       const delBtn = card.querySelector(".cat-del");
       if (delBtn) {
-        delBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          if (!confirm(`确定删除本地已下载的「${it.title}」吗？`)) return;
-          try {
-            const resp = await fetch(`/api/episodes/${encodeURIComponent(it.id)}`, { method: "DELETE" });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        if (isFavMode) {
+          delBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            deleteFavoriteItemFromLocal(it);
+          });
+        } else {
+          delBtn.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            if (!confirm(`确定删除本地已下载的「${it.title}」吗？`)) return;
+            try {
+              const resp = await fetch(`/api/episodes/${encodeURIComponent(it.id)}`, { method: "DELETE" });
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
-            // Clean up saved green word marks & playback progress for this episode
-            try { localStorage.removeItem(marksStorageKey(it.id)); } catch (_) { }
-            deleteEpisodeProgress(it.id);
+              // Clean up saved green word marks & playback progress for this episode
+              try { localStorage.removeItem(marksStorageKey(it.id)); } catch (_) { }
+              deleteEpisodeProgress(it.id);
 
-            // If deleting the currently open episode, cleanly stop playback & reset stage
-            if (state.episode && state.episode.id === it.id) {
-              resetPracticeSession(true);
-              preloadWordClipAudio(null);
-              audioEl.pause();
-              audioEl.removeAttribute("src");
-              audioEl.load();
-              stopYouTubePlayer();
-              state.episode = null;
-              state.markedWords = new Set();
-              state.renderedLineKey = "";
-              state.twoLine = null;
-              if (state.lastEpisodeId === it.id) state.lastEpisodeId = "";
-              if (youtubeStageWrap) youtubeStageWrap.classList.add("hidden");
-              prosodyStage.classList.add("hidden");
-              episodeMetaBar.classList.add("hidden");
-              emptyState.classList.remove("hidden");
-              transportBar.classList.add("disabled");
-              syncSpeedOptionsForMedia(false);
-              updatePlayIcons();
-              saveSettings();
-            }
+              // If deleting the currently open episode, cleanly stop playback & reset stage
+              if (state.episode && state.episode.id === it.id) {
+                resetPracticeSession(true);
+                preloadWordClipAudio(null);
+                audioEl.pause();
+                audioEl.removeAttribute("src");
+                audioEl.load();
+                stopYouTubePlayer();
+                state.episode = null;
+                state.markedWords = new Set();
+                state.renderedLineKey = "";
+                state.twoLine = null;
+                if (state.lastEpisodeId === it.id) state.lastEpisodeId = "";
+                if (youtubeStageWrap) youtubeStageWrap.classList.add("hidden");
+                prosodyStage.classList.add("hidden");
+                episodeMetaBar.classList.add("hidden");
+                emptyState.classList.remove("hidden");
+                transportBar.classList.add("disabled");
+                syncSpeedOptionsForMedia(false);
+                updatePlayIcons();
+                saveSettings();
+              }
 
-            // Sync deletion across both NPR & Podcast lists
-            it.cached = false;
-            const nprMatch = state.catalog.find((x) => x.id === it.id);
-            if (nprMatch) {
-              nprMatch.cached = false;
-              if (nprMatch.program_slug === "cached" || nprMatch.is_latest === false) {
-                state.catalog = state.catalog.filter((x) => x.id !== it.id);
+              // Sync deletion across NPR, Podcast, Article, Local & Favorites lists
+              it.cached = false;
+              const nprMatch = state.catalog.find((x) => x.id === it.id);
+              if (nprMatch) {
+                nprMatch.cached = false;
+                if (nprMatch.program_slug === "cached" || nprMatch.is_latest === false) {
+                  state.catalog = state.catalog.filter((x) => x.id !== it.id);
+                }
               }
-            }
-            const podMatch = state.podcastItems.find((x) => x.id === it.id);
-            if (podMatch) {
-              podMatch.cached = false;
-              if (podMatch.program_slug === "cached") {
-                state.podcastItems = state.podcastItems.filter((x) => x.id !== it.id);
+              const podMatch = state.podcastItems.find((x) => x.id === it.id);
+              if (podMatch) {
+                podMatch.cached = false;
+                if (podMatch.program_slug === "cached") {
+                  state.podcastItems = state.podcastItems.filter((x) => x.id !== it.id);
+                }
               }
-            }
-            const artMatch = state.articleItems.find((x) => x.id === it.id);
-            if (artMatch) {
-              artMatch.cached = false;
-              if (artMatch.program_slug === "cached") {
-                state.articleItems = state.articleItems.filter((x) => x.id !== it.id);
+              const artMatch = state.articleItems.find((x) => x.id === it.id);
+              if (artMatch) {
+                artMatch.cached = false;
+                if (artMatch.program_slug === "cached") {
+                  state.articleItems = state.articleItems.filter((x) => x.id !== it.id);
+                }
               }
+              if (!isItemArticle) {
+                state.favoriteIds.delete(it.id);
+                state.favorites = state.favorites.filter((x) => x.id !== it.id);
+              }
+              state.localEpisodes = (state.localEpisodes || []).filter((x) => x.id !== it.id);
+              renderCatalogSidebar();
+              showToast(`已删除「${it.title}」`);
+            } catch (err) {
+              showToast("删除失败: " + err.message, true);
             }
-            state.localEpisodes = (state.localEpisodes || []).filter((x) => x.id !== it.id);
-            renderCatalogSidebar();
-            showToast(`已删除「${it.title}」`);
-          } catch (err) {
-            showToast("删除失败: " + err.message, true);
-          }
-        });
+          });
+        }
       }
 
       frag.appendChild(card);
@@ -7565,8 +7932,8 @@
 
     // Pure-text RSS articles: ALWAYS open clean editorial Reader View first!
     // TTS synthesis is strictly opt-in via the button in the Reader toolbar.
-    const isArticleItem = item.source === "article" || String(item.id || "").startsWith("art-");
-    if (isArticleItem && state.sidebarSource === "article") {
+    const isArticleItem = item.kind === "article" || item.source === "article" || item.media_type === "article" || String(item.id || "").startsWith("art-");
+    if (isArticleItem && (state.sidebarSource === "article" || state.sidebarSource === "favorites")) {
       await openArticleReader(item);
       return;
     }
@@ -7774,8 +8141,8 @@
           youtubeStageWrap.classList.remove("hidden");
           setYouTubeSize(state.ytSize, false);
         }
-        if (state.ytSize === "hide") {
-          // Video hidden: use downloaded local audio directly (0 YouTube network traffic & full speed range!)
+        if (state.ytSize === "hide" || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+          // Video hidden or offline: use downloaded local audio directly (0 YouTube network traffic & full speed range!)
           syncSpeedOptionsForMedia(false);
           ensureLocalAudioForEpisode(data, resumeTime, false);
         } else {
@@ -8427,6 +8794,7 @@
       catalogFilter: state.catalogFilter,
       podcastFilter: state.podcastFilter,
       articleFilter: state.articleFilter,
+      favoritesFilter: state.favoritesFilter,
       articleTtsVoice: state.articleTtsVoice,
       aiSummaryModel: state.aiSummaryModel,
       readerTheme: state.readerTheme,
@@ -8569,6 +8937,10 @@
       state.articleFilter = cfg.articleFilter;
     }
 
+    if (typeof cfg.favoritesFilter === "string" && ["all", "audio", "article"].includes(cfg.favoritesFilter)) {
+      state.favoritesFilter = cfg.favoritesFilter;
+    }
+
     if (typeof cfg.articleTtsVoice === "string" && cfg.articleTtsVoice.trim()) {
       state.articleTtsVoice = cfg.articleTtsVoice.trim();
       syncArticleVoiceSelect();
@@ -8583,7 +8955,7 @@
       applyReaderTheme(cfg.readerTheme);
     }
 
-    if (["npr", "podcast", "article", "youtube", "local"].includes(cfg.sidebarSource)) {
+    if (["npr", "podcast", "article", "youtube", "local", "favorites"].includes(cfg.sidebarSource)) {
       setSidebarSource(cfg.sidebarSource, false, false);
     }
 
@@ -8787,6 +9159,8 @@
       refreshArticleCatalog(true);
     } else if (state.sidebarSource === "youtube" || state.sidebarSource === "local") {
       loadLocalCachedEpisodes(true);
+    } else if (state.sidebarSource === "favorites") {
+      loadFavorites(true);
     } else {
       refreshCatalog(true);
     }
@@ -8803,6 +9177,19 @@
       } else if (state.sidebarSource === "local") {
         openUploadModal();
       }
+    });
+  }
+
+  if (favoritesFilterTabs) {
+    favoritesFilterTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest(".filter-chip");
+      if (!btn || !btn.dataset.ffilter) return;
+      state.favoritesFilter = btn.dataset.ffilter;
+      favoritesFilterTabs.querySelectorAll(".filter-chip").forEach((el) => {
+        el.classList.toggle("active", el === btn);
+      });
+      saveSettings();
+      renderCatalogSidebar();
     });
   }
 
@@ -9725,9 +10112,10 @@
       }
     } catch (_) { }
 
-    // 3. Load local downloaded episodes & merge server-side playback progress
+    // 3. Load local downloaded episodes, favorites & merge server-side playback progress
     const [localItems] = await Promise.all([
       loadLocalCachedEpisodes(),
+      loadFavorites(false),
       syncProgressFromServer(),
     ]);
 
