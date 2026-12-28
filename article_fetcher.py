@@ -490,6 +490,139 @@ def _write_article_cache(data_dir: Path, cache: dict) -> None:
     tmp.replace(p)
 
 
+def _is_comments_feed_url(url: str, title: str = "") -> bool:
+    u = (url or "").lower()
+    t = (title or "").lower()
+    return ("/comments/feed" in u) or ("comments" in t and "feed" in t) or ("comment" in u and "feed" in u)
+
+
+def _extract_feed_candidates_from_html(html_text: str, page_url: str) -> list[str]:
+    """Extract candidate RSS / Atom feed URLs declared in a blog or website HTML page."""
+    soup = BeautifulSoup(html_text or "", "html.parser")
+    primary: list[str] = []
+    secondary: list[str] = []
+    comments: list[str] = []
+
+    # 1. Standard <link rel="alternate" type="application/rss+xml|atom+xml">
+    for link in soup.find_all("link", href=True):
+        href = (link.get("href") or "").strip()
+        if not href:
+            continue
+        ltype = (link.get("type") or "").lower()
+        rel = " ".join(link.get("rel") or []).lower()
+        title = (link.get("title") or "").strip()
+        full = urljoin(page_url, href)
+        if not full.startswith(("http://", "https://")):
+            continue
+        if any(k in ltype for k in ("rss+xml", "atom+xml")):
+            (comments if _is_comments_feed_url(full, title) else primary).append(full)
+        elif "alternate" in rel and ("xml" in ltype or any(k in href.lower() for k in ("rss", "atom", "feed"))):
+            (comments if _is_comments_feed_url(full, title) else secondary).append(full)
+
+    # 2. Visible <a href="..."> links pointing to RSS / Atom feeds
+    for a in soup.find_all("a", href=True):
+        href = (a.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        hl = href.lower()
+        text_l = (a.get_text(" ", strip=True) or "").lower()
+        is_feed_href = (
+            hl.endswith((".xml", "/rss", "/rss/", "/feed", "/feed/", "/atom", "/atom/"))
+            or any(k in hl for k in ("/rss.xml", "/feed.xml", "/atom.xml", "/index.xml", "format=rss", "feedburner.com"))
+            or (text_l in ("rss", "atom", "rss feed", "subscribe via rss") and any(k in hl for k in ("rss", "feed", "atom", "xml")))
+        )
+        if not is_feed_href:
+            continue
+        full = urljoin(page_url, href)
+        if not full.startswith(("http://", "https://")):
+            continue
+        (comments if _is_comments_feed_url(full, text_l) else secondary).append(full)
+
+    # 3. Common fallback paths under current blog path and site root
+    parsed = urlparse(page_url)
+    root_base = f"{parsed.scheme}://{parsed.netloc}/"
+    path_dir = parsed.path or "/"
+    if not path_dir.endswith("/"):
+        path_dir = path_dir.rsplit("/", 1)[0] + "/"
+    dir_base = f"{parsed.scheme}://{parsed.netloc}{path_dir}"
+
+    common_suffixes = ("rss.xml", "feed.xml", "atom.xml", "feed/", "rss/", "index.xml")
+    probes: list[str] = []
+    if dir_base != root_base:
+        for suf in common_suffixes:
+            probes.append(urljoin(dir_base, suf))
+    for suf in common_suffixes:
+        probes.append(urljoin(root_base, suf))
+
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for cand in primary + secondary + probes + comments:
+        c = cand.strip()
+        if c and c not in seen and c != page_url:
+            seen.add(c)
+            ordered.append(c)
+    return ordered
+
+
+def _discover_and_parse_article_feed(
+    norm_url: str,
+    custom_title: str = "",
+    custom_tag: str = "",
+    custom_group: str = "",
+) -> tuple[str, str, dict, list[dict]]:
+    """Fetch `norm_url`; if it's a blog/website HTML page, auto-discover its RSS/Atom feed."""
+    resp = _http_get_with_retry(norm_url, headers=RSS_HEADERS, timeout=22)
+    if resp.status_code != 200:
+        raise RuntimeError(f"拉取链接失败（HTTP {resp.status_code}）")
+
+    final_url = (resp.url or norm_url).strip()
+    feed_id = _make_feed_id(norm_url)
+
+    # Fast path: URL is already a valid RSS / Atom XML feed
+    first_err: Exception | None = None
+    try:
+        feed_meta, items = parse_article_feed_xml(
+            resp.content,
+            norm_url,
+            feed_id,
+            custom_title=custom_title,
+            custom_tag=custom_tag,
+            custom_group=custom_group,
+        )
+        return norm_url, feed_id, feed_meta, items
+    except Exception as exc:
+        first_err = exc
+
+    # Fallback: treat page as HTML and auto-discover embedded/common RSS/Atom feeds
+    ct = (resp.headers.get("Content-Type") or "").lower()
+    head_snip = (resp.text or "")[:1200].lower()
+    looks_html = ("html" in ct) or ("<html" in head_snip) or ("<!doctype html" in head_snip) or ("<head" in head_snip)
+    if not looks_html:
+        raise first_err
+
+    candidates = _extract_feed_candidates_from_html(resp.text, final_url)
+    for cand_url in candidates[:10]:
+        try:
+            r = _http_get_with_retry(cand_url, headers=RSS_HEADERS, retries=1, timeout=12)
+            if r.status_code != 200 or not r.content:
+                continue
+            cand_final = (r.url or cand_url).strip()
+            cand_fid = _make_feed_id(cand_final)
+            feed_meta, items = parse_article_feed_xml(
+                r.content,
+                cand_final,
+                cand_fid,
+                custom_title=custom_title,
+                custom_tag=custom_tag,
+                custom_group=custom_group,
+            )
+            return cand_final, cand_fid, feed_meta, items
+        except Exception:
+            continue
+
+    raise ValueError("该网页不是有效的 RSS 源，也未能自动发现 RSS / Atom 订阅链接（请确认网站是否提供 RSS）")
+
+
 def add_article_feed(
     url: str,
     data_dir: Path,
@@ -497,17 +630,9 @@ def add_article_feed(
     custom_tag: str = "",
     custom_group: str = "",
 ) -> tuple[dict, list[dict]]:
-    norm_url = _normalize_feed_url(url)
-    feed_id = _make_feed_id(norm_url)
-
-    resp = _http_get_with_retry(norm_url, headers=RSS_HEADERS, timeout=22)
-    if resp.status_code != 200:
-        raise RuntimeError(f"拉取文章 RSS 失败（HTTP {resp.status_code}）")
-
-    feed_meta, items = parse_article_feed_xml(
-        resp.content,
-        norm_url,
-        feed_id,
+    raw_norm_url = _normalize_feed_url(url)
+    norm_url, feed_id, feed_meta, items = _discover_and_parse_article_feed(
+        raw_norm_url,
         custom_title=custom_title,
         custom_tag=custom_tag,
         custom_group=custom_group,
@@ -1665,6 +1790,266 @@ def generate_article_ai_summary(
     except Exception:
         pass
     return ai_summary
+
+
+_TRANSLATABLE_BLOCK_TAGS = ("h2", "h3", "h4", "p", "blockquote", "li", "figcaption")
+
+
+def _extract_block_text_with_code(node) -> str:
+    """Extract clean readable text from an HTML block, preserving inline <code> spans in backticks."""
+    parts: list[str] = []
+    for child in node.descendants:
+        if getattr(child, "name", None) == "code":
+            txt = child.get_text()
+            if txt:
+                parts.append(f"`{txt}`")
+        elif isinstance(child, str):
+            parent = child.parent
+            if parent is not None and getattr(parent, "name", None) == "code":
+                continue
+            parts.append(str(child))
+    return re.sub(r"\s+", " ", "".join(parts)).strip()
+
+
+def _render_translated_inline_html(zh_text: str) -> str:
+    """Safely escape translated Chinese text and restore inline `code` spans."""
+    escaped = html_lib.escape((zh_text or "").strip())
+    return re.sub(r"`([^`\n]{1,120})`", r"<code>\1</code>", escaped)
+
+
+def _call_ollama_translate_chunk(
+    article_title: str,
+    chunk_items: list[dict],
+    model: str,
+) -> dict[int, str]:
+    """Translate a batch of indexed text blocks into natural Simplified Chinese via local Ollama."""
+    items_json = json.dumps(chunk_items, ensure_ascii=False)
+    prompt = (
+        "You are a professional English-to-Simplified-Chinese editorial translator.\n"
+        "Translate EVERY item in the input JSON array into fluent, accurate, idiomatic Simplified Chinese.\n\n"
+        "Return ONLY valid JSON with this exact schema:\n"
+        '{"translations": [{"id": 0, "zh": "中文译文"}]}\n\n'
+        "Rules:\n"
+        "- Translate EVERY item and keep the EXACT same numeric `id` for each item.\n"
+        "- Preserve inline `code` wrapped in backticks, proper technical terms, and numbers accurately.\n"
+        "- Do NOT omit, merge, summarize, or add commentary.\n"
+        "- Use natural Chinese punctuation and fluent journalistic/essay prose.\n\n"
+        f"Article Title (context): {article_title}\n\n"
+        f"Input items:\n{items_json}"
+    )
+
+    payload = {
+        "model": model,
+        "stream": False,
+        "think": False,
+        "format": "json",
+        "messages": [
+            {"role": "user", "content": prompt},
+        ],
+        "options": {
+            "temperature": 0.2,
+            "num_predict": 4096,
+        },
+    }
+
+    try:
+        resp = requests.post(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            json=payload,
+            timeout=180,
+        )
+    except requests.ConnectionError as exc:
+        raise RuntimeError(
+            f"无法连接本地 Ollama（{OLLAMA_BASE_URL}），请确认 Ollama 已启动"
+        ) from exc
+    except requests.Timeout as exc:
+        raise RuntimeError("本地模型翻译超时，请重试或换用更轻量模型") from exc
+
+    if resp.status_code == 404:
+        raise RuntimeError(f"Ollama 中未找到模型「{model}」，请先拉取或在下拉框选择已安装模型")
+    if resp.status_code != 200:
+        raise RuntimeError(f"Ollama 翻译请求失败（HTTP {resp.status_code}）：{resp.text[:200]}")
+
+    data = resp.json()
+    content = ((data.get("message") or {}).get("content") or "").strip()
+    parsed = _extract_json_object(content)
+
+    out: dict[int, str] = {}
+    raw_list = parsed.get("translations")
+    if isinstance(raw_list, list):
+        for entry in raw_list:
+            if isinstance(entry, dict) and "id" in entry:
+                try:
+                    bid = int(entry["id"])
+                except Exception:
+                    continue
+                zh = str(entry.get("zh") or entry.get("text") or entry.get("translation") or "").strip()
+                if zh:
+                    out[bid] = zh
+    elif isinstance(raw_list, dict):
+        for k, v in raw_list.items():
+            try:
+                bid = int(k)
+            except Exception:
+                continue
+            zh = str(v or "").strip()
+            if zh:
+                out[bid] = zh
+    else:
+        # Fallback if model returned direct {"0": "...", "1": "..."}
+        for k, v in parsed.items():
+            try:
+                bid = int(k)
+            except Exception:
+                continue
+            zh = str(v or "").strip()
+            if zh:
+                out[bid] = zh
+
+    return out
+
+
+def generate_article_ai_translation(
+    art_id: str,
+    data_dir: Path,
+    model: str = "",
+    force_refresh: bool = False,
+    article: dict | None = None,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> dict:
+    """Translate full article HTML into Chinese while preserving original layout, and cache locally."""
+    art_id = (art_id or "").strip()
+    if not art_id:
+        raise ValueError("缺少文章 ID")
+
+    cache_file = _reader_cache_path(data_dir, art_id)
+    page: dict | None = None
+    if cache_file.exists():
+        try:
+            page = json.loads(cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            page = None
+
+    if not page:
+        base_art = dict(article or {})
+        base_art["id"] = art_id
+        page = fetch_article_reader_content(base_art, data_dir, force_refresh=False)
+
+    existing = page.get("ai_translation")
+    if (
+        not force_refresh
+        and isinstance(existing, dict)
+        and existing.get("body_html_zh")
+    ):
+        return existing
+
+    chosen_model = (model or "").strip()
+    if not chosen_model:
+        info = list_ollama_models()
+        chosen_model = info["default_model"]
+
+    title = (page.get("title") or (article or {}).get("title") or art_id).strip()
+    body_html = (page.get("body_html") or "").strip()
+    if not body_html:
+        raise ValueError("文章正文为空，无法进行 AI 翻译")
+
+    soup = BeautifulSoup(body_html, "html.parser")
+
+    # Collect leaf translatable blocks in exact DOM order (keeping figures, imgs, pre/code, hr intact)
+    nodes: list = []
+    source_items: list[dict] = []
+
+    if title:
+        source_items.append({"id": 0, "text": title})
+
+    next_id = 1
+    for tag in soup.find_all(_TRANSLATABLE_BLOCK_TAGS):
+        if tag.find_parent("pre") is not None:
+            continue
+        # If a container like <blockquote> or <li> contains nested translatable blocks (e.g. <p>),
+        # translate the inner blocks instead so sub-structure is preserved cleanly.
+        if tag.find(_TRANSLATABLE_BLOCK_TAGS) is not None:
+            continue
+        txt = _extract_block_text_with_code(tag)
+        if not txt:
+            continue
+        nodes.append((next_id, tag, txt))
+        source_items.append({"id": next_id, "text": txt})
+        next_id += 1
+
+    if not source_items:
+        raise ValueError("未找到可翻译的文章正文段落")
+
+    # Group items into balanced chunks (~2000 chars or max 12 items per chunk)
+    chunks: list[list[dict]] = []
+    cur_chunk: list[dict] = []
+    cur_chars = 0
+    for item in source_items:
+        item_len = len(item["text"])
+        if cur_chunk and (cur_chars + item_len > 2000 or len(cur_chunk) >= 12):
+            chunks.append(cur_chunk)
+            cur_chunk = []
+            cur_chars = 0
+        cur_chunk.append(item)
+        cur_chars += item_len
+    if cur_chunk:
+        chunks.append(cur_chunk)
+
+    translated_map: dict[int, str] = {}
+    total_chunks = len(chunks)
+    for idx, chunk in enumerate(chunks, start=1):
+        if progress_cb:
+            progress_cb(f"正在 AI 翻译第 {idx}/{total_chunks} 段…", 0.05 + 0.90 * ((idx - 1) / total_chunks))
+        batch_res = _call_ollama_translate_chunk(title, chunk, chosen_model)
+        translated_map.update(batch_res)
+        # Retry once for any missed items in this chunk
+        missed = [it for it in chunk if it["id"] not in translated_map]
+        if missed and len(missed) < len(chunk):
+            try:
+                retry_res = _call_ollama_translate_chunk(title, missed, chosen_model)
+                translated_map.update(retry_res)
+            except Exception:
+                pass
+        if progress_cb:
+            progress_cb(f"已完成第 {idx}/{total_chunks} 段翻译", 0.05 + 0.90 * (idx / total_chunks))
+
+    if not translated_map:
+        raise RuntimeError("模型未返回有效的中文译文")
+
+    title_zh = translated_map.get(0) or title
+
+    # Inject translated Chinese back into exact original DOM nodes, keeping layout & media intact
+    for bid, tag, orig_txt in nodes:
+        zh = translated_map.get(bid)
+        if not zh:
+            continue
+        # Preserve any nested <img> if a paragraph/figure had one alongside text
+        kept_imgs = [img.extract() for img in tag.find_all("img")]
+        tag.clear()
+        for img in kept_imgs:
+            tag.append(img)
+        frag = BeautifulSoup(_render_translated_inline_html(zh), "html.parser")
+        for child in list(frag.contents):
+            tag.append(child)
+
+    body_html_zh = str(soup)
+
+    ai_translation = {
+        "title_zh": title_zh,
+        "body_html_zh": body_html_zh,
+        "model": chosen_model,
+        "block_count": len(nodes),
+        "generated_at": time.time(),
+    }
+
+    page["ai_translation"] = ai_translation
+    try:
+        tmp = cache_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(page, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(cache_file)
+    except Exception:
+        pass
+    return ai_translation
 
 
 def fetch_article_episode(

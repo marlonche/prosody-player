@@ -95,7 +95,9 @@
   const readerInfoSummaryWrap = $("readerInfoSummaryWrap");
   const readerInfoSummary = $("readerInfoSummary");
   const readerAiModelSelect = $("readerAiModelSelect");
-  const readerAiRegenBtn = $("readerAiRegenBtn");
+  const readerAiTranslateGroup = $("readerAiTranslateGroup");
+  const readerAiTranslateBtn = $("readerAiTranslateBtn");
+  const readerAiTranslateRegenBtn = $("readerAiTranslateRegenBtn");
   const readerAiBtn = $("readerAiBtn");
   const readerAiBody = $("readerAiBody");
 
@@ -232,6 +234,9 @@
     aiSummaryModel: "gemma4:12b-agent",
     aiSummaryModels: [],
     aiSummaryLoadingId: null,
+    aiTranslateLoadingId: null,
+    aiTranslateProgress: 0,
+    readerShowTranslated: false,
     activeArticle: null, // currently open article item in Reader View
     lastView: "audio", // "audio" | "article"
     lastArticle: null, // lightweight metadata of last opened article
@@ -6867,12 +6872,9 @@
     const isBusy = Boolean(art && state.aiSummaryLoadingId === art.id);
 
     if (isBusy) {
-      readerAiBtn.classList.remove("hidden");
       readerAiBtn.disabled = true;
-      readerAiBtn.textContent = "⏳ 正在生成双语要点…";
-      if (readerAiRegenBtn) {
-        readerAiRegenBtn.disabled = true;
-      }
+      readerAiBtn.textContent = "⏳ 摘要中…";
+      readerAiBtn.title = "正在使用本地 Ollama 生成双语要点…";
       if (!summaryObj) {
         readerAiBody.classList.add("hidden");
         readerAiBody.innerHTML = "";
@@ -6881,12 +6883,10 @@
     }
 
     readerAiBtn.disabled = false;
-    readerAiBtn.textContent = "✨ AI 摘要";
-    if (readerAiRegenBtn) readerAiRegenBtn.disabled = false;
 
     if (errMsg) {
-      readerAiBtn.classList.remove("hidden");
-      if (readerAiRegenBtn) readerAiRegenBtn.classList.add("hidden");
+      readerAiBtn.textContent = "✨ AI 摘要";
+      readerAiBtn.title = "使用本地 Ollama 生成中英双语要点摘要";
       readerAiBody.innerHTML = `<div class="reader-ai-err">${escapeHtml(errMsg)}</div>`;
       readerAiBody.classList.remove("hidden");
       return;
@@ -6897,15 +6897,15 @@
       (summaryObj.tldr_zh || summaryObj.tldr_en || (Array.isArray(summaryObj.points) && summaryObj.points.length))
     );
     if (!hasContent) {
-      readerAiBtn.classList.remove("hidden");
-      if (readerAiRegenBtn) readerAiRegenBtn.classList.add("hidden");
+      readerAiBtn.textContent = "✨ AI 摘要";
+      readerAiBtn.title = "使用本地 Ollama 生成中英双语要点摘要";
       readerAiBody.classList.add("hidden");
       readerAiBody.innerHTML = "";
       return;
     }
 
-    readerAiBtn.classList.add("hidden");
-    if (readerAiRegenBtn) readerAiRegenBtn.classList.remove("hidden");
+    readerAiBtn.textContent = "↻ 重新摘要";
+    readerAiBtn.title = "使用当前所选模型重新生成双语要点";
 
     const parts = [];
     if (summaryObj.tldr_zh || summaryObj.tldr_en) {
@@ -6982,6 +6982,215 @@
     }
   }
 
+  function syncReaderTranslateButton() {
+    if (!readerAiTranslateBtn) return;
+    const art = state.activeArticle;
+    const isBusy = Boolean(art && state.aiTranslateLoadingId === art.id);
+    const hasTrans = Boolean(art && art.ai_translation && art.ai_translation.body_html_zh);
+    const isZh = Boolean(state.readerShowTranslated && hasTrans);
+
+    if (isBusy) {
+      const pct = Math.round(clamp(state.aiTranslateProgress || 0, 0, 1) * 100);
+      readerAiTranslateBtn.disabled = true;
+      if (readerAiTranslateGroup) readerAiTranslateGroup.classList.remove("is-translated");
+      readerAiTranslateBtn.textContent = pct >= 5 ? `⏳ ${pct}%` : "⏳ 翻译中…";
+      readerAiTranslateBtn.title = "正在使用本地 Ollama 翻译全文…";
+      if (readerAiTranslateRegenBtn) {
+        readerAiTranslateRegenBtn.classList.add("hidden");
+        readerAiTranslateRegenBtn.disabled = true;
+      }
+      return;
+    }
+
+    readerAiTranslateBtn.disabled = false;
+    if (isZh) {
+      if (readerAiTranslateGroup) readerAiTranslateGroup.classList.add("is-translated");
+      readerAiTranslateBtn.textContent = "查看原文";
+      readerAiTranslateBtn.title = "当前显示中文 AI 译文，点击切换回英文原文";
+      if (readerAiTranslateRegenBtn) {
+        readerAiTranslateRegenBtn.classList.remove("hidden");
+        readerAiTranslateRegenBtn.disabled = false;
+      }
+    } else if (hasTrans) {
+      if (readerAiTranslateGroup) readerAiTranslateGroup.classList.remove("is-translated");
+      readerAiTranslateBtn.textContent = "AI 译文";
+      readerAiTranslateBtn.title = "切换到已缓存的中文 AI 译文";
+      if (readerAiTranslateRegenBtn) {
+        readerAiTranslateRegenBtn.classList.remove("hidden");
+        readerAiTranslateRegenBtn.disabled = false;
+      }
+    } else {
+      if (readerAiTranslateGroup) readerAiTranslateGroup.classList.remove("is-translated");
+      readerAiTranslateBtn.textContent = "AI 翻译";
+      readerAiTranslateBtn.title = "用本地 AI 将全文翻译为中文（保持原文排版），可随时切回原文";
+      if (readerAiTranslateRegenBtn) {
+        readerAiTranslateRegenBtn.classList.add("hidden");
+        readerAiTranslateRegenBtn.disabled = false;
+      }
+    }
+  }
+
+  function renderReaderArticleBody(preserveScroll = false) {
+    const art = state.activeArticle;
+    if (!art) return;
+    const hasTrans = Boolean(art.ai_translation && art.ai_translation.body_html_zh);
+    const showZh = Boolean(state.readerShowTranslated && hasTrans);
+
+    let scrollRatio = 0;
+    if (preserveScroll && articleReaderScroll) {
+      const maxScroll = Math.max(0, articleReaderScroll.scrollHeight - articleReaderScroll.clientHeight);
+      if (maxScroll > 0) {
+        scrollRatio = articleReaderScroll.scrollTop / maxScroll;
+      }
+    }
+
+    const displayTitle = showZh ? (art.ai_translation.title_zh || art.title || "") : (art.title || "");
+    if (readerToolbarTitle) {
+      readerToolbarTitle.textContent = displayTitle;
+      readerToolbarTitle.title = displayTitle;
+    }
+    if (readerHeadline) {
+      readerHeadline.textContent = displayTitle;
+    }
+    if (articleReaderPaper) {
+      articleReaderPaper.classList.toggle("is-zh-view", showZh);
+    }
+    if (readerBodyHtml) {
+      readerBodyHtml.innerHTML = showZh ? art.ai_translation.body_html_zh : (art.body_html || "");
+    }
+
+    if (preserveScroll && articleReaderScroll && scrollRatio > 0) {
+      requestAnimationFrame(() => {
+        const nextMax = Math.max(0, articleReaderScroll.scrollHeight - articleReaderScroll.clientHeight);
+        if (nextMax > 0) {
+          articleReaderScroll.scrollTop = Math.round(scrollRatio * nextMax);
+        }
+      });
+    }
+
+    syncReaderTranslateButton();
+  }
+
+  async function requestArticleAiTranslation(force = false) {
+    const art = state.activeArticle;
+    if (!art || !art.id) return;
+    const targetId = art.id;
+
+    if (state.aiTranslateLoadingId === targetId) return;
+
+    // Fast toggle between Chinese AI translation and original English when not regenerating
+    if (!force) {
+      if (state.readerShowTranslated) {
+        state.readerShowTranslated = false;
+        renderReaderArticleBody(true);
+        return;
+      }
+      if (art.ai_translation && art.ai_translation.body_html_zh) {
+        state.readerShowTranslated = true;
+        renderReaderArticleBody(true);
+        return;
+      }
+    }
+
+    const model = (readerAiModelSelect && readerAiModelSelect.value) || state.aiSummaryModel || "gemma4:12b-agent";
+    state.aiTranslateLoadingId = targetId;
+    state.aiTranslateProgress = 0.02;
+    syncReaderTranslateButton();
+
+    try {
+      const resp = await fetch("/api/articles/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          episode_id: targetId,
+          model,
+          force: Boolean(force),
+          title: art.title || "",
+          program: art.program || "",
+          group: art.group || "",
+          date: art.date || "",
+          article_url: art.article_url || art.story_url || "",
+          story_url: art.story_url || art.article_url || "",
+          summary: art.summary || "",
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+
+      if (data.cached && data.ai_translation) {
+        if (state.aiTranslateLoadingId === targetId) {
+          state.aiTranslateLoadingId = null;
+          state.aiTranslateProgress = 0;
+        }
+        if (state.activeArticle && state.activeArticle.id === targetId) {
+          state.activeArticle.ai_translation = data.ai_translation;
+          state.readerShowTranslated = true;
+          renderReaderArticleBody(true);
+        }
+        return;
+      }
+
+      const jobId = data.job_id;
+      if (!jobId) throw new Error("未返回翻译任务 ID");
+
+      const pollTrans = async () => {
+        try {
+          const jr = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+          if (!jr.ok) throw new Error(`HTTP ${jr.status}`);
+          const job = await jr.json();
+
+          if (state.aiTranslateLoadingId === targetId) {
+            state.aiTranslateProgress = Number(job.progress || 0);
+            syncReaderTranslateButton();
+          }
+
+          if (job.status === "done") {
+            if (state.aiTranslateLoadingId === targetId) {
+              state.aiTranslateLoadingId = null;
+              state.aiTranslateProgress = 0;
+            }
+            if (state.activeArticle && state.activeArticle.id === targetId && job.ai_translation) {
+              state.activeArticle.ai_translation = job.ai_translation;
+              state.readerShowTranslated = true;
+              renderReaderArticleBody(true);
+              showToast(`AI 全文翻译完成（${job.ai_translation.model || model}）`);
+            } else {
+              syncReaderTranslateButton();
+            }
+            return;
+          }
+
+          if (job.status === "error") {
+            if (state.aiTranslateLoadingId === targetId) {
+              state.aiTranslateLoadingId = null;
+              state.aiTranslateProgress = 0;
+            }
+            syncReaderTranslateButton();
+            showToast(job.error || "AI 翻译失败", true);
+            return;
+          }
+
+          setTimeout(pollTrans, 450);
+        } catch (err) {
+          if (state.aiTranslateLoadingId === targetId) {
+            state.aiTranslateLoadingId = null;
+            state.aiTranslateProgress = 0;
+          }
+          syncReaderTranslateButton();
+          showToast("查询翻译进度失败: " + (err.message || err), true);
+        }
+      };
+      pollTrans();
+    } catch (err) {
+      if (state.aiTranslateLoadingId === targetId) {
+        state.aiTranslateLoadingId = null;
+        state.aiTranslateProgress = 0;
+      }
+      syncReaderTranslateButton();
+      showToast(err && err.message ? err.message : "AI 翻译失败", true);
+    }
+  }
+
   function syncReaderSynthesizeButton() {
     if (!readerSynthesizeBtn || !state.activeArticle) return;
     const art = state.activeArticle;
@@ -7013,6 +7222,7 @@
     if (state.listenFullscreen) setListenFullscreen(false, true);
 
     state.activeArticle = { ...item };
+    state.readerShowTranslated = false;
     state.lastView = "article";
     state.lastArticle = {
       id: item.id,
@@ -7056,6 +7266,8 @@
     }
     syncAiModelSelect();
     renderReaderAiSummary(null, "");
+    syncReaderTranslateButton();
+    if (articleReaderPaper) articleReaderPaper.classList.remove("is-zh-view");
     if (readerHeroWrap) readerHeroWrap.classList.add("hidden");
     if (readerExcerptNotice) readerExcerptNotice.classList.add("hidden");
     if (readerBodyHtml) readerBodyHtml.innerHTML = `<div class="reader-loading">正在提取原文内容（不会自动合成语音）…</div>`;
@@ -7095,11 +7307,14 @@
         date: data.date || item.date,
         article_url: data.article_url || item.article_url || item.story_url || "",
         summary: data.summary || item.summary || "",
+        body_html: data.body_html || "",
         ai_summary: data.ai_summary || null,
+        ai_translation: data.ai_translation || null,
         has_audio: Boolean(data.has_audio || item.cached),
         cached: Boolean(data.has_audio || item.cached),
       };
       state.activeArticle = merged;
+      state.readerShowTranslated = false;
 
       const st = data.style || {};
       articleReaderStage.style.setProperty("--pub-accent", st.accent || "#bb1919");
@@ -7149,7 +7364,7 @@
       }
 
       if (readerBodyHtml) {
-        readerBodyHtml.innerHTML = data.body_html || "";
+        renderReaderArticleBody(false);
       }
       const srcUrl = data.article_url || item.article_url || item.story_url || "";
       if (readerSourceLink) {
@@ -9243,13 +9458,22 @@
 
   if (readerAiBtn) {
     readerAiBtn.addEventListener("click", () => {
-      requestArticleAiSummary(false);
+      const art = state.activeArticle;
+      const sum = art && art.ai_summary;
+      const hasExisting = Boolean(sum && (sum.tldr_zh || sum.tldr_en || (Array.isArray(sum.points) && sum.points.length)));
+      requestArticleAiSummary(hasExisting);
     });
   }
 
-  if (readerAiRegenBtn) {
-    readerAiRegenBtn.addEventListener("click", () => {
-      requestArticleAiSummary(true);
+  if (readerAiTranslateBtn) {
+    readerAiTranslateBtn.addEventListener("click", () => {
+      requestArticleAiTranslation(false);
+    });
+  }
+
+  if (readerAiTranslateRegenBtn) {
+    readerAiTranslateRegenBtn.addEventListener("click", () => {
+      requestArticleAiTranslation(true);
     });
   }
 

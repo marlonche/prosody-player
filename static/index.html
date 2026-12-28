@@ -213,15 +213,18 @@
               </div>
               <div id="readerAiSection" class="reader-ai-section">
                 <div class="reader-ai-head">
-                  <span class="reader-info-label">✨ AI 双语要点</span>
-                  <div class="reader-ai-tools">
-                    <select id="readerAiModelSelect" class="reader-ai-model-select" title="选择本地 Ollama 模型">
-                      <option value="gemma4:12b-agent">gemma4:12b-agent</option>
-                    </select>
-                    <button id="readerAiRegenBtn" type="button" class="reader-ai-regen hidden" title="重新生成 AI 摘要">↻</button>
+                  <span class="reader-info-label">✨ AI 助手</span>
+                  <select id="readerAiModelSelect" class="reader-ai-model-select" title="选择本地 Ollama 模型">
+                    <option value="gemma4:12b-agent">gemma4:12b-agent</option>
+                  </select>
+                </div>
+                <div class="reader-ai-actions">
+                  <button id="readerAiBtn" type="button" class="reader-ai-btn" title="使用本地 Ollama 生成中英双语要点摘要">✨ AI 摘要</button>
+                  <div id="readerAiTranslateGroup" class="reader-ai-split">
+                    <button id="readerAiTranslateBtn" type="button" class="reader-ai-split-main" title="用本地 AI 将全文翻译为中文（保持原文排版），可随时切回原文">AI 翻译</button>
+                    <button id="readerAiTranslateRegenBtn" type="button" class="reader-ai-split-regen hidden" title="用当前模型重新翻译全文">↻</button>
                   </div>
                 </div>
-                <button id="readerAiBtn" type="button" class="reader-ai-btn">✨ AI 摘要</button>
                 <div id="readerAiBody" class="reader-ai-body hidden"></div>
               </div>
             </aside>
@@ -616,11 +619,11 @@
         <div class="podcast-modal-body">
           <form id="articleForm" class="modal-form">
             <label>
-              文章 RSS / Atom 链接
+              文章 RSS / Atom 或博客主页链接（粘贴博客主页自动探测 RSS）
               <input
                 id="articleUrlInput"
                 type="text"
-                placeholder="例如：https://feeds.bbci.co.uk/news/world/rss.xml 或 Substack/博客 RSS"
+                placeholder="例如：https://highcaffeinecontent.com/blog/ 或任意 RSS/Atom 链接"
                 spellcheck="false"
                 required
               />

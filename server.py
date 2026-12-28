@@ -47,6 +47,7 @@ from article_fetcher import (
     fetch_article_episode,
     fetch_article_reader_content,
     generate_article_ai_summary,
+    generate_article_ai_translation,
     list_article_feeds,
     list_ollama_models,
     remove_article_feed,
@@ -1400,6 +1401,107 @@ async def handle_article_ai_summary(request: web.Request) -> web.Response:
     return web.json_response({"id": ep_id, "ai_summary": summary})
 
 
+async def handle_article_ai_translation(request: web.Request) -> web.Response:
+    """Translate full article HTML to Chinese via local Ollama (async job with progress + local cache)."""
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    ep_id = (payload.get("episode_id") or payload.get("id") or "").strip()
+    if not ep_id or not re.match(r"^[A-Za-z0-9_\-]+$", ep_id):
+        return web.json_response({"error": "无效的文章 ID"}, status=400)
+
+    model = (payload.get("model") or "").strip()
+    force = bool(payload.get("force", False))
+    article = {
+        "id": ep_id,
+        "title": (payload.get("title") or "").strip(),
+        "program": (payload.get("program") or "").strip(),
+        "group": (payload.get("group") or "").strip(),
+        "date": (payload.get("date") or "").strip(),
+        "article_url": (payload.get("article_url") or payload.get("story_url") or "").strip(),
+        "story_url": (payload.get("story_url") or payload.get("article_url") or "").strip(),
+        "summary": (payload.get("summary") or "").strip(),
+    }
+
+    # Instant hit if already translated and not forcing regeneration
+    if not force:
+        cache_file = DATA_DIR / "_article_pages" / f"{ep_id}.json"
+        if cache_file.exists():
+            try:
+                cached_page = json.loads(cache_file.read_text(encoding="utf-8"))
+                existing = cached_page.get("ai_translation")
+                if isinstance(existing, dict) and existing.get("body_html_zh"):
+                    return web.json_response({
+                        "cached": True,
+                        "id": ep_id,
+                        "ai_translation": existing,
+                    })
+            except Exception:
+                pass
+
+    # Reuse existing running translation job for the same article
+    with JOBS_LOCK:
+        for existing_job in JOBS.values():
+            if (
+                existing_job.get("job_type") == "article_translate"
+                and existing_job.get("episode_id") == ep_id
+                and existing_job.get("status") == "running"
+            ):
+                return web.json_response({
+                    "cached": False,
+                    "id": ep_id,
+                    "job_id": existing_job["job_id"],
+                })
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "job_type": "article_translate",
+            "episode_id": ep_id,
+            "status": "running",
+            "progress": 0.02,
+            "message": "正在准备 AI 全文翻译…",
+            "error": None,
+            "ai_translation": None,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    def worker():
+        def cb(msg: str, prog: float):
+            _update_job(job_id, message=msg, progress=round(float(prog), 3))
+
+        try:
+            tr = generate_article_ai_translation(
+                ep_id,
+                DATA_DIR,
+                model=model,
+                force_refresh=force,
+                article=article,
+                progress_cb=cb,
+            )
+            _update_job(
+                job_id,
+                status="done",
+                progress=1.0,
+                message="全文 AI 翻译完成",
+                ai_translation=tr,
+            )
+        except Exception as exc:
+            _update_job(
+                job_id,
+                status="error",
+                error=str(exc),
+                message=f"AI 翻译失败: {exc}",
+            )
+
+    threading.Thread(target=worker, daemon=True).start()
+    return web.json_response({"cached": False, "id": ep_id, "job_id": job_id})
+
+
 async def handle_import_article(request: web.Request) -> web.Response:
     try:
         payload = await request.json()
@@ -2072,6 +2174,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/articles/content", handle_get_article_content)
     app.router.add_get("/api/articles/assets/{art_id}/{filename}", handle_get_article_asset)
     app.router.add_post("/api/articles/summary", handle_article_ai_summary)
+    app.router.add_post("/api/articles/translate", handle_article_ai_translation)
     app.router.add_get("/api/favorites", handle_list_favorites)
     app.router.add_post("/api/favorites", handle_add_favorite)
     app.router.add_delete("/api/favorites/{ep_id}", handle_delete_favorite)
