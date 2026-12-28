@@ -15,6 +15,7 @@ import email.utils
 import hashlib
 import html as html_lib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -50,6 +51,13 @@ MAX_ITEMS_PER_FEED = 25
 MAX_ARTICLE_CHARS = 22000  # ~20 min of speech max to keep synthesis & alignment snappy
 
 DEFAULT_TTS_VOICE = "en-US-AndrewMultilingualNeural"
+
+_RAW_OLLAMA_HOST = (os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").strip()
+if not _RAW_OLLAMA_HOST.startswith(("http://", "https://")):
+    _RAW_OLLAMA_HOST = "http://" + _RAW_OLLAMA_HOST
+OLLAMA_BASE_URL = _RAW_OLLAMA_HOST.rstrip("/")
+DEFAULT_AI_SUMMARY_MODEL = (os.environ.get("AI_SUMMARY_MODEL") or "gemma4:12b-agent").strip() or "gemma4:12b-agent"
+MAX_AI_SUMMARY_CHARS = 12000
 
 ARTICLE_TTS_VOICES = [
     {"id": "en-US-AndrewMultilingualNeural", "label": "美音男声 · Andrew（自然播音）"},
@@ -1297,6 +1305,204 @@ def fetch_article_reader_content(
     except Exception:
         pass
     return result
+
+
+# ---------------------------------------------------------------------------
+# On-Demand Bilingual AI Article Summary (Local Ollama + OpenAI-Compatible Fallback)
+# ---------------------------------------------------------------------------
+
+def list_ollama_models() -> dict:
+    """Query local Ollama for installed models; returns available=False if not running."""
+    models: list[str] = []
+    available = False
+    try:
+        resp = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=2.5)
+        if resp.status_code == 200:
+            data = resp.json()
+            for m in data.get("models") or []:
+                name = (m.get("name") or "").strip()
+                if name and name not in models:
+                    models.append(name)
+            available = True
+    except Exception:
+        available = False
+
+    default_model = DEFAULT_AI_SUMMARY_MODEL
+    if models and default_model not in models:
+        # Prefer any gemma4:12b* variant if present, otherwise first installed model
+        preferred = next((m for m in models if "gemma4:12b" in m.lower()), None)
+        default_model = preferred or models[0]
+
+    return {
+        "available": available,
+        "base_url": OLLAMA_BASE_URL,
+        "models": models,
+        "default_model": default_model,
+    }
+
+
+def _extract_json_object(raw_text: str) -> dict:
+    s = (raw_text or "").strip()
+    if not s:
+        raise ValueError("模型返回为空")
+    # Strip markdown code fences if present
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\s*```$", "", s).strip()
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    m = re.search(r"\{[\s\S]*\}", s)
+    if m:
+        obj = json.loads(m.group(0))
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError("未能解析模型返回的 JSON 摘要格式")
+
+
+def _call_ollama_bilingual_summary(title: str, body_text: str, model: str) -> dict:
+    prompt = (
+        "You are an expert bilingual English-Chinese editorial analyst. "
+        "Summarize the following English article into concise, accurate bilingual key points.\n\n"
+        "Return ONLY valid JSON with this exact schema:\n"
+        "{\n"
+        '  "tldr_zh": "一句话中文核心总结（30-60字，直击主题）",\n'
+        '  "tldr_en": "One crisp English sentence capturing the core takeaway.",\n'
+        '  "points": [\n'
+        '    {"en": "Concise English key point (1 sentence).", "zh": "对应精炼中文要点（1句话）。"}\n'
+        "  ]\n"
+        "}\n\n"
+        "Rules:\n"
+        "- Provide 3 to 5 key points covering the most important facts, arguments, or conclusions.\n"
+        "- Stay strictly faithful to the article; do not invent facts.\n"
+        "- Keep both English and Chinese natural, clear, and concise.\n\n"
+        f"Title: {title}\n\n"
+        f"Article:\n{body_text}"
+    )
+
+    payload = {
+        "model": model,
+        "stream": False,
+        "think": False,
+        "format": "json",
+        "messages": [
+            {"role": "user", "content": prompt},
+        ],
+        "options": {
+            "temperature": 0.2,
+            "num_predict": 1000,
+        },
+    }
+
+    try:
+        resp = requests.post(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            json=payload,
+            timeout=120,
+        )
+    except requests.ConnectionError as exc:
+        raise RuntimeError(
+            f"无法连接本地 Ollama（{OLLAMA_BASE_URL}），请确认 Ollama 已启动"
+        ) from exc
+    except requests.Timeout as exc:
+        raise RuntimeError("本地模型生成超时，请重试或换用更轻量模型") from exc
+
+    if resp.status_code == 404:
+        raise RuntimeError(f"Ollama 中未找到模型「{model}」，请先拉取或在下拉框选择已安装模型")
+    if resp.status_code != 200:
+        raise RuntimeError(f"Ollama 请求失败（HTTP {resp.status_code}）：{resp.text[:200]}")
+
+    data = resp.json()
+    content = ((data.get("message") or {}).get("content") or "").strip()
+    parsed = _extract_json_object(content)
+
+    tldr_zh = str(parsed.get("tldr_zh") or "").strip()
+    tldr_en = str(parsed.get("tldr_en") or "").strip()
+    raw_points = parsed.get("points") or []
+    points: list[dict] = []
+    if isinstance(raw_points, list):
+        for pt in raw_points:
+            if isinstance(pt, dict):
+                en = str(pt.get("en") or "").strip()
+                zh = str(pt.get("zh") or "").strip()
+                if en or zh:
+                    points.append({"en": en, "zh": zh})
+            elif isinstance(pt, str) and pt.strip():
+                points.append({"en": pt.strip(), "zh": ""})
+
+    if not tldr_zh and not tldr_en and not points:
+        raise RuntimeError("模型未返回有效摘要内容")
+
+    return {
+        "tldr_zh": tldr_zh,
+        "tldr_en": tldr_en,
+        "points": points[:6],
+        "model": model,
+        "generated_at": time.time(),
+    }
+
+
+def generate_article_ai_summary(
+    art_id: str,
+    data_dir: Path,
+    model: str = "",
+    force_refresh: bool = False,
+    article: dict | None = None,
+) -> dict:
+    """Generate (or return cached) bilingual AI summary for an article using local Ollama."""
+    art_id = (art_id or "").strip()
+    if not art_id:
+        raise ValueError("缺少文章 ID")
+
+    cache_file = _reader_cache_path(data_dir, art_id)
+    page: dict | None = None
+    if cache_file.exists():
+        try:
+            page = json.loads(cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            page = None
+
+    if not page:
+        base_art = dict(article or {})
+        base_art["id"] = art_id
+        page = fetch_article_reader_content(base_art, data_dir, force_refresh=False)
+
+    existing = page.get("ai_summary")
+    if (
+        not force_refresh
+        and isinstance(existing, dict)
+        and (existing.get("points") or existing.get("tldr_zh") or existing.get("tldr_en"))
+    ):
+        return existing
+
+    chosen_model = (model or "").strip()
+    if not chosen_model:
+        info = list_ollama_models()
+        chosen_model = info["default_model"]
+
+    title = (page.get("title") or (article or {}).get("title") or art_id).strip()
+    paras = page.get("paragraphs") or []
+    body_text = "\n\n".join(str(p).strip() for p in paras if str(p).strip())
+    if not body_text:
+        body_text = (page.get("summary") or (article or {}).get("summary") or "").strip()
+    if not body_text:
+        raise ValueError("文章正文为空，无法生成 AI 摘要")
+    if len(body_text) > MAX_AI_SUMMARY_CHARS:
+        body_text = body_text[:MAX_AI_SUMMARY_CHARS].rsplit(" ", 1)[0] + "\n...[truncated]"
+
+    ai_summary = _call_ollama_bilingual_summary(title, body_text, chosen_model)
+
+    page["ai_summary"] = ai_summary
+    try:
+        tmp = cache_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(page, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(cache_file)
+    except Exception:
+        pass
+    return ai_summary
 
 
 def fetch_article_episode(

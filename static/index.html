@@ -206,6 +206,19 @@
                 <div class="reader-info-label">原文摘要</div>
                 <p id="readerInfoSummary" class="reader-info-summary"></p>
               </div>
+              <div id="readerAiSection" class="reader-ai-section">
+                <div class="reader-ai-head">
+                  <span class="reader-info-label">✨ AI 双语要点</span>
+                  <div class="reader-ai-tools">
+                    <select id="readerAiModelSelect" class="reader-ai-model-select" title="选择本地 Ollama 模型">
+                      <option value="gemma4:12b-agent">gemma4:12b-agent</option>
+                    </select>
+                    <button id="readerAiRegenBtn" type="button" class="reader-ai-regen hidden" title="重新生成 AI 摘要">↻</button>
+                  </div>
+                </div>
+                <button id="readerAiBtn" type="button" class="reader-ai-btn">✨ AI 摘要</button>
+                <div id="readerAiBody" class="reader-ai-body hidden"></div>
+              </div>
             </aside>
 
             <!-- Right-margin Dictionary & Google Translate Companion Pane -->

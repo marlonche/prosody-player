@@ -38,12 +38,15 @@ from npr_fetcher import (
 from article_fetcher import (
     ARTICLE_TTS_VOICES,
     CURATED_ARTICLE_PRESETS,
+    DEFAULT_AI_SUMMARY_MODEL,
     DEFAULT_TTS_VOICE,
     add_article_feed,
     fetch_article_catalog,
     fetch_article_episode,
     fetch_article_reader_content,
+    generate_article_ai_summary,
     list_article_feeds,
+    list_ollama_models,
     remove_article_feed,
 )
 from podcast_fetcher import (
@@ -947,6 +950,53 @@ async def handle_get_article_content(request: web.Request) -> web.Response:
     return web.json_response(content)
 
 
+async def handle_list_ai_models(request: web.Request) -> web.Response:
+    """List installed local Ollama models available for AI article summaries."""
+    info = await asyncio.to_thread(list_ollama_models)
+    return web.json_response(info)
+
+
+async def handle_article_ai_summary(request: web.Request) -> web.Response:
+    """Generate (or return cached) bilingual AI summary for an article on demand."""
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    ep_id = (payload.get("episode_id") or payload.get("id") or "").strip()
+    if not ep_id or not re.match(r"^[A-Za-z0-9_\-]+$", ep_id):
+        return web.json_response({"error": "无效的文章 ID"}, status=400)
+
+    model = (payload.get("model") or "").strip()
+    force = bool(payload.get("force", False))
+    article = {
+        "id": ep_id,
+        "title": (payload.get("title") or "").strip(),
+        "program": (payload.get("program") or "").strip(),
+        "group": (payload.get("group") or "").strip(),
+        "date": (payload.get("date") or "").strip(),
+        "article_url": (payload.get("article_url") or payload.get("story_url") or "").strip(),
+        "story_url": (payload.get("story_url") or payload.get("article_url") or "").strip(),
+        "summary": (payload.get("summary") or "").strip(),
+    }
+
+    try:
+        summary = await asyncio.to_thread(
+            generate_article_ai_summary,
+            ep_id,
+            DATA_DIR,
+            model,
+            force,
+            article,
+        )
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=502)
+
+    return web.json_response({"id": ep_id, "ai_summary": summary})
+
+
 async def handle_import_article(request: web.Request) -> web.Response:
     try:
         payload = await request.json()
@@ -1617,6 +1667,8 @@ def create_app() -> web.Application:
     app.router.add_delete("/api/articles/feeds/{feed_id}", handle_delete_article_feed)
     app.router.add_get("/api/articles/catalog", handle_article_catalog)
     app.router.add_post("/api/articles/content", handle_get_article_content)
+    app.router.add_post("/api/articles/summary", handle_article_ai_summary)
+    app.router.add_get("/api/ai/models", handle_list_ai_models)
     app.router.add_get("/api/episodes", handle_list_episodes)
     app.router.add_get("/api/episodes/{ep_id}/prosody", handle_get_prosody)
     app.router.add_get("/api/episodes/{ep_id}/audio", handle_get_audio)

@@ -94,6 +94,10 @@
   const readerInfoMeta = $("readerInfoMeta");
   const readerInfoSummaryWrap = $("readerInfoSummaryWrap");
   const readerInfoSummary = $("readerInfoSummary");
+  const readerAiModelSelect = $("readerAiModelSelect");
+  const readerAiRegenBtn = $("readerAiRegenBtn");
+  const readerAiBtn = $("readerAiBtn");
+  const readerAiBody = $("readerAiBody");
 
   const emptyState = $("emptyState");
   const prosodyStage = $("prosodyStage");
@@ -220,6 +224,9 @@
     articleFetching: false,
     articleFilter: "all", // "all" | "cached" | <group>
     articleTtsVoice: "en-US-AndrewMultilingualNeural",
+    aiSummaryModel: "gemma4:12b-agent",
+    aiSummaryModels: [],
+    aiSummaryLoadingId: null,
     activeArticle: null, // currently open article item in Reader View
     lastView: "audio", // "audio" | "article"
     lastArticle: null, // lightweight metadata of last opened article
@@ -6541,6 +6548,159 @@
     }, 30);
   }
 
+  function syncAiModelSelect() {
+    if (!readerAiModelSelect) return;
+    const models = Array.isArray(state.aiSummaryModels) && state.aiSummaryModels.length
+      ? state.aiSummaryModels
+      : [state.aiSummaryModel || "gemma4:12b-agent"];
+    const cur = state.aiSummaryModel || models[0];
+    const finalList = models.includes(cur) ? models : [cur, ...models];
+    readerAiModelSelect.innerHTML = finalList
+      .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
+      .join("");
+    readerAiModelSelect.value = cur;
+  }
+
+  async function fetchAiModels() {
+    try {
+      const resp = await fetch("/api/ai/models");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.models) && data.models.length) {
+        state.aiSummaryModels = data.models;
+        if (!state.aiSummaryModel || !data.models.includes(state.aiSummaryModel)) {
+          state.aiSummaryModel = data.default_model || data.models[0];
+        }
+      } else if (data.default_model && !state.aiSummaryModel) {
+        state.aiSummaryModel = data.default_model;
+      }
+      syncAiModelSelect();
+    } catch (_) {
+      syncAiModelSelect();
+    }
+  }
+
+  function renderReaderAiSummary(summaryObj, errMsg = "") {
+    if (!readerAiBtn || !readerAiBody) return;
+    const art = state.activeArticle;
+    const isBusy = Boolean(art && state.aiSummaryLoadingId === art.id);
+
+    if (isBusy) {
+      readerAiBtn.classList.remove("hidden");
+      readerAiBtn.disabled = true;
+      readerAiBtn.textContent = "⏳ 正在生成双语要点…";
+      if (readerAiRegenBtn) {
+        readerAiRegenBtn.disabled = true;
+      }
+      if (!summaryObj) {
+        readerAiBody.classList.add("hidden");
+        readerAiBody.innerHTML = "";
+      }
+      return;
+    }
+
+    readerAiBtn.disabled = false;
+    readerAiBtn.textContent = "✨ AI 摘要";
+    if (readerAiRegenBtn) readerAiRegenBtn.disabled = false;
+
+    if (errMsg) {
+      readerAiBtn.classList.remove("hidden");
+      if (readerAiRegenBtn) readerAiRegenBtn.classList.add("hidden");
+      readerAiBody.innerHTML = `<div class="reader-ai-err">${escapeHtml(errMsg)}</div>`;
+      readerAiBody.classList.remove("hidden");
+      return;
+    }
+
+    const hasContent = Boolean(
+      summaryObj &&
+      (summaryObj.tldr_zh || summaryObj.tldr_en || (Array.isArray(summaryObj.points) && summaryObj.points.length))
+    );
+    if (!hasContent) {
+      readerAiBtn.classList.remove("hidden");
+      if (readerAiRegenBtn) readerAiRegenBtn.classList.add("hidden");
+      readerAiBody.classList.add("hidden");
+      readerAiBody.innerHTML = "";
+      return;
+    }
+
+    readerAiBtn.classList.add("hidden");
+    if (readerAiRegenBtn) readerAiRegenBtn.classList.remove("hidden");
+
+    const parts = [];
+    if (summaryObj.tldr_zh || summaryObj.tldr_en) {
+      parts.push(`
+        <div class="reader-ai-tldr">
+          ${summaryObj.tldr_zh ? `<div class="reader-ai-tldr-zh">${escapeHtml(summaryObj.tldr_zh)}</div>` : ""}
+          ${summaryObj.tldr_en ? `<div class="reader-ai-tldr-en">${escapeHtml(summaryObj.tldr_en)}</div>` : ""}
+        </div>
+      `);
+    }
+    if (Array.isArray(summaryObj.points) && summaryObj.points.length) {
+      const itemsHtml = summaryObj.points
+        .map((pt) => `
+          <li class="reader-ai-point">
+            ${pt.zh ? `<div class="reader-ai-pt-zh">${escapeHtml(pt.zh)}</div>` : ""}
+            ${pt.en ? `<div class="reader-ai-pt-en">${escapeHtml(pt.en)}</div>` : ""}
+          </li>
+        `)
+        .join("");
+      parts.push(`<ul class="reader-ai-points">${itemsHtml}</ul>`);
+    }
+    if (summaryObj.model) {
+      parts.push(`<div class="reader-ai-foot">${escapeHtml(summaryObj.model)}</div>`);
+    }
+
+    readerAiBody.innerHTML = parts.join("");
+    readerAiBody.classList.remove("hidden");
+  }
+
+  async function requestArticleAiSummary(force = false) {
+    const art = state.activeArticle;
+    if (!art || !art.id) return;
+    if (state.aiSummaryLoadingId === art.id) return;
+
+    const targetId = art.id;
+    const model = (readerAiModelSelect && readerAiModelSelect.value) || state.aiSummaryModel || "gemma4:12b-agent";
+    state.aiSummaryLoadingId = targetId;
+    renderReaderAiSummary(art.ai_summary || null, "");
+
+    try {
+      const resp = await fetch("/api/articles/summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          episode_id: targetId,
+          model,
+          force: Boolean(force),
+          title: art.title || "",
+          program: art.program || "",
+          group: art.group || "",
+          date: art.date || "",
+          article_url: art.article_url || art.story_url || "",
+          story_url: art.story_url || art.article_url || "",
+          summary: art.summary || "",
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+
+      if (state.aiSummaryLoadingId === targetId) {
+        state.aiSummaryLoadingId = null;
+      }
+      if (state.activeArticle && state.activeArticle.id === targetId) {
+        state.activeArticle.ai_summary = data.ai_summary || null;
+        renderReaderAiSummary(state.activeArticle.ai_summary, "");
+      }
+    } catch (err) {
+      if (state.aiSummaryLoadingId === targetId) {
+        state.aiSummaryLoadingId = null;
+      }
+      if (state.activeArticle && state.activeArticle.id === targetId) {
+        renderReaderAiSummary(null, err && err.message ? err.message : "AI 摘要生成失败");
+      }
+    }
+  }
+
   function syncReaderSynthesizeButton() {
     if (!readerSynthesizeBtn || !state.activeArticle) return;
     const art = state.activeArticle;
@@ -6611,6 +6771,8 @@
       readerInfoSummary.textContent = initSummary;
       readerInfoSummaryWrap.classList.toggle("hidden", !initSummary);
     }
+    syncAiModelSelect();
+    renderReaderAiSummary(null, "");
     if (readerHeroWrap) readerHeroWrap.classList.add("hidden");
     if (readerExcerptNotice) readerExcerptNotice.classList.add("hidden");
     if (readerBodyHtml) readerBodyHtml.innerHTML = `<div class="reader-loading">正在提取原文内容（不会自动合成语音）…</div>`;
@@ -6649,6 +6811,8 @@
         group: data.group || item.group,
         date: data.date || item.date,
         article_url: data.article_url || item.article_url || item.story_url || "",
+        summary: data.summary || item.summary || "",
+        ai_summary: data.ai_summary || null,
         has_audio: Boolean(data.has_audio || item.cached),
         cached: Boolean(data.has_audio || item.cached),
       };
@@ -6689,6 +6853,7 @@
         readerInfoSummary.textContent = sumText;
         readerInfoSummaryWrap.classList.toggle("hidden", !sumText);
       }
+      renderReaderAiSummary(data.ai_summary || null, "");
 
       if (data.hero_image && readerHeroWrap && readerHeroImg) {
         readerHeroImg.src = data.hero_image;
@@ -8260,6 +8425,7 @@
       podcastFilter: state.podcastFilter,
       articleFilter: state.articleFilter,
       articleTtsVoice: state.articleTtsVoice,
+      aiSummaryModel: state.aiSummaryModel,
       readerTheme: state.readerTheme,
       lastView: (state.activeArticle && articleReaderStage && !articleReaderStage.classList.contains("hidden"))
         ? "article"
@@ -8403,6 +8569,11 @@
     if (typeof cfg.articleTtsVoice === "string" && cfg.articleTtsVoice.trim()) {
       state.articleTtsVoice = cfg.articleTtsVoice.trim();
       syncArticleVoiceSelect();
+    }
+
+    if (typeof cfg.aiSummaryModel === "string" && cfg.aiSummaryModel.trim()) {
+      state.aiSummaryModel = cfg.aiSummaryModel.trim();
+      syncAiModelSelect();
     }
 
     if (cfg.readerTheme === "light" || cfg.readerTheme === "dark") {
@@ -8670,6 +8841,25 @@
     readerThemeBtn.addEventListener("click", () => {
       applyReaderTheme(state.readerTheme === "dark" ? "light" : "dark");
       saveSettings();
+    });
+  }
+
+  if (readerAiModelSelect) {
+    readerAiModelSelect.addEventListener("change", () => {
+      state.aiSummaryModel = readerAiModelSelect.value || "gemma4:12b-agent";
+      saveSettings();
+    });
+  }
+
+  if (readerAiBtn) {
+    readerAiBtn.addEventListener("click", () => {
+      requestArticleAiSummary(false);
+    });
+  }
+
+  if (readerAiRegenBtn) {
+    readerAiRegenBtn.addEventListener("click", () => {
+      requestArticleAiSummary(true);
     });
   }
 
@@ -9538,8 +9728,9 @@
       syncProgressFromServer(),
     ]);
 
-    // 4. Fetch latest catalogs & capabilities in background
+    // 4. Fetch latest catalogs, local Ollama models & capabilities in background
     fetchCapabilities();
+    fetchAiModels();
     refreshCatalog(false);
     refreshPodcastCatalog(false);
     const artPromise = refreshArticleCatalog(false);
