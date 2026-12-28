@@ -5896,7 +5896,7 @@
   let sidebarHideTimer = null;
   let lastSidebarPtrX = -1;
   let lastSidebarPtrY = -1;
-  const SIDEBAR_IDLE_HIDE_MS = 4000;
+  const SIDEBAR_IDLE_HIDE_MS = 30000;
 
   function setFloatingSidebarOpen(open) {
     if (state.sidebarPinned || state.listenFullscreen) {
