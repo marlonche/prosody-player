@@ -61,6 +61,23 @@ from podcast_fetcher import (
     remove_podcast_feed,
 )
 from youtube_fetcher import fetch_youtube_episode, parse_youtube_id
+from book_manager import (
+    SUPPORTED_BOOK_EXTS,
+    delete_book,
+    detect_book_ext,
+    generate_book_ai_summary,
+    generate_book_ai_translation,
+    get_book_detail,
+    get_book_epub_asset,
+    get_book_epub_chapter,
+    get_book_page_image_path,
+    get_book_page_text,
+    get_book_translated_export_file,
+    get_translated_copy_info,
+    list_books,
+    register_book,
+    update_book_progress,
+)
 
 
 def _run_analyze_episode(ep_dir: Path, progress_cb=None):
@@ -86,6 +103,11 @@ BILINGUAL_INFLIGHT_GUARD = threading.Lock()
 # Favorites persistence (`data/_favorites.json`)
 FAVORITES_PATH = DATA_DIR / "_favorites.json"
 FAVORITES_LOCK = threading.Lock()
+
+# 7-day browse history persistence (`data/_history.json`, audio & articles only)
+HISTORY_PATH = DATA_DIR / "_history.json"
+HISTORY_LOCK = threading.Lock()
+HISTORY_RETENTION_SECONDS = 7 * 86400
 
 
 def _read_favorites() -> list[dict]:
@@ -191,6 +213,83 @@ def _remove_favorite_entry(ep_id: str) -> bool:
         tmp = FAVORITES_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(FAVORITES_PATH)
+        return True
+
+
+def _read_history() -> list[dict]:
+    cutoff = time.time() - HISTORY_RETENTION_SECONDS
+    with HISTORY_LOCK:
+        if not HISTORY_PATH.exists():
+            return []
+        try:
+            raw = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+            items = raw.get("items") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            kept = [
+                dict(x)
+                for x in items
+                if isinstance(x, dict)
+                and x.get("id")
+                and not str(x.get("id")).startswith("book-")
+                and float(x.get("viewed_at") or x.get("saved_at") or 0) >= cutoff
+            ]
+            kept.sort(key=lambda x: float(x.get("viewed_at") or x.get("saved_at") or 0), reverse=True)
+            return kept
+        except Exception:
+            return []
+
+
+def _upsert_history(entry: dict) -> dict:
+    now_ts = time.time()
+    cutoff = now_ts - HISTORY_RETENTION_SECONDS
+    norm = _normalize_favorite_entry(entry)
+    norm["viewed_at"] = float(entry.get("viewed_at") or now_ts)
+    if entry.get("feed_id"):
+        norm["feed_id"] = str(entry.get("feed_id")).strip()
+    ep_id = norm["id"]
+    with HISTORY_LOCK:
+        items: list[dict] = []
+        if HISTORY_PATH.exists():
+            try:
+                raw = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+                raw_items = raw.get("items") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+                items = [
+                    dict(x)
+                    for x in raw_items
+                    if isinstance(x, dict)
+                    and x.get("id")
+                    and x.get("id") != ep_id
+                    and not str(x.get("id")).startswith("book-")
+                    and float(x.get("viewed_at") or x.get("saved_at") or 0) >= cutoff
+                ]
+            except Exception:
+                items = []
+        items.insert(0, norm)
+        items.sort(key=lambda x: float(x.get("viewed_at") or x.get("saved_at") or 0), reverse=True)
+        items = items[:400]
+        payload = {"updated_at": now_ts, "items": items}
+        tmp = HISTORY_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(HISTORY_PATH)
+    return norm
+
+
+def _remove_history_entry(ep_id: str) -> bool:
+    with HISTORY_LOCK:
+        if not HISTORY_PATH.exists():
+            return False
+        try:
+            raw = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+            raw_items = raw.get("items") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            items = [dict(x) for x in raw_items if isinstance(x, dict) and x.get("id")]
+        except Exception:
+            return False
+        new_items = [x for x in items if x.get("id") != ep_id]
+        if len(new_items) == len(items):
+            return False
+        payload = {"updated_at": time.time(), "items": new_items}
+        tmp = HISTORY_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(HISTORY_PATH)
         return True
 
 
@@ -1143,6 +1242,49 @@ async def handle_list_favorites(request: web.Request) -> web.Response:
     items = [_enrich_favorite_item(it, ready_map) for it in raw_items]
     items.sort(key=lambda x: float(x.get("saved_at") or 0), reverse=True)
     return web.json_response({"count": len(items), "items": items})
+
+
+async def handle_list_history(request: web.Request) -> web.Response:
+    """Return audio episodes and articles browsed within the last 7 days, newest first."""
+    raw_items = await asyncio.to_thread(_read_history)
+    local_eps = await asyncio.to_thread(_list_local_episodes)
+    ready_map = {e["id"]: e for e in local_eps if e.get("ready")}
+    items = []
+    for raw in raw_items:
+        enriched = _enrich_favorite_item(raw, ready_map)
+        enriched["viewed_at"] = float(raw.get("viewed_at") or raw.get("saved_at") or 0)
+        if raw.get("feed_id"):
+            enriched["feed_id"] = raw["feed_id"]
+        items.append(enriched)
+    items.sort(key=lambda x: float(x.get("viewed_at") or 0), reverse=True)
+    return web.json_response({"count": len(items), "items": items})
+
+
+async def handle_record_history(request: web.Request) -> web.Response:
+    """Record a viewed audio episode or article into the 7-day browse history."""
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    ep_id = str(payload.get("id") or payload.get("episode_id") or "").strip()
+    if not ep_id or not re.match(r"^[A-Za-z0-9_\-]+$", ep_id) or ep_id.startswith("book-"):
+        return web.json_response({"error": "无效的历史记录项目 ID"}, status=400)
+
+    saved = await asyncio.to_thread(_upsert_history, {**payload, "id": ep_id, "viewed_at": time.time()})
+    local_eps = await asyncio.to_thread(_list_local_episodes)
+    ready_map = {e["id"]: e for e in local_eps if e.get("ready")}
+    enriched = _enrich_favorite_item(saved, ready_map)
+    enriched["viewed_at"] = float(saved.get("viewed_at") or time.time())
+    if saved.get("feed_id"):
+        enriched["feed_id"] = saved["feed_id"]
+    return web.json_response({"item": enriched})
+
+
+async def handle_delete_history(request: web.Request) -> web.Response:
+    ep_id = (request.match_info.get("ep_id") or "").strip()
+    removed = await asyncio.to_thread(_remove_history_entry, ep_id)
+    return web.json_response({"deleted": ep_id, "removed": removed})
 
 
 async def handle_add_favorite(request: web.Request) -> web.Response:
@@ -2135,6 +2277,320 @@ async def handle_capabilities(request: web.Request) -> web.Response:
     return web.json_response({"demucs": demucs_cap})
 
 
+# ---------------------------------------------------------------------------
+# Local Book Library & Reader (PDF / DjVu / EPUB)
+# ---------------------------------------------------------------------------
+
+async def handle_list_books(request: web.Request) -> web.Response:
+    books = await asyncio.to_thread(list_books, DATA_DIR)
+    return web.json_response({"count": len(books), "books": books})
+
+
+async def handle_get_book(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        detail = await asyncio.to_thread(get_book_detail, book_id, DATA_DIR)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except Exception as exc:
+        return web.json_response({"error": f"读取书籍失败：{exc}"}, status=500)
+    return web.json_response(detail)
+
+
+async def handle_upload_book(request: web.Request) -> web.Response:
+    reader = await request.multipart()
+    custom_title = ""
+    orig_filename = ""
+    book_id = f"book-{uuid.uuid4().hex[:12]}"
+    book_dir = DATA_DIR / "_books" / book_id
+    saved_path: Path | None = None
+
+    try:
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            if field.name == "title":
+                custom_title = (await field.text()).strip()
+            elif field.name == "file":
+                orig_filename = (field.filename or "").strip()
+                ext = detect_book_ext(orig_filename)
+                if not ext:
+                    return web.json_response(
+                        {"error": "仅支持上传 PDF、DjVu、EPUB、FB2、MOBI、AZW/AZW3 格式书籍"},
+                        status=400,
+                    )
+                book_dir.mkdir(parents=True, exist_ok=True)
+                saved_path = book_dir / f"source{ext}"
+                total = 0
+                with open(saved_path, "wb") as fh:
+                    while True:
+                        chunk = await field.read_chunk(size=256 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        fh.write(chunk)
+                if total == 0:
+                    return web.json_response({"error": "上传的文件为空"}, status=400)
+
+        if saved_path is None or not saved_path.exists():
+            return web.json_response({"error": "请选择要上传的书籍文件"}, status=400)
+
+        detail = await asyncio.to_thread(
+            register_book, saved_path, DATA_DIR, "upload", custom_title, orig_filename
+        )
+        return web.json_response({"book": detail})
+    except ValueError as exc:
+        if book_dir.exists():
+            shutil.rmtree(book_dir, ignore_errors=True)
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        if book_dir.exists():
+            shutil.rmtree(book_dir, ignore_errors=True)
+        return web.json_response({"error": f"导入书籍失败：{exc}"}, status=500)
+
+
+async def handle_link_book(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+
+    raw_path = (payload.get("path") or "").strip().strip('"').strip("'")
+    custom_title = (payload.get("title") or "").strip()
+    if not raw_path:
+        return web.json_response({"error": "请输入本机书籍文件路径"}, status=400)
+
+    fp = Path(os.path.expanduser(raw_path)).resolve()
+    try:
+        detail = await asyncio.to_thread(register_book, fp, DATA_DIR, "link", custom_title, fp.name)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"关联书籍失败：{exc}"}, status=500)
+    return web.json_response({"book": detail})
+
+
+async def handle_delete_book(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        removed = await asyncio.to_thread(delete_book, book_id, DATA_DIR)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    if not removed:
+        return web.json_response({"error": "未找到该书籍"}, status=404)
+    return web.json_response({"deleted": book_id})
+
+
+async def handle_put_book_progress(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+    try:
+        pos = await asyncio.to_thread(update_book_progress, book_id, payload, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"book_id": book_id, "last_pos": pos})
+
+
+async def handle_get_book_page_image(request: web.Request) -> web.StreamResponse:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        page_num = int(request.match_info.get("page_num") or "0")
+    except ValueError:
+        raise web.HTTPBadRequest(text="Invalid page number")
+    try:
+        target_w = int(request.query.get("w") or "2400")
+    except ValueError:
+        target_w = 2400
+    theme = (request.query.get("theme") or "light").strip().lower()
+    variant = (request.query.get("variant") or "orig").strip().lower()
+    try:
+        img_path = await asyncio.to_thread(
+            get_book_page_image_path, book_id, page_num, DATA_DIR, target_w, theme, variant
+        )
+    except FileNotFoundError as exc:
+        raise web.HTTPNotFound(text=str(exc))
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    except Exception as exc:
+        raise web.HTTPInternalServerError(text=f"渲染页面失败: {exc}")
+    cache_ctl = "no-cache" if variant == "zh" else "public, max-age=86400"
+    return web.FileResponse(img_path, headers={"Cache-Control": cache_ctl})
+
+
+async def handle_get_book_page_text(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        page_num = int(request.match_info.get("page_num") or "0")
+    except ValueError:
+        return web.json_response({"error": "无效页码"}, status=400)
+    variant = (request.query.get("variant") or "orig").strip().lower()
+    try:
+        data = await asyncio.to_thread(get_book_page_text, book_id, page_num, DATA_DIR, variant)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"提取文字层失败：{exc}"}, status=500)
+    return web.json_response(data)
+
+
+async def handle_get_book_chapter(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        chapter_idx = int(request.match_info.get("chapter_idx") or "0")
+    except ValueError:
+        return web.json_response({"error": "无效章节索引"}, status=400)
+    try:
+        data = await asyncio.to_thread(get_book_epub_chapter, book_id, chapter_idx, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"读取章节失败：{exc}"}, status=500)
+    return web.json_response(data)
+
+
+async def handle_get_book_asset(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    asset_path = (request.match_info.get("asset_path") or "").strip()
+    try:
+        raw, ctype = await asyncio.to_thread(get_book_epub_asset, book_id, asset_path, DATA_DIR)
+    except FileNotFoundError:
+        raise web.HTTPNotFound(text="Asset not found")
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    return web.Response(body=raw, content_type=ctype, headers={"Cache-Control": "public, max-age=86400"})
+
+
+async def handle_book_ai_summary(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+    unit_key = (payload.get("unit_key") or "").strip()
+    model = (payload.get("model") or "").strip()
+    force = bool(payload.get("force", False))
+    try:
+        summary = await asyncio.to_thread(generate_book_ai_summary, book_id, unit_key, DATA_DIR, model, force)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=502)
+    return web.json_response({"book_id": book_id, "unit_key": unit_key, "ai_summary": summary})
+
+
+async def handle_book_ai_translation(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+    unit_key = (payload.get("unit_key") or "").strip()
+    model = (payload.get("model") or "").strip()
+    force = bool(payload.get("force", False))
+    if not unit_key:
+        return web.json_response({"error": "缺少页码或章节标识"}, status=400)
+
+    # Instant cache check (require v3 copy-synced translation for non-DjVu books)
+    if not force:
+        try:
+            detail = await asyncio.to_thread(get_book_detail, book_id, DATA_DIR)
+            copy_info = await asyncio.to_thread(get_translated_copy_info, detail, DATA_DIR)
+            safe = re.sub(r"[^A-Za-z0-9_\-]", "_", unit_key)
+            cache_p = DATA_DIR / "_books" / book_id / "ai_cache" / f"{safe}.json"
+            if cache_p.exists():
+                cd = json.loads(cache_p.read_text(encoding="utf-8"))
+                ex = cd.get("ai_translation")
+                if isinstance(ex, dict) and ex.get("body_html_zh"):
+                    if not copy_info["supported"]:
+                        return web.json_response({"cached": True, "book_id": book_id, "unit_key": unit_key, "ai_translation": ex})
+                    if (
+                        int(ex.get("schema_ver") or 1) >= 3
+                        and copy_info["ready"]
+                        and unit_key in copy_info["translated_units"]
+                    ):
+                        enriched = {
+                            **ex,
+                            "translated_export_ready": copy_info["ready"],
+                            "translated_export_ext": copy_info["ext"],
+                            "translated_units": copy_info["translated_units"],
+                        }
+                        return web.json_response({"cached": True, "book_id": book_id, "unit_key": unit_key, "ai_translation": enriched})
+        except Exception:
+            pass
+
+    job_key = f"{book_id}:{unit_key}"
+    with JOBS_LOCK:
+        for ex_job in JOBS.values():
+            if ex_job.get("job_type") == "book_translate" and ex_job.get("episode_id") == job_key and ex_job.get("status") == "running":
+                return web.json_response({"cached": False, "job_id": ex_job["job_id"], "book_id": book_id, "unit_key": unit_key})
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "job_type": "book_translate",
+            "episode_id": job_key,
+            "status": "running",
+            "progress": 0.02,
+            "message": "正在准备 AI 翻译…",
+            "error": None,
+            "ai_translation": None,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    def worker():
+        def cb(msg: str, prog: float):
+            _update_job(job_id, message=msg, progress=round(float(prog), 3))
+
+        try:
+            tr = generate_book_ai_translation(book_id, unit_key, DATA_DIR, model=model, force_refresh=force, progress_cb=cb)
+            _update_job(job_id, status="done", progress=1.0, message="AI 翻译完成", ai_translation=tr)
+        except Exception as exc:
+            _update_job(job_id, status="error", error=str(exc), message=f"AI 翻译失败: {exc}")
+
+    threading.Thread(target=worker, daemon=True).start()
+    return web.json_response({"cached": False, "job_id": job_id, "book_id": book_id, "unit_key": unit_key})
+
+
+async def handle_export_translated_book(request: web.Request) -> web.StreamResponse:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        copy_path, dl_name = await asyncio.to_thread(get_book_translated_export_file, book_id, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"导出译文副本失败：{exc}"}, status=500)
+
+    from urllib.parse import quote
+
+    ascii_fallback = re.sub(r"[^A-Za-z0-9._\-]+", "_", dl_name).strip("_") or f"{book_id}_zh{copy_path.suffix}"
+    disp = f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(dl_name)}"
+    return web.FileResponse(
+        copy_path,
+        headers={
+            "Content-Disposition": disp,
+            "Cache-Control": "no-cache",
+        },
+    )
+
+
 @web.middleware
 async def no_cache_ui_middleware(request: web.Request, handler):
     resp = await handler(request)
@@ -2147,7 +2603,7 @@ async def no_cache_ui_middleware(request: web.Request, handler):
 
 def create_app() -> web.Application:
     app = web.Application(
-        client_max_size=200 * 1024 * 1024,
+        client_max_size=512 * 1024 * 1024,
         middlewares=[no_cache_ui_middleware],
     )
     app.router.add_get("/", handle_index)
@@ -2178,6 +2634,23 @@ def create_app() -> web.Application:
     app.router.add_get("/api/favorites", handle_list_favorites)
     app.router.add_post("/api/favorites", handle_add_favorite)
     app.router.add_delete("/api/favorites/{ep_id}", handle_delete_favorite)
+    app.router.add_get("/api/history", handle_list_history)
+    app.router.add_post("/api/history", handle_record_history)
+    app.router.add_delete("/api/history/{ep_id}", handle_delete_history)
+    app.router.add_get("/api/books", handle_list_books)
+    app.router.add_post("/api/books/upload", handle_upload_book)
+    app.router.add_post("/api/books/link", handle_link_book)
+    app.router.add_get("/api/books/{book_id}", handle_get_book)
+    app.router.add_delete("/api/books/{book_id}", handle_delete_book)
+    app.router.add_put("/api/books/{book_id}/progress", handle_put_book_progress)
+    app.router.add_post("/api/books/{book_id}/progress", handle_put_book_progress)
+    app.router.add_get("/api/books/{book_id}/page/{page_num}/image", handle_get_book_page_image)
+    app.router.add_get("/api/books/{book_id}/page/{page_num}/text", handle_get_book_page_text)
+    app.router.add_get("/api/books/{book_id}/chapter/{chapter_idx}", handle_get_book_chapter)
+    app.router.add_get("/api/books/{book_id}/asset/{asset_path:.+}", handle_get_book_asset)
+    app.router.add_post("/api/books/{book_id}/ai/summary", handle_book_ai_summary)
+    app.router.add_post("/api/books/{book_id}/ai/translate", handle_book_ai_translation)
+    app.router.add_get("/api/books/{book_id}/export-translated", handle_export_translated_book)
     app.router.add_get("/api/ai/models", handle_list_ai_models)
     app.router.add_get("/api/episodes", handle_list_episodes)
     app.router.add_get("/api/episodes/{ep_id}/prosody", handle_get_prosody)

@@ -18,7 +18,7 @@
         <span class="sidebar-edge-pill"></span>
       </div>
 
-      <!-- Floating / Pinnable Left Sidebar: 6 Category Tabs & Content List -->
+      <!-- Floating / Pinnable Left Sidebar: 7 Category Tabs & Content List -->
       <aside id="nprSidebar" class="npr-sidebar is-floating" aria-label="节目列表">
         <div class="sidebar-header">
           <div id="sidebarSourceTabs" class="sidebar-source-tabs" role="tablist" aria-label="内容大类">
@@ -28,6 +28,8 @@
             <button type="button" class="source-tab" data-source="youtube">YouTube</button>
             <button type="button" class="source-tab" data-source="local">本地</button>
             <button type="button" class="source-tab" data-source="favorites">收藏</button>
+            <button type="button" class="source-tab" data-source="history">历史</button>
+            <button type="button" class="source-tab" data-source="book">Book</button>
           </div>
           <div class="sidebar-header-btns">
             <button id="addPodcastBtn" class="mini-icon-btn hidden" title="添加 / 订阅">
@@ -80,6 +82,16 @@
             <button class="filter-chip active" data-ffilter="all">全部</button>
             <button class="filter-chip" data-ffilter="audio">音频</button>
             <button class="filter-chip" data-ffilter="article">文章</button>
+          </div>
+          <div id="historyFilterTabs" class="filter-chips hidden">
+            <button class="filter-chip active" data-hfilter="all">全部</button>
+            <button class="filter-chip" data-hfilter="audio">音频</button>
+            <button class="filter-chip" data-hfilter="article">文章</button>
+          </div>
+
+          <div id="bookSelectorRow" class="book-selector-row hidden">
+            <select id="bookSelect" class="book-select" aria-label="选择书籍"></select>
+            <button id="deleteBookBtn" type="button" class="book-del-btn hidden" title="从书架移除当前书籍" aria-label="移除书籍">✕</button>
           </div>
         </div>
 
@@ -236,6 +248,114 @@
                 <button id="readerLookupCloseBtn" type="button" class="reader-lookup-close" title="关闭面板">✕</button>
               </div>
               <div id="readerLookupContent" class="reader-lookup-content"></div>
+            </aside>
+          </section>
+
+          <!-- Local Book Reader Stage (PDF / DjVu / EPUB) -->
+          <section id="bookReaderStage" class="article-reader-stage book-reader-stage theme-dark hidden">
+            <div class="reader-toolbar">
+              <div class="reader-toolbar-left">
+                <span id="bookFormatBadge" class="book-fmt-badge">PDF</span>
+                <span id="bookToolbarTitle" class="reader-toolbar-title"></span>
+              </div>
+              <div class="reader-toolbar-right">
+                <div id="bookNavGroup" class="book-toolbar-group">
+                  <button id="bookPrevBtn" type="button" class="reader-icon-btn" title="上一页 / 上一章">‹</button>
+                  <input id="bookPageInput" type="number" min="1" class="book-page-input" title="输入页码后按回车跳转" />
+                  <span id="bookTotalLabel" class="book-total-label">/ 1</span>
+                  <button id="bookNextBtn" type="button" class="reader-icon-btn" title="下一页 / 下一章">›</button>
+                </div>
+                <div id="bookZoomGroup" class="book-toolbar-group">
+                  <button id="bookZoomOutBtn" type="button" class="reader-icon-btn" title="缩小">−</button>
+                  <button id="bookZoomResetBtn" type="button" class="reader-icon-btn book-zoom-val" title="重置为 100%">100%</button>
+                  <button id="bookZoomInBtn" type="button" class="reader-icon-btn" title="放大">+</button>
+                  <button id="bookFitWidthBtn" type="button" class="reader-icon-btn book-fit-btn" title="页面自适应窗口宽度">适应宽度</button>
+                </div>
+                <button id="bookThemeBtn" type="button" class="reader-icon-btn" title="切换暗色 / 浅色风格">☀ 浅色</button>
+                <button id="bookFullscreenBtn" type="button" class="reader-icon-btn" title="全屏阅读">⛶ 全屏</button>
+              </div>
+            </div>
+
+            <div id="bookReaderScroll" class="article-reader-scroll book-reader-scroll">
+              <!-- EPUB Editorial Chapter Paper -->
+              <article id="bookEpubPaper" class="article-reader-paper font-serif hidden">
+                <div class="reader-accent-rule"></div>
+                <div id="bookEpubKicker" class="reader-kicker"></div>
+                <h1 id="bookEpubHeadline" class="reader-headline"></h1>
+                <div id="bookEpubBodyHtml" class="reader-body"></div>
+                <div class="book-chapter-footer">
+                  <button id="bookEpubPrevChBtn" type="button" class="reader-icon-btn">← 上一章</button>
+                  <span id="bookEpubChCounter" class="book-ch-counter"></span>
+                  <button id="bookEpubNextChBtn" type="button" class="reader-icon-btn">下一章 →</button>
+                </div>
+              </article>
+
+              <!-- PDF / DjVu Continuous Virtualized Page Stack -->
+              <div id="bookPagesStack" class="book-pages-stack hidden"></div>
+
+              <!-- PDF / DjVu Current Page AI Chinese Translation Card -->
+              <article id="bookPageZhPaper" class="article-reader-paper font-serif is-zh-view hidden">
+                <div class="book-zh-topbar">
+                  <span id="bookPageZhBadge" class="reader-info-label">✨ 当前页 AI 中文译文</span>
+                  <button id="bookBackToPageBtn" type="button" class="reader-icon-btn">← 返回原版页面</button>
+                </div>
+                <h2 id="bookPageZhTitle" class="book-zh-title"></h2>
+                <div id="bookPageZhBody" class="reader-body"></div>
+              </article>
+            </div>
+
+            <!-- Left-margin Book Info & AI Assistant Pane (auto-collapses to top-left icon when overlapping PDF) -->
+            <aside id="bookInfoPane" class="reader-info-pane book-info-pane" aria-label="书籍概览与 AI 助手">
+              <div class="book-info-header-bar">
+                <button id="bookInfoToggleBtn" type="button" class="book-info-toggle-btn" title="收起 / 展开书籍信息与 AI 助手" aria-expanded="true">
+                  <svg class="bi-icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="4 14 10 14 10 20"/>
+                    <polyline points="20 10 14 10 14 4"/>
+                    <line x1="14" y1="10" x2="21" y2="3"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                  </svg>
+                  <svg class="bi-icon-expand hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="15 3 21 3 21 9"/>
+                    <polyline points="9 21 3 21 3 15"/>
+                    <line x1="21" y1="3" x2="14" y2="10"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                  </svg>
+                </button>
+                <div class="reader-info-source-row book-info-top-badges">
+                  <span id="bookInfoFormat" class="reader-info-source">PDF</span>
+                  <span id="bookInfoMode" class="reader-info-date"></span>
+                </div>
+              </div>
+              <div class="book-info-body">
+                <h2 id="bookInfoTitle" class="reader-info-title"></h2>
+                <div id="bookInfoMeta" class="reader-info-meta"></div>
+                <div id="bookAiSection" class="reader-ai-section">
+                  <div class="reader-ai-head">
+                    <span class="reader-info-label">✨ AI 助手</span>
+                    <select id="bookAiModelSelect" class="reader-ai-model-select" title="选择本地 Ollama 模型">
+                      <option value="gemma4:12b-agent">gemma4:12b-agent</option>
+                    </select>
+                  </div>
+                  <div class="reader-ai-actions">
+                    <button id="bookAiBtn" type="button" class="reader-ai-btn" title="总结当前页或当前章节要点">✨ AI 摘要</button>
+                    <div id="bookAiTranslateGroup" class="reader-ai-split">
+                      <button id="bookAiTranslateBtn" type="button" class="reader-ai-split-main" title="将当前页或当前章节翻译为中文">AI 翻译</button>
+                      <button id="bookAiTranslateRegenBtn" type="button" class="reader-ai-split-regen hidden" title="用当前模型重新翻译">↻</button>
+                    </div>
+                  </div>
+                  <button id="bookExportZhBtn" type="button" class="book-export-zh-btn hidden" title="导出已替换译文的书籍副本（不改动原书）">⬇ 导出译文副本</button>
+                  <div id="bookAiBody" class="reader-ai-body hidden"></div>
+                </div>
+              </div>
+            </aside>
+
+            <!-- Right-margin Dictionary & Google Translate Companion Pane for Books -->
+            <aside id="bookLookupPane" class="reader-lookup-pane hidden" aria-label="词典释义与 Google 翻译">
+              <div class="reader-lookup-header">
+                <span class="reader-lookup-title">词典与翻译</span>
+                <button id="bookLookupCloseBtn" type="button" class="reader-lookup-close" title="关闭面板">✕</button>
+              </div>
+              <div id="bookLookupContent" class="reader-lookup-content"></div>
             </aside>
           </section>
 
@@ -662,6 +782,50 @@
             <div id="articlePresetList" class="podcast-preset-list"></div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Add Book Modal (Upload or Link Local Path: PDF / DjVu / EPUB / FB2 / MOBI / AZW/AZW3) -->
+    <div id="bookModal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>添加书籍（PDF / DjVu / EPUB / FB2 / MOBI / AZW）</h3>
+          <button class="drawer-close" data-close="bookModal">✕</button>
+        </div>
+        <div class="book-modal-tabs" role="tablist">
+          <button type="button" class="book-modal-tab active" data-bmode="upload">上传文件</button>
+          <button type="button" class="book-modal-tab" data-bmode="link">关联本机路径（省空间）</button>
+        </div>
+        <form id="bookUploadForm" class="modal-form">
+          <label>
+            选择书籍文件（.pdf / .djvu / .epub / .fb2 / .fb2.zip / .mobi / .azw / .azw3）
+            <input id="bookFileInput" type="file" accept=".pdf,.djvu,.epub,.fb2,.fb2.zip,.mobi,.prc,.azw,.azw3,.kf8,.awz" required />
+          </label>
+          <label>
+            自定义书名（可选，留空自动提取元数据或文件名）
+            <input id="bookUploadTitleInput" type="text" placeholder="例如：Thinking, Fast and Slow" />
+          </label>
+          <p class="modal-hint">文件将保存到本地 <code>data/_books/</code> 目录，自动提取目录（TOC）与文字层。</p>
+          <div class="modal-actions">
+            <button type="button" class="icon-btn" data-close="bookModal">取消</button>
+            <button type="submit" id="bookUploadSubmitBtn" class="primary-btn">上传并解析目录</button>
+          </div>
+        </form>
+        <form id="bookLinkForm" class="modal-form hidden">
+          <label>
+            本机书籍完整路径（.pdf / .djvu / .epub / .fb2 / .mobi / .azw / .azw3）
+            <input id="bookPathInput" type="text" placeholder="例如：/Users/yoyo/Documents/books/example.azw3" spellcheck="false" required />
+          </label>
+          <label>
+            自定义书名（可选，留空自动提取元数据或文件名）
+            <input id="bookLinkTitleInput" type="text" placeholder="例如：1855年阿穆尔河旅行记" />
+          </label>
+          <p class="modal-hint">直接读取原路径文件，不重复复制占用硬盘；从书架移除时也不会删除你的原文件。</p>
+          <div class="modal-actions">
+            <button type="button" class="icon-btn" data-close="bookModal">取消</button>
+            <button type="submit" id="bookLinkSubmitBtn" class="primary-btn">关联并解析目录</button>
+          </div>
+        </form>
       </div>
     </div>
 

@@ -1796,25 +1796,52 @@ _TRANSLATABLE_BLOCK_TAGS = ("h2", "h3", "h4", "p", "blockquote", "li", "figcapti
 
 
 def _extract_block_text_with_code(node) -> str:
-    """Extract clean readable text from an HTML block, preserving inline <code> spans in backticks."""
-    parts: list[str] = []
-    for child in node.descendants:
-        if getattr(child, "name", None) == "code":
-            txt = child.get_text()
-            if txt:
-                parts.append(f"`{txt}`")
-        elif isinstance(child, str):
-            parent = child.parent
-            if parent is not None and getattr(parent, "name", None) == "code":
-                continue
-            parts.append(str(child))
-    return re.sub(r"\s+", " ", "".join(parts)).strip()
+    """Extract clean readable text from an HTML block, preserving inline <code>, <strong>/<b>, and <em>/<i>."""
+    def _walk(el) -> str:
+        if isinstance(el, str):
+            return str(el)
+        name = (getattr(el, "name", None) or "").lower()
+        if name == "br":
+            return " "
+        if name == "code":
+            txt = el.get_text()
+            return f"`{txt}`" if txt else ""
+        inner = "".join(_walk(c) for c in getattr(el, "children", []))
+        if not inner.strip():
+            return inner
+        if name in ("strong", "b"):
+            lead = inner[:len(inner) - len(inner.lstrip())]
+            trail = inner[len(inner.rstrip()):]
+            core = inner.strip()
+            return f"{lead}**{core}**{trail}"
+        if name in ("em", "i"):
+            lead = inner[:len(inner) - len(inner.lstrip())]
+            trail = inner[len(inner.rstrip()):]
+            core = inner.strip()
+            return f"{lead}*{core}*{trail}"
+        return inner
+
+    raw = "".join(_walk(c) for c in getattr(node, "children", []))
+    return re.sub(r"\s+", " ", raw).strip()
 
 
 def _render_translated_inline_html(zh_text: str) -> str:
-    """Safely escape translated Chinese text and restore inline `code` spans."""
+    """Safely escape translated Chinese text and restore inline `code`, **bold**, and *italic* spans."""
     escaped = html_lib.escape((zh_text or "").strip())
-    return re.sub(r"`([^`\n]{1,120})`", r"<code>\1</code>", escaped)
+    # Protect inline `code` first so asterisks inside code aren't parsed as emphasis
+    code_slots: list[str] = []
+
+    def _stash_code(m):
+        code_slots.append(f"<code>{m.group(1)}</code>")
+        return f"\x00CODE{len(code_slots) - 1}\x00"
+
+    escaped = re.sub(r"`([^`\n]{1,160})`", _stash_code, escaped)
+    escaped = re.sub(r"\*\*\*([^\*\n]{1,200}?)\*\*\*", r"<strong><em>\1</em></strong>", escaped)
+    escaped = re.sub(r"\*\*([^\*\n]{1,240}?)\*\*", r"<strong>\1</strong>", escaped)
+    escaped = re.sub(r"(?<!\*)\*([^\*\n]{1,200}?)\*(?!\*)", r"<em>\1</em>", escaped)
+    for idx, html_code in enumerate(code_slots):
+        escaped = escaped.replace(f"\x00CODE{idx}\x00", html_code)
+    return escaped
 
 
 def _call_ollama_translate_chunk(
@@ -1831,7 +1858,8 @@ def _call_ollama_translate_chunk(
         '{"translations": [{"id": 0, "zh": "中文译文"}]}\n\n'
         "Rules:\n"
         "- Translate EVERY item and keep the EXACT same numeric `id` for each item.\n"
-        "- Preserve inline `code` wrapped in backticks, proper technical terms, and numbers accurately.\n"
+        "- Preserve inline Markdown formatting: keep **bold**, *italic*, and `code` markers wrapped around the corresponding translated phrases or terms.\n"
+        "- Preserve proper technical terms, citations, and numbers accurately.\n"
         "- Do NOT omit, merge, summarize, or add commentary.\n"
         "- Use natural Chinese punctuation and fluent journalistic/essay prose.\n\n"
         f"Article Title (context): {article_title}\n\n"

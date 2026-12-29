@@ -11,5 +11,9 @@ pyphen>=0.15
 imageio-ffmpeg>=0.5
 yt-dlp>=2024.10
 edge-tts>=6.1
+PyMuPDF>=1.24
+Pillow>=10.0
+mobi>=0.4
+fonttools>=4.40
 # Optional (for YouTube BGM vocal separation; install manually on GPU/Apple Silicon machines):
 # demucs>=4.0
