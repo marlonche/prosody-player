@@ -1898,6 +1898,17 @@ html, body {
   background: #262e31;
   border-color: rgba(138, 152, 155, 0.34);
 }
+.reader-search-bar .book-search-options {
+  border-bottom: none;
+  padding: 5px 10px;
+}
+.book-search-opts-hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--reader-muted);
+  opacity: 0.72;
+  white-space: nowrap;
+}
 mark.reader-find-hit {
   background: rgba(255, 206, 86, 0.34);
   color: inherit;

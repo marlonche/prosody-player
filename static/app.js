@@ -7086,7 +7086,6 @@
           <span>✦ AI 语境精讲</span>
           <span class="rl-ai-explain-head-right">
             <select class="rl-ai-model-select rl-ai-explain-model" title="切换本地 Ollama 模型" aria-label="切换本地 Ollama 模型">${optsHtml}</select>
-            <button type="button" class="rl-ai-regen-btn" title="用当前本地模型重新解析">↻</button>
           </span>
         </div>
         <div class="rl-ai-explain-body">${bodyHtml}</div>
