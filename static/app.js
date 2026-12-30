@@ -92,6 +92,7 @@
   const readerLookupPane = $("readerLookupPane");
   const readerLookupContent = $("readerLookupContent");
   const readerLookupCloseBtn = $("readerLookupCloseBtn");
+  const readerRightToggleBtn = $("readerRightToggleBtn");
   const readerRightTabDict = $("readerRightTabDict");
   const readerRightTabNotes = $("readerRightTabNotes");
   const readerNotesExportBtn = $("readerNotesExportBtn");
@@ -106,6 +107,8 @@
   const readerAnnotSaveBtn = $("readerAnnotSaveBtn");
   const readerAnnotDeleteBtn = $("readerAnnotDeleteBtn");
   const readerAnnotCloseBtn = $("readerAnnotCloseBtn");
+  const readerInfoPane = $("readerInfoPane");
+  const readerInfoToggleBtn = $("readerInfoToggleBtn");
   const readerInfoSource = $("readerInfoSource");
   const readerInfoDate = $("readerInfoDate");
   const readerInfoTitle = $("readerInfoTitle");
@@ -384,6 +387,8 @@
     lastArticle: null, // lightweight metadata of last opened article
     readerTheme: "dark", // "dark" (Twilight) | "light"
     readerRightTab: "dict", // "dict" | "notes"
+    readerInfoCollapsed: false,
+    readerRightCollapsed: false,
     readerAnnotations: [],
     readerNotesFilter: "all",
     readerLastHighlightColor: "yellow",
@@ -6895,8 +6900,8 @@
     const stageW = bookReaderStage.clientWidth || window.innerWidth;
     if (stageW <= 0) return;
 
-    const expandedPaneW = clamp(Math.round((stageW - 760) / 2 - 28), 232, 340);
-    const paneRight = 16 + expandedPaneW;
+    const expandedPaneW = clamp(Math.round((stageW - 760) / 2 - 16), 220, 310);
+    const paneRight = 8 + expandedPaneW;
 
     const bk = state.activeBook;
     const isPdfLike = Boolean(bk && !isChapterBook(bk) && (isInPlacePdfBook(bk) || !state.bookShowTranslated));
@@ -9533,6 +9538,43 @@
     }
   }
 
+  function setReaderInfoCollapsed(collapsed, persist = false) {
+    state.readerInfoCollapsed = Boolean(collapsed);
+    if (readerInfoPane) {
+      readerInfoPane.classList.toggle("is-collapsed", state.readerInfoCollapsed);
+    }
+    if (readerInfoToggleBtn) {
+      readerInfoToggleBtn.setAttribute("aria-expanded", state.readerInfoCollapsed ? "false" : "true");
+      readerInfoToggleBtn.title = state.readerInfoCollapsed ? "展开文章概览与 AI 助手" : "收起文章概览为图标";
+      const colIcon = readerInfoToggleBtn.querySelector(".bi-icon-collapse");
+      const expIcon = readerInfoToggleBtn.querySelector(".bi-icon-expand");
+      if (colIcon) colIcon.classList.toggle("hidden", state.readerInfoCollapsed);
+      if (expIcon) expIcon.classList.toggle("hidden", !state.readerInfoCollapsed);
+    }
+    if (persist) saveSettings();
+  }
+
+  function setReaderRightCollapsed(collapsed, persist = false, popOpen = false) {
+    state.readerRightCollapsed = Boolean(collapsed);
+    if (readerLookupPane) {
+      readerLookupPane.classList.toggle("is-collapsed", state.readerRightCollapsed);
+      if (state.readerRightCollapsed) {
+        readerLookupPane.classList.remove("is-pop-open");
+      } else if (popOpen) {
+        readerLookupPane.classList.add("is-pop-open");
+      }
+    }
+    if (readerRightToggleBtn) {
+      readerRightToggleBtn.setAttribute("aria-expanded", state.readerRightCollapsed ? "false" : "true");
+      readerRightToggleBtn.title = state.readerRightCollapsed ? "展开词典与笔记面板" : "收起词典与笔记面板为图标";
+      const colIcon = readerRightToggleBtn.querySelector(".bi-icon-collapse");
+      const expIcon = readerRightToggleBtn.querySelector(".bi-icon-expand");
+      if (colIcon) colIcon.classList.toggle("hidden", state.readerRightCollapsed);
+      if (expIcon) expIcon.classList.toggle("hidden", !state.readerRightCollapsed);
+    }
+    if (persist) saveSettings();
+  }
+
   function setReaderRightTab(tab) {
     const next = tab === "notes" ? "notes" : "dict";
     state.readerRightTab = next;
@@ -9663,7 +9705,7 @@
 
     readerLookupContent.innerHTML = parts.join("");
     readerLookupPane.classList.remove("hidden");
-    readerLookupPane.classList.add("is-pop-open");
+    setReaderRightCollapsed(false, false, true);
     setReaderRightTab("dict");
   }
 
@@ -9894,7 +9936,7 @@
     const cacheKey = `${dictQuery.toLowerCase()}|${queryText}|${aiTag}`;
     if (cacheKey === lastReaderLookupQuery && readerLookupContent && readerLookupContent.querySelector(".rl-query-block")) {
       readerLookupPane.classList.remove("hidden");
-      readerLookupPane.classList.add("is-pop-open");
+      setReaderRightCollapsed(false, false, true);
       setReaderRightTab("dict");
       return;
     }
@@ -13124,6 +13166,8 @@
       articleTtsVoice: state.articleTtsVoice,
       aiSummaryModel: state.aiSummaryModel,
       readerTheme: state.readerTheme,
+      readerInfoCollapsed: state.readerInfoCollapsed,
+      readerRightCollapsed: state.readerRightCollapsed,
       lastView: ["book", "article", "audio"].includes(state.lastView) ? state.lastView : "audio",
       lastArticle: state.lastArticle || null,
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
@@ -13289,6 +13333,12 @@
 
     if (cfg.readerTheme === "light" || cfg.readerTheme === "dark") {
       applyReaderTheme(cfg.readerTheme);
+    }
+    if (typeof cfg.readerInfoCollapsed === "boolean") {
+      setReaderInfoCollapsed(cfg.readerInfoCollapsed, false);
+    }
+    if (typeof cfg.readerRightCollapsed === "boolean") {
+      setReaderRightCollapsed(cfg.readerRightCollapsed, false);
     }
 
     if (["npr", "podcast", "article", "youtube", "local", "favorites", "history", "book"].includes(cfg.sidebarSource)) {
@@ -14245,6 +14295,17 @@
   if (readerLookupCloseBtn) {
     readerLookupCloseBtn.addEventListener("click", () => {
       closeReaderLookup();
+    });
+  }
+  if (readerInfoToggleBtn) {
+    readerInfoToggleBtn.addEventListener("click", () => {
+      setReaderInfoCollapsed(!state.readerInfoCollapsed, true);
+    });
+  }
+  if (readerRightToggleBtn) {
+    readerRightToggleBtn.addEventListener("click", () => {
+      const nextCollapsed = !state.readerRightCollapsed;
+      setReaderRightCollapsed(nextCollapsed, true, !nextCollapsed);
     });
   }
 

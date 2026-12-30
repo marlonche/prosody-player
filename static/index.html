@@ -238,33 +238,51 @@
               </article>
             </div>
 
-            <!-- Left-margin Article Info & Summary Card (shown automatically when left space is wide enough) -->
+            <!-- Left-margin Article Info & Summary Card (collapsible to top-left corner icon) -->
             <aside id="readerInfoPane" class="reader-info-pane" aria-label="文章概览与摘要">
-              <div class="reader-info-source-row">
-                <span id="readerInfoSource" class="reader-info-source">RSS</span>
-                <span id="readerInfoDate" class="reader-info-date"></span>
-              </div>
-              <h2 id="readerInfoTitle" class="reader-info-title"></h2>
-              <div id="readerInfoMeta" class="reader-info-meta"></div>
-              <div id="readerInfoSummaryWrap" class="reader-info-summary-wrap hidden">
-                <div class="reader-info-label">原文摘要</div>
-                <p id="readerInfoSummary" class="reader-info-summary"></p>
-              </div>
-              <div id="readerAiSection" class="reader-ai-section">
-                <div class="reader-ai-head">
-                  <span class="reader-info-label">✨ AI 助手</span>
-                  <select id="readerAiModelSelect" class="reader-ai-model-select" title="选择本地 Ollama 模型">
-                    <option value="gemma4:12b-agent">gemma4:12b-agent</option>
-                  </select>
+              <div class="book-info-header-bar">
+                <button id="readerInfoToggleBtn" type="button" class="book-info-toggle-btn" title="收起文章概览与 AI 助手" aria-expanded="true">
+                  <svg class="bi-icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="4 14 10 14 10 20"/>
+                    <polyline points="20 10 14 10 14 4"/>
+                    <line x1="14" y1="10" x2="21" y2="3"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                  </svg>
+                  <svg class="bi-icon-expand hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="15 3 21 3 21 9"/>
+                    <polyline points="9 21 3 21 3 15"/>
+                    <line x1="21" y1="3" x2="14" y2="10"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                  </svg>
+                </button>
+                <div class="reader-info-source-row book-info-top-badges">
+                  <span id="readerInfoSource" class="reader-info-source">RSS</span>
+                  <span id="readerInfoDate" class="reader-info-date"></span>
                 </div>
-                <div class="reader-ai-actions">
-                  <button id="readerAiBtn" type="button" class="reader-ai-btn" title="使用本地 Ollama 生成中英双语要点摘要">✨ AI 摘要</button>
-                  <div id="readerAiTranslateGroup" class="reader-ai-split">
-                    <button id="readerAiTranslateBtn" type="button" class="reader-ai-split-main" title="用本地 AI 将全文翻译为中文（保持原文排版），可随时切回原文">AI 翻译</button>
-                    <button id="readerAiTranslateRegenBtn" type="button" class="reader-ai-split-regen hidden" title="用当前模型重新翻译全文">↻</button>
+              </div>
+              <div class="book-info-body">
+                <h2 id="readerInfoTitle" class="reader-info-title"></h2>
+                <div id="readerInfoMeta" class="reader-info-meta"></div>
+                <div id="readerInfoSummaryWrap" class="reader-info-summary-wrap hidden">
+                  <div class="reader-info-label">原文摘要</div>
+                  <p id="readerInfoSummary" class="reader-info-summary"></p>
+                </div>
+                <div id="readerAiSection" class="reader-ai-section">
+                  <div class="reader-ai-head">
+                    <span class="reader-info-label">✨ AI 助手</span>
+                    <select id="readerAiModelSelect" class="reader-ai-model-select" title="选择本地 Ollama 模型">
+                      <option value="gemma4:12b-agent">gemma4:12b-agent</option>
+                    </select>
                   </div>
+                  <div class="reader-ai-actions">
+                    <button id="readerAiBtn" type="button" class="reader-ai-btn" title="使用本地 Ollama 生成中英双语要点摘要">✨ AI 摘要</button>
+                    <div id="readerAiTranslateGroup" class="reader-ai-split">
+                      <button id="readerAiTranslateBtn" type="button" class="reader-ai-split-main" title="用本地 AI 将全文翻译为中文（保持原文排版），可随时切回原文">AI 翻译</button>
+                      <button id="readerAiTranslateRegenBtn" type="button" class="reader-ai-split-regen hidden" title="用当前模型重新翻译全文">↻</button>
+                    </div>
+                  </div>
+                  <div id="readerAiBody" class="reader-ai-body hidden"></div>
                 </div>
-                <div id="readerAiBody" class="reader-ai-body hidden"></div>
               </div>
             </aside>
 
@@ -296,6 +314,20 @@
                     </svg>
                   </button>
                   <button id="readerLookupCloseBtn" type="button" class="reader-lookup-close reader-pane-narrow-close" title="关闭面板">✕</button>
+                  <button id="readerRightToggleBtn" type="button" class="book-info-toggle-btn reader-right-toggle-btn" title="收起词典与笔记面板" aria-expanded="true">
+                    <svg class="bi-icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="4 14 10 14 10 20"/>
+                      <polyline points="20 10 14 10 14 4"/>
+                      <line x1="14" y1="10" x2="21" y2="3"/>
+                      <line x1="3" y1="21" x2="10" y2="14"/>
+                    </svg>
+                    <svg class="bi-icon-expand hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="15 3 21 3 21 9"/>
+                      <polyline points="9 21 3 21 3 15"/>
+                      <line x1="21" y1="3" x2="14" y2="10"/>
+                      <line x1="3" y1="21" x2="10" y2="14"/>
+                    </svg>
+                  </button>
                 </div>
               </div>
               <div id="readerLookupContent" class="reader-lookup-content">

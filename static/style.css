@@ -1355,7 +1355,7 @@ html, body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 24px 64px;
+  padding: 8px 20px 64px;
   scrollbar-width: thin;
   scrollbar-color: rgba(120, 130, 150, 0.3) transparent;
 }
@@ -1562,24 +1562,57 @@ html, body {
 /* Left-Margin Article Overview & Summary Pane */
 .reader-info-pane {
   position: absolute;
-  top: 44px;
-  left: 16px;
-  width: clamp(232px, calc((100% - 760px) / 2 - 28px), 340px);
-  max-height: calc(100% - 58px);
+  top: 38px;
+  left: 8px;
+  width: clamp(220px, calc((100% - 760px) / 2 - 16px), 310px);
+  max-height: calc(100% - 46px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 15px 16px 16px;
-  border-radius: 12px;
+  gap: 7px;
+  padding: 9px 10px 10px;
+  border-radius: 10px;
   background: var(--reader-surface);
   border: 1px solid var(--reader-border);
   color: var(--reader-ink);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
   z-index: 8;
   font-family: var(--font-ui);
   scrollbar-width: thin;
   scrollbar-color: rgba(138, 152, 155, 0.28) transparent;
+  transition: width 0.16s ease, padding 0.16s ease, border-radius 0.16s ease;
+}
+.reader-info-pane.is-collapsed {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+}
+.reader-info-pane.is-collapsed .book-info-header-bar {
+  width: 100%;
+  height: 100%;
+  justify-content: center;
+  gap: 0;
+}
+.reader-info-pane.is-collapsed .book-info-top-badges,
+.reader-info-pane.is-collapsed .book-info-body {
+  display: none;
+}
+.reader-info-pane.is-collapsed .book-info-toggle-btn {
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--reader-link);
+}
+.reader-info-pane.is-collapsed .book-info-toggle-btn svg {
+  width: 14px;
+  height: 14px;
 }
 .article-reader-stage.theme-dark .reader-info-pane {
   background: #262e31;
@@ -1595,16 +1628,16 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 .reader-info-source {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  padding: 2px 8px;
-  border-radius: 5px;
+  padding: 1px 6px;
+  border-radius: 4px;
   background: var(--pub-accent);
   color: #ffffff;
 }
@@ -1614,56 +1647,56 @@ html, body {
 }
 .reader-info-date {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 10.5px;
   color: var(--reader-muted);
 }
 .reader-info-title {
   margin: 0;
-  font-size: 15.5px;
+  font-size: 14px;
   font-weight: 700;
-  line-height: 1.4;
+  line-height: 1.35;
   color: var(--reader-bold);
   word-break: break-word;
 }
 .reader-info-meta {
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 11px;
+  line-height: 1.4;
   color: var(--reader-muted);
 }
 .reader-info-summary-wrap {
-  padding-top: 10px;
+  padding-top: 7px;
   border-top: 1px solid var(--reader-border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .reader-info-label {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--reader-link);
 }
 .reader-info-summary {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.65;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--reader-ink);
   word-break: break-word;
 }
 
 /* AI Assistant (Summary & Full-Text Translation) inside Left-Margin Info Pane */
 .reader-ai-section {
-  padding-top: 10px;
+  padding-top: 7px;
   border-top: 1px solid var(--reader-border);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 .reader-ai-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 .reader-ai-head .reader-info-label {
   white-space: nowrap;
@@ -1671,15 +1704,15 @@ html, body {
 }
 .reader-ai-model-select {
   min-width: 0;
-  max-width: 156px;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: 6px;
+  max-width: 140px;
+  height: 21px;
+  padding: 0 5px;
+  border-radius: 5px;
   border: 1px solid var(--reader-border);
   background: var(--reader-quote-bg);
   color: var(--reader-muted);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   outline: none;
   cursor: pointer;
 }
@@ -1691,18 +1724,18 @@ html, body {
 .reader-ai-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 5px;
 }
 .reader-ai-btn {
   width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
+  height: 25px;
+  padding: 0 7px;
+  border-radius: 6px;
   border: 1px solid rgba(226, 196, 126, 0.36);
   background: rgba(226, 196, 126, 0.12);
   color: var(--reader-bold);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -1723,8 +1756,8 @@ html, body {
   display: flex;
   align-items: stretch;
   width: 100%;
-  height: 32px;
-  border-radius: 8px;
+  height: 25px;
+  border-radius: 6px;
   border: 1px solid rgba(226, 196, 126, 0.36);
   background: rgba(226, 196, 126, 0.12);
   overflow: hidden;
@@ -1739,7 +1772,7 @@ html, body {
   background: transparent;
   color: var(--reader-bold);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -1751,13 +1784,13 @@ html, body {
 .reader-ai-split-main {
   flex: 1;
   min-width: 0;
-  padding: 0 8px;
+  padding: 0 6px;
 }
 .reader-ai-split-regen {
-  width: 28px;
+  width: 22px;
   flex-shrink: 0;
   padding: 0;
-  font-size: 13px;
+  font-size: 11.5px;
   border-left: 1px solid rgba(226, 196, 126, 0.28);
   color: var(--reader-muted);
 }
@@ -1916,28 +1949,38 @@ html, body {
 /* Right-Margin Reader Lookup & Notes Companion Pane */
 .reader-lookup-pane {
   position: absolute;
-  top: 44px;
-  right: 16px;
-  width: clamp(256px, calc((100% - 760px) / 2 - 28px), 360px);
-  max-height: calc(100% - 58px);
+  top: 38px;
+  right: 8px;
+  width: clamp(232px, calc((100% - 760px) / 2 - 16px), 320px);
+  max-height: calc(100% - 46px);
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--reader-surface);
   border: 1px solid var(--reader-border);
   color: var(--reader-ink);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.26);
   z-index: 12;
   overflow: visible;
   font-family: var(--font-ui);
+  transition: width 0.16s ease, border-radius 0.16s ease;
 }
 .reader-right-pane .reader-lookup-header {
-  padding: 5px 8px;
+  padding: 4px 6px;
+}
+.reader-right-pane .book-icon-only {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+}
+.reader-right-pane .book-icon-only svg {
+  width: 13px;
+  height: 13px;
 }
 .reader-right-tabs {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
 .reader-right-tab.is-active {
   background: rgba(226, 196, 126, 0.16) !important;
@@ -1950,16 +1993,55 @@ html, body {
 .reader-right-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
+}
+.reader-right-pane.is-collapsed {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  overflow: hidden;
+  align-items: center;
+  justify-content: center;
+}
+.reader-right-pane.is-collapsed .reader-lookup-header {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-bottom: none;
+  justify-content: center;
+}
+.reader-right-pane.is-collapsed .reader-right-tabs,
+.reader-right-pane.is-collapsed #readerNotesExportBtn,
+.reader-right-pane.is-collapsed .reader-pane-narrow-close,
+.reader-right-pane.is-collapsed .reader-lookup-content,
+.reader-right-pane.is-collapsed .reader-notes-tab-body {
+  display: none !important;
+}
+.reader-right-pane.is-collapsed .reader-right-head-actions {
+  width: 100%;
+  height: 100%;
+  justify-content: center;
+}
+.reader-right-pane.is-collapsed .reader-right-toggle-btn {
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--reader-link);
+}
+.reader-right-pane.is-collapsed .reader-right-toggle-btn svg {
+  width: 14px;
+  height: 14px;
 }
 .reader-pane-narrow-close {
   display: none !important;
 }
 @container (max-width: 1245px) {
-  .reader-right-pane:not(.is-pop-open) {
+  .reader-right-pane:not(.is-pop-open):not(.is-collapsed) {
     display: none;
   }
-  .reader-right-pane.is-pop-open .reader-pane-narrow-close {
+  .reader-right-pane.is-pop-open:not(.is-collapsed) .reader-pane-narrow-close {
     display: inline-flex !important;
   }
 }
@@ -2018,10 +2100,10 @@ html, body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 13px 14px 15px;
+  padding: 9px 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   scrollbar-width: thin;
   scrollbar-color: rgba(138, 152, 155, 0.3) transparent;
 }
@@ -2065,22 +2147,22 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 22px;
-  padding: 0 7px;
+  height: 20px;
+  padding: 0 6px;
   border-radius: 99px;
   border: 1px solid var(--reader-border);
   background: var(--reader-quote-bg);
   color: var(--reader-ink);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
   transition: border-color 0.14s, color 0.14s, background 0.14s;
   white-space: nowrap;
 }
 .rl-speak-btn svg {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   flex-shrink: 0;
 }
 .rl-speak-btn:hover {
@@ -2384,17 +2466,17 @@ html, body {
 }
 .book-reader-stage .book-info-pane,
 .book-reader-stage .reader-lookup-pane {
-  top: 38px;
-  max-height: calc(100% - 50px);
+  top: 34px;
+  max-height: calc(100% - 42px);
 }
 
 .book-info-pane {
-  transition: width 0.18s ease, padding 0.18s ease, border-radius 0.18s ease;
+  transition: width 0.16s ease, padding 0.16s ease, border-radius 0.16s ease;
 }
 .book-info-header-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 .book-info-top-badges {
   flex: 1;
@@ -2403,14 +2485,14 @@ html, body {
 .book-info-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 .book-info-toggle-btn {
-  width: 24px;
-  height: 24px;
+  width: 21px;
+  height: 21px;
   flex-shrink: 0;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   border: 1px solid var(--reader-border);
   background: var(--reader-quote-bg);
   color: var(--reader-muted);
@@ -2421,8 +2503,8 @@ html, body {
   transition: border-color 0.14s, color 0.14s, background 0.14s;
 }
 .book-info-toggle-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   display: block;
 }
 .book-info-toggle-btn:hover {
@@ -2430,10 +2512,10 @@ html, body {
   color: var(--reader-bold);
 }
 .book-info-pane.is-collapsed {
-  width: 38px;
-  height: 38px;
+  width: 30px;
+  height: 30px;
   padding: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
   align-items: center;
   justify-content: center;
@@ -2453,30 +2535,30 @@ html, body {
   width: 100%;
   height: 100%;
   border: none;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
   color: var(--reader-link);
 }
 .book-info-pane.is-collapsed .book-info-toggle-btn svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 }
 .book-export-zh-btn {
   width: 100%;
-  margin-top: 8px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
+  margin-top: 5px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
   border: 1px solid rgba(212, 165, 116, 0.42);
   background: rgba(212, 165, 116, 0.11);
   color: var(--reader-link);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .book-export-zh-btn:hover {
@@ -2767,16 +2849,16 @@ html, body {
 /* Floating PDF Full-Text Search Panel */
 .book-search-panel {
   position: absolute;
-  top: 58px;
-  right: 18px;
-  width: min(390px, calc(100% - 36px));
-  max-height: calc(100% - 80px);
+  top: 34px;
+  right: 8px;
+  width: min(360px, calc(100% - 16px));
+  max-height: calc(100% - 42px);
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--reader-surface);
   border: 1px solid var(--reader-border);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.36);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
   z-index: 20;
   overflow: visible;
   font-family: var(--font-ui);
@@ -3373,16 +3455,16 @@ mark.book-epub-hl.is-pulse {
 /* Book Highlights & Notes List Panel */
 .book-notes-panel {
   position: absolute;
-  top: 46px;
-  right: 16px;
-  width: min(370px, calc(100% - 32px));
-  max-height: calc(100% - 64px);
+  top: 34px;
+  right: 8px;
+  width: min(340px, calc(100% - 16px));
+  max-height: calc(100% - 42px);
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--reader-surface);
   border: 1px solid var(--reader-border);
-  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.38);
   z-index: 21;
   overflow: hidden;
   font-family: var(--font-ui);
@@ -3395,39 +3477,39 @@ mark.book-epub-hl.is-pulse {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 6px;
+  padding: 6px 9px;
   border-bottom: 1px solid var(--reader-border);
   flex-shrink: 0;
 }
 .book-notes-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--reader-bold);
 }
 .book-notes-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 .book-notes-filters {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
+  gap: 5px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--reader-border);
   background: var(--reader-quote-bg);
   flex-wrap: wrap;
   flex-shrink: 0;
 }
 .book-notes-filter {
-  height: 22px;
-  padding: 0 8px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: 99px;
   border: 1px solid var(--reader-border);
   background: transparent;
   color: var(--reader-muted);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -3445,20 +3527,20 @@ mark.book-epub-hl.is-pulse {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 10px 12px;
+  padding: 6px 7px 9px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   scrollbar-width: thin;
 }
 .book-note-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px;
-  border-radius: 9px;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 8px;
   border: 1px solid var(--reader-border);
-  border-left: 3.5px solid var(--hl-yellow-solid);
+  border-left: 3px solid var(--hl-yellow-solid);
   background: var(--reader-quote-bg);
   cursor: pointer;
   transition: border-color 0.14s, background 0.14s;
