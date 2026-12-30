@@ -2954,7 +2954,7 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
             if out_json.exists():
                 try:
                     cached_d = json.loads(out_json.read_text(encoding="utf-8"))
-                    if cs != "pdf" or cached_d.get("links_v") == 3:
+                    if cs != "pdf" or cached_d.get("links_v") == 4:
                         page_data = cached_d
                 except Exception:
                     page_data = None
