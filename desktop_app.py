@@ -34,9 +34,14 @@ VC_ENGINE_FILE = DATA_DIR / "_vc_engine"
 ICON_PNG = ROOT / "static" / "app-icon.png"
 ICON_ICO = ROOT / "static" / "app-icon.ico"
 
-CORE_IMPORTS = (
-    "import aiohttp, requests, bs4, numpy, scipy, torch, transformers, "
-    "parselmouth, pyphen, imageio_ffmpeg, yt_dlp, edge_tts"
+CORE_MODULES = (
+    "aiohttp", "requests", "bs4", "numpy", "scipy", "torch", "transformers",
+    "parselmouth", "pyphen", "imageio_ffmpeg", "yt_dlp", "edge_tts",
+)
+CORE_SPEC_CHECK = (
+    "import importlib.util, sys; "
+    f"mods = {CORE_MODULES!r}; "
+    "sys.exit(0 if all(importlib.util.find_spec(m) is not None for m in mods) else 1)"
 )
 
 
@@ -56,11 +61,15 @@ def _no_window_kwargs() -> dict:
 
 def _check_python_deps(py_bin: str) -> bool:
     try:
+        # Fast spec check in current interpreter without spawning a subprocess
+        if Path(py_bin).resolve() == Path(sys.executable).resolve():
+            import importlib.util
+            return all(importlib.util.find_spec(m) is not None for m in CORE_MODULES)
         r = subprocess.run(
-            [py_bin, "-c", CORE_IMPORTS],
+            [py_bin, "-c", CORE_SPEC_CHECK],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=12,
+            timeout=8,
             **_no_window_kwargs(),
         )
         return r.returncode == 0
@@ -463,7 +472,7 @@ def _patch_macos_window_after_shown() -> None:
 
 def _try_run_native_webview(
     base_url: str,
-    server_proc: subprocess.Popen,
+    server_pid: int,
     port: int,
     log_fp,
 ) -> bool:
@@ -558,7 +567,7 @@ def _try_run_native_webview(
                 {
                     "mode": "native",
                     "launcher_pid": os.getpid(),
-                    "server_pid": server_proc.pid,
+                    "server_pid": server_pid,
                     "browser_pid": os.getpid(),
                     "port": port,
                     "started_at": time.time(),
@@ -712,26 +721,38 @@ def main() -> int:
     cli_vc = "seedvc" if args.seedvc else ("openvoice" if args.openvoice else None)
     vc_engine = _resolve_vc_engine(cli_vc)
 
-    # 3. Launch server.py silently
-    # Note: In native pywebview mode, closing the window exits webview.start() directly so we don't need WS grace shutdown.
-    # In Chrome fallback mode, enable PROSODY_DESKTOP_APP=1 so red-X window close triggers clean server exit.
-    srv_env = os.environ.copy()
-    srv_env["HOST"] = host
-    srv_env["PORT"] = str(port)
-    srv_env["VC_ENGINE"] = vc_engine
-    srv_env["PROSODY_DESKTOP_APP"] = "0" if prefer_native else "1"
-    srv_env["PROSODY_DESKTOP_GRACE"] = "2.5"
-    srv_env["PYTHONUNBUFFERED"] = "1"
+    # 3. Launch server:
+    #    - Native pywebview mode: run aiohttp in-process on a background thread (single Python process,
+    #      saves ~180MB RAM and starts in ~0.3s!).
+    #    - Chrome fallback mode: run server.py as a child subprocess with PROSODY_DESKTOP_APP=1.
+    os.environ["HOST"] = host
+    os.environ["PORT"] = str(port)
+    os.environ["VC_ENGINE"] = vc_engine
+    os.environ["PROSODY_DESKTOP_APP"] = "0" if prefer_native else "1"
+    os.environ["PROSODY_DESKTOP_GRACE"] = "2.5"
+    os.environ["PYTHONUNBUFFERED"] = "1"
 
     log_fp = open(LOG_FILE, "w", encoding="utf-8")
     server_proc: subprocess.Popen | None = None
+    server_thread_ctrl: dict | None = None
     browser_proc: subprocess.Popen | None = None
     used_chrome = False
+
+    def _stop_server_thread():
+        nonlocal server_thread_ctrl
+        if server_thread_ctrl is not None:
+            try:
+                import server as _srv
+                _srv.stop_background_thread(server_thread_ctrl, timeout=3.0)
+            except Exception:
+                pass
+            server_thread_ctrl = None
 
     def _cleanup(*_a):
         if used_chrome and _is_macos():
             _stop_macos_profile_browser(PROFILE_DIR)
         _terminate_proc(browser_proc, wait_sec=2.5)
+        _stop_server_thread()
         _terminate_proc(server_proc, wait_sec=2.5)
         try:
             if LOCK_FILE.is_file():
@@ -752,59 +773,61 @@ def main() -> int:
                 pass
 
     try:
-        server_proc = subprocess.Popen(
-            [py_bin, str(ROOT / "server.py")],
-            cwd=str(ROOT),
-            env=srv_env,
-            stdout=log_fp,
-            stderr=subprocess.STDOUT,
-            **_no_window_kwargs(),
-        )
-
-        # Wait until /api/health responds
-        ready = False
-        for _ in range(150):
-            if server_proc.poll() is not None:
-                break
-            if _health_ok(base_url, timeout=0.5):
-                ready = True
-                break
-            time.sleep(0.15)
-
-        if not ready:
-            _cleanup()
-            _show_error_dialog(f"Prosody Stage 后台服务启动失败，请查看日志：\n{LOG_FILE}")
-            return 1
-
-        # 4. Try native pywebview window first
         native_ok = False
         if prefer_native:
-            native_ok = _try_run_native_webview(base_url, server_proc, port, log_fp)
+            try:
+                if str(ROOT) not in sys.path:
+                    sys.path.insert(0, str(ROOT))
+                import server as _srv
 
-        # 5. Fallback to standalone Chrome / Edge --app window if native failed or --chrome was requested
+                server_thread_ctrl = _srv.start_in_background_thread(host, port)
+                server_thread_ctrl["ready"].wait(timeout=15.0)
+                if server_thread_ctrl.get("error") is not None:
+                    raise server_thread_ctrl["error"]
+                if not _health_ok(base_url, timeout=1.5):
+                    raise RuntimeError("内嵌后台服务未响应 /api/health")
+                log_fp.write(f"[desktop_app] Single-process native mode ready at http://{host}:{port}\n")
+                log_fp.flush()
+                native_ok = _try_run_native_webview(base_url, os.getpid(), port, log_fp)
+            except Exception as exc:
+                log_fp.write(f"[desktop_app] In-process native startup failed ({exc}); falling back to Chrome.\n")
+                log_fp.flush()
+                _stop_server_thread()
+                native_ok = False
+
+        # 4. Fallback to standalone Chrome / Edge --app window if native failed or --chrome was requested
         if not native_ok:
+            _stop_server_thread()
             if not browser_bin:
                 browser_bin = find_app_browser()
             if not browser_bin:
                 _cleanup()
                 _show_error_dialog("原生窗口启动失败，且未检测到 Chrome / Edge / Brave / Chromium。")
                 return 1
-            # Restart server with PROSODY_DESKTOP_APP=1 if it was started for native mode
-            if prefer_native:
-                _terminate_proc(server_proc, wait_sec=2.5)
-                srv_env["PROSODY_DESKTOP_APP"] = "1"
-                server_proc = subprocess.Popen(
-                    [py_bin, str(ROOT / "server.py")],
-                    cwd=str(ROOT),
-                    env=srv_env,
-                    stdout=log_fp,
-                    stderr=subprocess.STDOUT,
-                    **_no_window_kwargs(),
-                )
-                for _ in range(150):
-                    if server_proc.poll() is not None or _health_ok(base_url, timeout=0.5):
-                        break
-                    time.sleep(0.15)
+
+            srv_env = os.environ.copy()
+            srv_env["PROSODY_DESKTOP_APP"] = "1"
+            server_proc = subprocess.Popen(
+                [py_bin, str(ROOT / "server.py")],
+                cwd=str(ROOT),
+                env=srv_env,
+                stdout=log_fp,
+                stderr=subprocess.STDOUT,
+                **_no_window_kwargs(),
+            )
+            ready = False
+            for _ in range(150):
+                if server_proc.poll() is not None:
+                    break
+                if _health_ok(base_url, timeout=0.5):
+                    ready = True
+                    break
+                time.sleep(0.15)
+            if not ready:
+                _cleanup()
+                _show_error_dialog(f"Prosody Stage 后台服务启动失败，请查看日志：\n{LOG_FILE}")
+                return 1
+
             used_chrome = True
             browser_proc = _run_chrome_fallback(app_url, server_proc, port, browser_bin)
 

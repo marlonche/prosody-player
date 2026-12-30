@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import platform
 import shutil
 import subprocess
+import sys
 import threading
 import wave
 from collections import OrderedDict
@@ -49,6 +51,50 @@ def is_demucs_installed() -> bool:
     return importlib.util.find_spec("demucs") is not None
 
 
+def _detect_gpu_device_lightweight() -> str:
+    """Detect MPS/CUDA hardware without eagerly importing ~350MB PyTorch on server startup."""
+    if "torch" in sys.modules:
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                return "cuda"
+            if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                return "mps"
+            return "cpu"
+        except Exception:
+            return "cpu"
+
+    if importlib.util.find_spec("torch") is None:
+        return "cpu"
+
+    sys_name = platform.system()
+    if sys_name == "Darwin" and platform.machine() == "arm64":
+        try:
+            ver = platform.mac_ver()[0]
+            major = int(ver.split(".")[0]) if ver else 0
+            if major >= 13:
+                return "mps"
+        except Exception:
+            return "mps"
+
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi:
+        try:
+            r = subprocess.run(
+                [nvidia_smi, "-L"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            )
+            if r.returncode == 0 and "GPU " in (r.stdout or ""):
+                return "cuda"
+        except Exception:
+            pass
+    return "cpu"
+
+
 def get_vocal_capabilities() -> dict:
     """Detect whether Demucs is installed and whether GPU/MPS acceleration is available."""
     global _CAP_CACHE
@@ -56,17 +102,7 @@ def get_vocal_capabilities() -> dict:
         return dict(_CAP_CACHE)
 
     available = is_demucs_installed()
-    device = "cpu"
-    if available:
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                device = "cuda"
-            elif torch.backends.mps.is_available():
-                device = "mps"
-        except Exception:
-            available = False
+    device = _detect_gpu_device_lightweight() if available else "cpu"
 
     has_gpu = device in ("cuda", "mps")
     _CAP_CACHE = {

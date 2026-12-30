@@ -3107,20 +3107,28 @@ def create_app() -> web.Application:
     return app
 
 
-async def _run_server(host: str, port: int) -> None:
+async def _run_server(
+    host: str,
+    port: int,
+    external_shutdown: asyncio.Event | None = None,
+    install_signals: bool = True,
+) -> None:
     app = create_app()
     dstate = app["desktop_state"]
-    shutdown_event = asyncio.Event()
+    shutdown_event = external_shutdown if external_shutdown is not None else asyncio.Event()
     dstate["shutdown_event"] = shutdown_event
 
-    loop = asyncio.get_running_loop()
-    for sig_name in ("SIGINT", "SIGTERM"):
-        sig = getattr(signal, sig_name, None)
-        if sig is not None:
-            try:
-                loop.add_signal_handler(sig, shutdown_event.set)
-            except (NotImplementedError, RuntimeError):
-                pass
+    if install_signals:
+        import signal as _sig
+
+        loop = asyncio.get_running_loop()
+        for sig_name in ("SIGINT", "SIGTERM"):
+            sig = getattr(_sig, sig_name, None)
+            if sig is not None:
+                try:
+                    loop.add_signal_handler(sig, shutdown_event.set)
+                except (NotImplementedError, RuntimeError, ValueError):
+                    pass
 
     runner = web.AppRunner(app)
     await runner.setup()
@@ -3139,6 +3147,72 @@ async def _run_server(host: str, port: int) -> None:
             except Exception:
                 pass
         await runner.cleanup()
+
+
+def start_in_background_thread(host: str, port: int) -> dict:
+    """Start aiohttp server in a background daemon thread (used by single-process desktop_app.py)."""
+    ctrl: dict = {"loop": None, "shutdown_event": None, "error": None, "ready": threading.Event()}
+
+    def _runner():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        ctrl["loop"] = loop
+        ev = asyncio.Event()
+        ctrl["shutdown_event"] = ev
+
+        async def _boot():
+            app = create_app()
+            dstate = app["desktop_state"]
+            dstate["shutdown_event"] = ev
+            runner = web.AppRunner(app)
+            await runner.setup()
+            site = web.TCPSite(runner, host=host, port=port)
+            await site.start()
+            print(f"Prosody Player running at http://{host}:{port}", flush=True)
+            ctrl["ready"].set()
+            try:
+                await ev.wait()
+            finally:
+                pending = dstate.get("shutdown_handle")
+                if pending is not None:
+                    pending.cancel()
+                for ws in list(dstate["clients"]):
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
+                await runner.cleanup()
+
+        try:
+            loop.run_until_complete(_boot())
+        except Exception as exc:
+            ctrl["error"] = exc
+            ctrl["ready"].set()
+        finally:
+            try:
+                loop.close()
+            except Exception:
+                pass
+
+    th = threading.Thread(target=_runner, name="prosody-server", daemon=True)
+    ctrl["thread"] = th
+    th.start()
+    return ctrl
+
+
+def stop_background_thread(ctrl: dict | None, timeout: float = 3.0) -> None:
+    if not ctrl:
+        return
+    loop = ctrl.get("loop")
+    ev = ctrl.get("shutdown_event")
+    th = ctrl.get("thread")
+    if loop is not None and ev is not None and not loop.is_closed():
+        try:
+            loop.call_soon_threadsafe(ev.set)
+        except Exception:
+            pass
+    if th is not None and th.is_alive():
+        th.join(timeout=timeout)
 
 
 if __name__ == "__main__":
