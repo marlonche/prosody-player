@@ -7911,37 +7911,88 @@
   function renderBookPageTextLayer(slot, pageData) {
     const layer = slot.querySelector(".book-text-layer");
     if (!layer) return;
+    const words = Array.isArray(pageData && pageData.words) ? pageData.words : [];
     const lines = Array.isArray(pageData && pageData.lines) ? pageData.lines : [];
     const slotW = slot.clientWidth || 780;
     const slotH = slot.clientHeight || 1000;
     layer.innerHTML = "";
-    if (!lines.length || slotW <= 0 || slotH <= 0) return;
+    if ((!words.length && !lines.length) || slotW <= 0 || slotH <= 0) return;
 
     const ctx = getBookMeasureCtx();
     const frag = document.createDocumentFragment();
-    lines.forEach((ln) => {
-      const txt = String(ln.text || "");
-      if (!txt) return;
-      const wPx = Math.max(4, (ln.x1 - ln.x0) * slotW);
-      const hPx = Math.max(8, (ln.y1 - ln.y0) * slotH);
-      const fontSize = Math.max(7, Math.min(72, hPx * 0.88));
-      const span = document.createElement("span");
-      span.className = "book-text-line";
-      span.textContent = txt + " ";
-      span.style.left = `${(ln.x0 * 100).toFixed(3)}%`;
-      span.style.top = `${(ln.y0 * 100).toFixed(3)}%`;
-      span.style.fontSize = `${fontSize.toFixed(1)}px`;
-      span.style.height = `${hPx.toFixed(1)}px`;
-      if (ctx) {
-        ctx.font = `${fontSize.toFixed(1)}px sans-serif`;
-        const measured = ctx.measureText(txt).width;
-        if (measured > 1) {
-          const sx = clamp(wPx / measured, 0.35, 2.5);
-          span.style.transform = `scaleX(${sx.toFixed(4)})`;
+
+    if (words.length) {
+      for (let i = 0; i < words.length; i++) {
+        const w = words[i];
+        if (!Array.isArray(w) || w.length < 5) continue;
+        const [x0, y0, x1, y1, rawTxt] = w;
+        const txt = String(rawTxt || "");
+        if (!txt) continue;
+        const wPx = Math.max(2, (x1 - x0) * slotW);
+        const hPx = Math.max(6, (y1 - y0) * slotH);
+        const fontSize = Math.max(6.5, Math.min(72, hPx * 0.88));
+
+        const span = document.createElement("span");
+        span.className = "book-text-line";
+        span.textContent = txt;
+        span.style.left = `${(x0 * 100).toFixed(4)}%`;
+        span.style.top = `${(y0 * 100).toFixed(4)}%`;
+        span.style.fontSize = `${fontSize.toFixed(2)}px`;
+        span.style.height = `${hPx.toFixed(2)}px`;
+        if (ctx) {
+          ctx.font = `${fontSize.toFixed(2)}px Arial, Helvetica, sans-serif`;
+          const measured = ctx.measureText(txt).width;
+          if (measured > 0.5) {
+            const sx = clamp(wPx / measured, 0.25, 3.0);
+            span.style.transform = `scaleX(${sx.toFixed(4)})`;
+          }
+        }
+        frag.appendChild(span);
+
+        // Place an exact inter-word space span so dragging across words/lines preserves spaces
+        // and range.getClientRects() stays tightly aligned with the printed line.
+        const next = i + 1 < words.length ? words[i + 1] : null;
+        if (next && Array.isArray(next) && next.length >= 5) {
+          const [nx0, ny0, , ny1] = next;
+          const sameLine = Math.abs((y0 + y1) * 0.5 - (ny0 + ny1) * 0.5) < Math.max(y1 - y0, ny1 - ny0) * 0.65 && nx0 >= x1 - 0.002;
+          const gapW = sameLine ? Math.max(0.001, Math.min(0.05, nx0 - x1)) : 0.002;
+          const sp = document.createElement("span");
+          sp.className = "book-text-line book-text-space";
+          sp.textContent = " ";
+          sp.style.left = `${(x1 * 100).toFixed(4)}%`;
+          sp.style.top = `${(y0 * 100).toFixed(4)}%`;
+          sp.style.width = `${(gapW * 100).toFixed(4)}%`;
+          sp.style.height = `${hPx.toFixed(2)}px`;
+          sp.style.fontSize = `${fontSize.toFixed(2)}px`;
+          frag.appendChild(sp);
         }
       }
-      frag.appendChild(span);
-    });
+    } else {
+      lines.forEach((ln) => {
+        const txt = String(ln.text || "");
+        if (!txt) return;
+        const wPx = Math.max(4, (ln.x1 - ln.x0) * slotW);
+        const hPx = Math.max(8, (ln.y1 - ln.y0) * slotH);
+        const fontSize = Math.max(7, Math.min(72, hPx * 0.88));
+        const span = document.createElement("span");
+        span.className = "book-text-line";
+        span.textContent = txt + " ";
+        span.style.left = `${(ln.x0 * 100).toFixed(3)}%`;
+        span.style.top = `${(ln.y0 * 100).toFixed(3)}%`;
+        span.style.fontSize = `${fontSize.toFixed(1)}px`;
+        span.style.height = `${hPx.toFixed(1)}px`;
+        if (ctx) {
+          ctx.font = `${fontSize.toFixed(1)}px Arial, Helvetica, sans-serif`;
+          const measured = ctx.measureText(txt).width;
+          if (measured > 1) {
+            const sx = clamp(wPx / measured, 0.35, 2.5);
+            span.style.transform = `scaleX(${sx.toFixed(4)})`;
+          }
+        }
+        frag.appendChild(span);
+      });
+    }
+
     layer.appendChild(frag);
     slot.dataset.textLoaded = "1";
     renderBookPageLinksLayer(slot, pageData);

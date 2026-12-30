@@ -862,6 +862,28 @@ def _extract_pdf_page_text(file_path: Path, page_num: int) -> dict:
             if blk_lines:
                 plain_blocks.append(" ".join(blk_lines))
 
+        raw_words = page.get_text("words", sort=True) or []
+        words: list[list] = []
+        for w in raw_words:
+            if len(w) < 5:
+                continue
+            wtxt = str(w[4] or "").strip()
+            if not wtxt:
+                continue
+            wx0 = max(0.0, min(1.0, float(w[0]) / pw))
+            wy0 = max(0.0, min(1.0, float(w[1]) / ph))
+            wx1 = max(0.0, min(1.0, float(w[2]) / pw))
+            wy1 = max(0.0, min(1.0, float(w[3]) / ph))
+            if wx1 <= wx0 or wy1 <= wy0:
+                continue
+            words.append([
+                round(wx0, 5),
+                round(wy0, 5),
+                round(wx1, 5),
+                round(wy1, 5),
+                wtxt,
+            ])
+
         links = _extract_pdf_page_links(doc, page, pw, ph, lines)
 
         return {
@@ -869,8 +891,9 @@ def _extract_pdf_page_text(file_path: Path, page_num: int) -> dict:
             "width": round(pw, 1),
             "height": round(ph, 1),
             "lines": lines,
+            "words": words,
             "links": links,
-            "links_v": 3,
+            "links_v": 4,
             "plain_text": "\n\n".join(plain_blocks).strip(),
         }
     finally:
@@ -2921,7 +2944,7 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
     if out_json.exists():
         try:
             cached_d = json.loads(out_json.read_text(encoding="utf-8"))
-            if cs != "pdf" or cached_d.get("links_v") == 3:
+            if cs != "pdf" or cached_d.get("links_v") == 4:
                 page_data = cached_d
         except Exception:
             page_data = None
