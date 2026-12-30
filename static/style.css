@@ -2229,10 +2229,10 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  margin-top: 2px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--reader-muted);
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.52;
+  color: var(--reader-code);
 }
 .rl-trans-box {
   padding: 9px 11px;
@@ -2241,7 +2241,7 @@ html, body {
   border: 1px solid var(--reader-border);
   font-size: 13.5px;
   line-height: 1.62;
-  color: var(--reader-bold);
+  color: var(--reader-ink);
   word-break: break-word;
 }
 .rl-trans-box.is-ai {
