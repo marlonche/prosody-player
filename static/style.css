@@ -3039,6 +3039,11 @@ html, body {
 .book-annot-box.hl-blue   { background: var(--hl-blue); }
 .book-annot-box.hl-pink   { background: var(--hl-pink); }
 .book-annot-box.hl-purple { background: var(--hl-purple); }
+.book-annot-box.has-note.hl-yellow { border-bottom: 1.5px solid var(--hl-yellow-solid); }
+.book-annot-box.has-note.hl-green  { border-bottom: 1.5px solid var(--hl-green-solid); }
+.book-annot-box.has-note.hl-blue   { border-bottom: 1.5px solid var(--hl-blue-solid); }
+.book-annot-box.has-note.hl-pink   { border-bottom: 1.5px solid var(--hl-pink-solid); }
+.book-annot-box.has-note.hl-purple { border-bottom: 1.5px solid var(--hl-purple-solid); }
 .book-annot-box.is-pulse {
   box-shadow: 0 0 0 2px var(--reader-link), 0 0 14px rgba(226, 196, 126, 0.65);
 }

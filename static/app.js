@@ -121,7 +121,6 @@
   const bookJumpBackBtn = $("bookJumpBackBtn");
   const bookSearchToggleBtn = $("bookSearchToggleBtn");
   const bookNotesToggleBtn = $("bookNotesToggleBtn");
-  const bookNotesBadge = $("bookNotesBadge");
   const bookPrevBtn = $("bookPrevBtn");
   const bookPageInput = $("bookPageInput");
   const bookTotalLabel = $("bookTotalLabel");
@@ -7773,9 +7772,8 @@
 
   function syncBookNotesBadge() {
     const count = (state.bookAnnotations || []).length;
-    if (bookNotesBadge) {
-      bookNotesBadge.textContent = count > 99 ? "99+" : String(count);
-      bookNotesBadge.classList.toggle("hidden", count === 0);
+    if (bookNotesToggleBtn) {
+      bookNotesToggleBtn.dataset.tip = count ? `高亮与笔记 (${count})` : "高亮与笔记";
     }
     if (bookNotesTitle) {
       bookNotesTitle.textContent = count ? `高亮与笔记 (${count})` : "高亮与笔记";
@@ -7942,43 +7940,25 @@
     if (!items.length) return;
 
     const frag = document.createDocumentFragment();
-    const pinFrag = document.createDocumentFragment();
-
     items.forEach((ann) => {
       const color = ann.color || "yellow";
+      const hasNote = Boolean(ann.note && ann.note.trim());
       const isPulse = ann.id === bookAnnotPulseId;
       const rects = Array.isArray(ann.rects) ? ann.rects : [];
       rects.forEach((r) => {
         const [x0, y0, x1, y1] = r || [0, 0, 0, 0];
         if (x1 <= x0 || y1 <= y0) return;
         const box = document.createElement("div");
-        box.className = `book-annot-box hl-${color}${isPulse ? " is-pulse" : ""}`;
+        box.className = `book-annot-box hl-${color}${hasNote ? " has-note" : ""}${isPulse ? " is-pulse" : ""}`;
         box.style.left = `${(x0 * 100).toFixed(3)}%`;
         box.style.top = `${(y0 * 100).toFixed(3)}%`;
         box.style.width = `${Math.max(0.4, (x1 - x0) * 100).toFixed(3)}%`;
         box.style.height = `${Math.max(0.6, (y1 - y0) * 100).toFixed(3)}%`;
         frag.appendChild(box);
       });
-
-      if (pinLayer && ann.note && rects.length) {
-        const firstR = rects[0];
-        const pin = document.createElement("button");
-        pin.type = "button";
-        pin.className = `book-annot-note-pin hl-${color}`;
-        pin.style.left = `${Math.min(97.5, firstR[2] * 100).toFixed(3)}%`;
-        pin.style.top = `${(firstR[1] * 100).toFixed(3)}%`;
-        pin.textContent = "✎";
-        pin.title = ann.note.length > 120 ? ann.note.slice(0, 120) + "…" : ann.note;
-        pin.addEventListener("click", (e) => {
-          e.stopPropagation();
-          openBookAnnotEditorForExisting(ann, pin.getBoundingClientRect());
-        });
-        pinFrag.appendChild(pin);
-      }
     });
 
     layer.appendChild(frag);
-    if (pinLayer) pinLayer.appendChild(pinFrag);
   }
 
   function refreshAllBookPageAnnotations() {
