@@ -13434,6 +13434,7 @@
       if (colorBtn && pendingAnnotSelection) {
         const snap = pendingAnnotSelection;
         closeBookAnnotBar();
+        closeBookLookup();
         const saved = await createBookAnnotationQuick(snap, colorBtn.dataset.hlColor || "yellow", "");
         if (saved) showToast("已添加高亮标记");
         return;
@@ -13443,6 +13444,7 @@
   if (bookAnnotAddNoteBtn) {
     bookAnnotAddNoteBtn.addEventListener("click", () => {
       if (pendingAnnotSelection) {
+        closeBookLookup();
         openBookAnnotEditorForCreate(pendingAnnotSelection);
       }
     });
