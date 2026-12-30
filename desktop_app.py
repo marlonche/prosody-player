@@ -2,8 +2,10 @@
 """
 Prosody Stage — Cross-Platform Desktop App Launcher (macOS / Windows / Ubuntu)
 
-Click icon -> opens standalone frameless app window (no address bar / tabs / terminal)
-Close window (red X / Cmd+Q / Alt+F4) -> cleanly stops server.py and exits completely.
+Priority:
+  1. Native desktop window via pywebview (macOS WKWebView / Windows Edge WebView2 / Linux WebKitGTK)
+     -> Native Dock / Taskbar Prosody Stage icon, zero browser chrome/popups, instant exit on close.
+  2. Automatic fallback to standalone Chrome / Edge --app window if pywebview is unavailable.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -24,8 +27,12 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 LOCK_FILE = DATA_DIR / "_desktop_app.json"
 LOG_FILE = DATA_DIR / "_desktop_app.log"
+WINDOW_STATE_FILE = DATA_DIR / "_desktop_window.json"
+WEBVIEW_STORAGE_DIR = DATA_DIR / "_webview_storage"
 PROFILE_DIR = DATA_DIR / "_app_profile"
 VC_ENGINE_FILE = DATA_DIR / "_vc_engine"
+ICON_PNG = ROOT / "static" / "app-icon.png"
+ICON_ICO = ROOT / "static" / "app-icon.ico"
 
 CORE_IMPORTS = (
     "import aiohttp, requests, bs4, numpy, scipy, torch, transformers, "
@@ -107,6 +114,7 @@ def bootstrap_first_run() -> str | None:
         [str(venv_py), "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")],
         check=True,
     )
+    subprocess.run([str(venv_py), "-m", "pip", "install", "pywebview>=5.0"], check=False)
     if _check_python_deps(str(venv_py)):
         return str(venv_py)
     return None
@@ -303,15 +311,18 @@ def find_app_browser() -> str | None:
     return None
 
 
-def _focus_existing_window(browser_pid: int | None) -> None:
+def _focus_existing_window(target_pid: int | None, mode: str = "native") -> None:
     if _is_macos():
-        pids = _find_macos_profile_browser_pids(PROFILE_DIR)
-        target_pid = pids[0] if pids else browser_pid
-        if target_pid:
+        pid = target_pid
+        if mode == "chrome":
+            pids = _find_macos_profile_browser_pids(PROFILE_DIR)
+            if pids:
+                pid = pids[0]
+        if pid:
             try:
                 script = (
                     f'tell application "System Events" to set frontmost of '
-                    f'(first process whose unix id is {int(target_pid)}) to true'
+                    f'(first process whose unix id is {int(pid)}) to true'
                 )
                 subprocess.run(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
             except Exception:
@@ -351,10 +362,298 @@ def _show_error_dialog(msg: str) -> None:
         print(msg, file=sys.stderr)
 
 
+def _load_window_geometry() -> dict:
+    defaults = {"width": 1440, "height": 920, "x": None, "y": None}
+    if not WINDOW_STATE_FILE.is_file():
+        return defaults
+    try:
+        d = json.loads(WINDOW_STATE_FILE.read_text(encoding="utf-8"))
+        w = int(d.get("width") or 1440)
+        h = int(d.get("height") or 920)
+        x = d.get("x")
+        y = d.get("y")
+        return {
+            "width": max(900, min(3840, w)),
+            "height": max(600, min(2160, h)),
+            "x": int(x) if isinstance(x, (int, float)) else None,
+            "y": int(y) if isinstance(y, (int, float)) else None,
+        }
+    except Exception:
+        return defaults
+
+
+def _save_window_geometry(win) -> None:
+    try:
+        w = int(getattr(win, "width", 0) or 0)
+        h = int(getattr(win, "height", 0) or 0)
+        x = getattr(win, "x", None)
+        y = getattr(win, "y", None)
+        if w >= 600 and h >= 400:
+            WINDOW_STATE_FILE.write_text(
+                json.dumps({"width": w, "height": h, "x": x, "y": y}, indent=2),
+                encoding="utf-8",
+            )
+    except Exception:
+        pass
+
+
+def _configure_macos_native_webview(webview_mod) -> None:
+    """Configure macOS app name, microphone capture grant, and inline media playback for WKWebView."""
+    if not _is_macos():
+        return
+    try:
+        from Foundation import NSBundle
+
+        info = NSBundle.mainBundle().infoDictionary()
+        if info is not None:
+            info["CFBundleName"] = "Prosody Stage"
+            info["CFBundleDisplayName"] = "Prosody Stage"
+    except Exception:
+        pass
+
+    try:
+        from webview.platforms import cocoa
+
+        # Allow local microphone access (getUserMedia) inside WKWebView for Speaking Practice
+        delegate_cls = cocoa.BrowserView.BrowserDelegate
+        if not hasattr(
+            delegate_cls,
+            "webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_",
+        ):
+            def _grant_media_capture(self, webview_obj, origin, frame, media_type, decision_handler):
+                try:
+                    host = str(origin.host() or "")
+                    if host in ("127.0.0.1", "localhost", "::1"):
+                        decision_handler(1)  # WKPermissionDecisionGrant
+                    else:
+                        decision_handler(0)  # WKPermissionDecisionPrompt
+                except Exception:
+                    decision_handler(1)
+
+            setattr(
+                delegate_cls,
+                "webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_",
+                _grant_media_capture,
+            )
+    except Exception:
+        pass
+
+
+def _patch_macos_window_after_shown() -> None:
+    """Enable unrestricted audio/video playback (no autoplay block) and reinforce Dock icon on macOS."""
+    if not _is_macos():
+        return
+    try:
+        import AppKit
+        from webview.platforms import cocoa
+
+        if ICON_PNG.is_file():
+            img = AppKit.NSImage.alloc().initByReferencingFile_(str(ICON_PNG))
+            if img is not None:
+                cocoa.BrowserView.app.setApplicationIconImage_(img)
+        for inst in list(cocoa.BrowserView.instances.values()):
+            wk = getattr(inst, "webview", None)
+            if wk is not None:
+                cfg = wk.configuration()
+                if cfg is not None and hasattr(cfg, "setMediaTypesRequiringUserActionForPlayback_"):
+                    cfg.setMediaTypesRequiringUserActionForPlayback_(0)  # WKAudiovisualMediaTypeNone
+    except Exception:
+        pass
+
+
+def _try_run_native_webview(
+    base_url: str,
+    server_proc: subprocess.Popen,
+    port: int,
+    log_fp,
+) -> bool:
+    """Attempt to run Prosody Stage inside a native pywebview window. Returns False to fall back to Chrome."""
+    try:
+        import webview  # type: ignore
+    except Exception as exc:
+        log_fp.write(f"[desktop_app] pywebview unavailable ({exc}); will fall back to Chrome/Edge --app.\n")
+        log_fp.flush()
+        return False
+
+    try:
+        webview.settings["ALLOW_DOWNLOADS"] = True
+        webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+        webview.settings["SHOW_DEFAULT_MENUS"] = True
+
+        _configure_macos_native_webview(webview)
+
+        window_holder: dict = {"win": None}
+
+        class DesktopApi:
+            def save_text_file(self, filename: str, content: str) -> dict:
+                win = window_holder.get("win")
+                if win is None:
+                    return {"saved": False, "error": "窗口未就绪"}
+                safe_name = os.path.basename((filename or "notes.md").strip()) or "notes.md"
+                save_type = getattr(getattr(webview, "FileDialog", None), "SAVE", getattr(webview, "SAVE_DIALOG", 30))
+                res = win.create_file_dialog(save_type, save_filename=safe_name)
+                target = res[0] if isinstance(res, (list, tuple)) and res else (res if isinstance(res, str) else "")
+                if not target:
+                    return {"saved": False, "cancelled": True}
+                Path(target).write_text(str(content or ""), encoding="utf-8")
+                return {"saved": True, "path": str(target)}
+
+            def save_url_file(self, url_path: str, suggested_name: str = "") -> dict:
+                win = window_holder.get("win")
+                if win is None:
+                    return {"saved": False, "error": "窗口未就绪"}
+                full_url = url_path if url_path.startswith("http") else f"{base_url}{url_path}"
+                with urllib.request.urlopen(full_url, timeout=60) as resp:
+                    fname = (suggested_name or "").strip()
+                    if not fname:
+                        cd = resp.headers.get("Content-Disposition") or ""
+                        if "filename*=" in cd:
+                            raw = cd.split("filename*=", 1)[1].split(";", 1)[0].strip()
+                            if "''" in raw:
+                                fname = urllib.parse.unquote(raw.split("''", 1)[1])
+                        elif "filename=" in cd:
+                            fname = cd.split("filename=", 1)[1].split(";", 1)[0].strip().strip('"')
+                    fname = os.path.basename(fname) or "download"
+                    data = resp.read()
+
+                save_type = getattr(getattr(webview, "FileDialog", None), "SAVE", getattr(webview, "SAVE_DIALOG", 30))
+                res = win.create_file_dialog(save_type, save_filename=fname)
+                target = res[0] if isinstance(res, (list, tuple)) and res else (res if isinstance(res, str) else "")
+                if not target:
+                    return {"saved": False, "cancelled": True}
+                Path(target).write_bytes(data)
+                return {"saved": True, "path": str(target)}
+
+        geom = _load_window_geometry()
+        api = DesktopApi()
+        win = webview.create_window(
+            "Prosody Stage",
+            url=base_url,
+            js_api=api,
+            width=geom["width"],
+            height=geom["height"],
+            x=geom["x"],
+            y=geom["y"],
+            min_size=(900, 600),
+            resizable=True,
+            background_color="#1d2428",
+            text_select=True,
+            zoomable=True,
+        )
+        if win is None:
+            return False
+        window_holder["win"] = win
+
+        def _on_shown():
+            _patch_macos_window_after_shown()
+
+        def _on_closing():
+            _save_window_geometry(win)
+
+        win.events.shown += _on_shown
+        win.events.closing += _on_closing
+
+        LOCK_FILE.write_text(
+            json.dumps(
+                {
+                    "mode": "native",
+                    "launcher_pid": os.getpid(),
+                    "server_pid": server_proc.pid,
+                    "browser_pid": os.getpid(),
+                    "port": port,
+                    "started_at": time.time(),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        WEBVIEW_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+        icon_path = str(ICON_ICO if (_is_windows() and ICON_ICO.is_file()) else ICON_PNG)
+        start_kwargs: dict = {
+            "private_mode": False,
+            "storage_path": str(WEBVIEW_STORAGE_DIR),
+        }
+        if Path(icon_path).is_file():
+            start_kwargs["icon"] = icon_path
+
+        webview.start(**start_kwargs)
+        return True
+    except Exception as exc:
+        log_fp.write(f"[desktop_app] Native pywebview failed ({exc}); falling back to Chrome/Edge --app.\n")
+        log_fp.flush()
+        return False
+
+
+def _run_chrome_fallback(
+    app_url: str,
+    server_proc: subprocess.Popen,
+    port: int,
+    browser_bin: str,
+) -> subprocess.Popen | None:
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    chrome_args = [
+        f"--app={app_url}",
+        f"--user-data-dir={PROFILE_DIR}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-component-update",
+        "--disable-features=Translate,TranslateUI",
+        "--window-size=1440,920",
+    ]
+    if _is_macos():
+        browser_cmd = ["/usr/bin/open", "-n", "-W", "-a", browser_bin, "--args", *chrome_args]
+    else:
+        browser_cmd = [browser_bin, *chrome_args]
+        if not _is_windows():
+            browser_cmd.append("--class=ProsodyStage")
+
+    browser_proc = subprocess.Popen(
+        browser_cmd,
+        cwd=str(ROOT),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    LOCK_FILE.write_text(
+        json.dumps(
+            {
+                "mode": "chrome",
+                "launcher_pid": os.getpid(),
+                "server_pid": server_proc.pid,
+                "browser_pid": browser_proc.pid,
+                "port": port,
+                "started_at": time.time(),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    while True:
+        if server_proc.poll() is not None:
+            break
+        if browser_proc.poll() is not None:
+            break
+        time.sleep(0.25)
+
+    return browser_proc
+
+
+def _can_use_pywebview() -> bool:
+    try:
+        import webview  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Prosody Stage 独立桌面窗口启动器")
+    parser = argparse.ArgumentParser(description="Prosody Stage 独立桌面窗口启动器（优先原生窗口，失败自动回退 Chrome/Edge）")
     parser.add_argument("--lan", action="store_true", help="监听 0.0.0.0，允许局域网内其他设备访问")
     parser.add_argument("--port", type=int, default=int((os.environ.get("PORT") or "8765").strip()), help="服务端口（默认 8765）")
+    parser.add_argument("--chrome", action="store_true", help="强制使用 Chrome/Edge 独立窗口模式")
     parser.add_argument("--openvoice", action="store_true", help="选用并记住 OpenVoice V2 音色引擎")
     parser.add_argument("--seedvc", action="store_true", help="选用并记住 Seed-VC 音色引擎")
     args = parser.parse_args()
@@ -372,8 +671,9 @@ def main() -> int:
             old_launcher = int(info.get("launcher_pid") or 0)
             old_server = int(info.get("server_pid") or 0)
             old_browser = int(info.get("browser_pid") or 0)
+            old_mode = str(info.get("mode") or "native")
             if _is_pid_alive(old_launcher) and _is_pid_alive(old_server) and _health_ok(base_url):
-                _focus_existing_window(old_browser)
+                _focus_existing_window(old_browser or old_launcher, mode=old_mode)
                 return 0
         except Exception:
             pass
@@ -390,9 +690,18 @@ def main() -> int:
         _show_error_dialog("未能找到已安装依赖的 Python 环境，请先运行一次 start.sh / start.bat。")
         return 1
 
-    browser_bin = find_app_browser()
-    if not browser_bin:
-        _show_error_dialog("未检测到 Chrome / Edge / Brave / Chromium 浏览器，无法创建独立应用窗口。")
+    # If launched from system Python without pywebview while the ready Python has it, re-exec into ready Python
+    if not args.chrome and not _can_use_pywebview() and not _is_windows():
+        try:
+            if Path(py_bin).resolve() != Path(sys.executable).resolve():
+                os.execv(py_bin, [py_bin, str(Path(__file__).resolve()), *sys.argv[1:]])
+        except Exception:
+            pass
+
+    prefer_native = (not args.chrome) and _can_use_pywebview()
+    browser_bin = None if prefer_native else find_app_browser()
+    if not prefer_native and not browser_bin:
+        _show_error_dialog("未检测到 pywebview 或 Chrome / Edge / Brave / Chromium，无法创建独立应用窗口。")
         return 1
 
     # Stop any leftover non-app server holding this port
@@ -403,21 +712,24 @@ def main() -> int:
     cli_vc = "seedvc" if args.seedvc else ("openvoice" if args.openvoice else None)
     vc_engine = _resolve_vc_engine(cli_vc)
 
-    # 3. Launch server.py silently in desktop-app mode
+    # 3. Launch server.py silently
+    # Note: In native pywebview mode, closing the window exits webview.start() directly so we don't need WS grace shutdown.
+    # In Chrome fallback mode, enable PROSODY_DESKTOP_APP=1 so red-X window close triggers clean server exit.
     srv_env = os.environ.copy()
     srv_env["HOST"] = host
     srv_env["PORT"] = str(port)
     srv_env["VC_ENGINE"] = vc_engine
-    srv_env["PROSODY_DESKTOP_APP"] = "1"
+    srv_env["PROSODY_DESKTOP_APP"] = "0" if prefer_native else "1"
     srv_env["PROSODY_DESKTOP_GRACE"] = "2.5"
     srv_env["PYTHONUNBUFFERED"] = "1"
 
     log_fp = open(LOG_FILE, "w", encoding="utf-8")
     server_proc: subprocess.Popen | None = None
     browser_proc: subprocess.Popen | None = None
+    used_chrome = False
 
     def _cleanup(*_a):
-        if _is_macos():
+        if used_chrome and _is_macos():
             _stop_macos_profile_browser(PROFILE_DIR)
         _terminate_proc(browser_proc, wait_sec=2.5)
         _terminate_proc(server_proc, wait_sec=2.5)
@@ -464,57 +776,37 @@ def main() -> int:
             _show_error_dialog(f"Prosody Stage 后台服务启动失败，请查看日志：\n{LOG_FILE}")
             return 1
 
-        # 4. Launch standalone Chromium app window with isolated persistent profile
-        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-        chrome_args = [
-            f"--app={app_url}",
-            f"--user-data-dir={PROFILE_DIR}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-component-update",
-            "--disable-features=Translate,TranslateUI",
-            "--window-size=1440,920",
-        ]
-        if _is_macos():
-            # Launch via macOS LaunchServices (`open -n -W -a`) so Chrome runs under Google's own
-            # app identity rather than inheriting Prosody Stage's TCC responsible process.
-            browser_cmd = ["/usr/bin/open", "-n", "-W", "-a", browser_bin, "--args", *chrome_args]
-        else:
-            browser_cmd = [browser_bin, *chrome_args]
-            if not _is_windows():
-                browser_cmd.append("--class=ProsodyStage")
+        # 4. Try native pywebview window first
+        native_ok = False
+        if prefer_native:
+            native_ok = _try_run_native_webview(base_url, server_proc, port, log_fp)
 
-        browser_proc = subprocess.Popen(
-            browser_cmd,
-            cwd=str(ROOT),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        LOCK_FILE.write_text(
-            json.dumps(
-                {
-                    "launcher_pid": os.getpid(),
-                    "server_pid": server_proc.pid,
-                    "browser_pid": browser_proc.pid,
-                    "port": port,
-                    "started_at": time.time(),
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-
-        # 5. Monitor both processes:
-        #    - Red X window close -> WebSocket disconnects -> server_proc exits after 2.5s -> terminate browser_proc
-        #    - Cmd+Q / Alt+F4     -> browser_proc exits immediately -> terminate server_proc
-        while True:
-            if server_proc.poll() is not None:
-                break
-            if browser_proc.poll() is not None:
-                break
-            time.sleep(0.25)
+        # 5. Fallback to standalone Chrome / Edge --app window if native failed or --chrome was requested
+        if not native_ok:
+            if not browser_bin:
+                browser_bin = find_app_browser()
+            if not browser_bin:
+                _cleanup()
+                _show_error_dialog("原生窗口启动失败，且未检测到 Chrome / Edge / Brave / Chromium。")
+                return 1
+            # Restart server with PROSODY_DESKTOP_APP=1 if it was started for native mode
+            if prefer_native:
+                _terminate_proc(server_proc, wait_sec=2.5)
+                srv_env["PROSODY_DESKTOP_APP"] = "1"
+                server_proc = subprocess.Popen(
+                    [py_bin, str(ROOT / "server.py")],
+                    cwd=str(ROOT),
+                    env=srv_env,
+                    stdout=log_fp,
+                    stderr=subprocess.STDOUT,
+                    **_no_window_kwargs(),
+                )
+                for _ in range(150):
+                    if server_proc.poll() is not None or _health_ok(base_url, timeout=0.5):
+                        break
+                    time.sleep(0.15)
+            used_chrome = True
+            browser_proc = _run_chrome_fallback(app_url, server_proc, port, browser_bin)
 
     finally:
         _cleanup()

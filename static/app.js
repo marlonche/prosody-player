@@ -8514,7 +8514,35 @@
     bookNotesList.appendChild(frag);
   }
 
-  function exportBookNotesMarkdown() {
+  async function desktopSaveTextFile(filename, content) {
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.save_text_file === "function") {
+      try {
+        const res = await window.pywebview.api.save_text_file(filename, content);
+        if (res && res.saved) showToast(`已导出：${filename}`);
+        return true;
+      } catch (err) {
+        showToast("导出失败: " + (err && err.message ? err.message : err), true);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function desktopSaveUrlFile(urlPath, suggestedName = "") {
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.save_url_file === "function") {
+      try {
+        const res = await window.pywebview.api.save_url_file(urlPath, suggestedName);
+        if (res && res.saved) showToast("文件已保存");
+        return true;
+      } catch (err) {
+        showToast("下载失败: " + (err && err.message ? err.message : err), true);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function exportBookNotesMarkdown() {
     const bk = state.activeBook;
     const items = state.bookAnnotations || [];
     if (!bk || !items.length) {
@@ -8534,12 +8562,16 @@
       }
       lines.push("");
     });
-    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const safeTitle = (bk.title || bk.id).replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60);
+    const filename = `${safeTitle}_notes.md`;
+    const mdText = lines.join("\n");
+    if (await desktopSaveTextFile(filename, mdText)) return;
+
+    const blob = new Blob([mdText], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const safeTitle = (bk.title || bk.id).replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60);
-    a.download = `${safeTitle}_notes.md`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -10572,7 +10604,7 @@
     readerNotesList.appendChild(frag);
   }
 
-  function exportArticleNotesMarkdown() {
+  async function exportArticleNotesMarkdown() {
     const art = state.activeArticle;
     const items = state.readerAnnotations || [];
     if (!art || !items.length) {
@@ -10595,12 +10627,16 @@
       }
       lines.push("");
     });
-    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const safeTitle = (art.title || art.id).replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60);
+    const filename = `${safeTitle}_notes.md`;
+    const mdText = lines.join("\n");
+    if (await desktopSaveTextFile(filename, mdText)) return;
+
+    const blob = new Blob([mdText], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const safeTitle = (art.title || art.id).replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60);
-    a.download = `${safeTitle}_notes.md`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -14367,11 +14403,13 @@
     bookNotesExportBtn.addEventListener("click", exportBookNotesMarkdown);
   }
   if (bookNotesExportBookBtn) {
-    bookNotesExportBookBtn.addEventListener("click", () => {
+    bookNotesExportBookBtn.addEventListener("click", async () => {
       const bk = state.activeBook;
       if (!bk || !bk.translated_export_ready) return;
+      const url = `/api/books/${encodeURIComponent(bk.id)}/export-translated`;
+      if (await desktopSaveUrlFile(url)) return;
       const a = document.createElement("a");
-      a.href = `/api/books/${encodeURIComponent(bk.id)}/export-translated`;
+      a.href = url;
       a.download = "";
       document.body.appendChild(a);
       a.click();
@@ -14458,15 +14496,35 @@
     bookAiTranslateRegenBtn.addEventListener("click", () => requestBookAiTranslation(true));
   }
   if (bookExportZhBtn) {
-    bookExportZhBtn.addEventListener("click", () => {
+    bookExportZhBtn.addEventListener("click", async () => {
       const bk = state.activeBook;
       if (!bk || !bk.translated_export_ready) return;
+      const url = `/api/books/${encodeURIComponent(bk.id)}/export-translated`;
+      if (await desktopSaveUrlFile(url)) return;
       const a = document.createElement("a");
-      a.href = `/api/books/${encodeURIComponent(bk.id)}/export-translated`;
+      a.href = url;
       a.download = "";
       document.body.appendChild(a);
       a.click();
       a.remove();
+    });
+  }
+  if (downloadAudioLink) {
+    downloadAudioLink.addEventListener("click", async (e) => {
+      if (!(window.pywebview && window.pywebview.api && window.pywebview.api.save_url_file)) return;
+      const href = downloadAudioLink.getAttribute("href");
+      if (!href || href === "#") return;
+      e.preventDefault();
+      await desktopSaveUrlFile(href, downloadAudioLink.getAttribute("download") || "");
+    });
+  }
+  if (downloadTextLink) {
+    downloadTextLink.addEventListener("click", async (e) => {
+      if (!(window.pywebview && window.pywebview.api && window.pywebview.api.save_url_file)) return;
+      const href = downloadTextLink.getAttribute("href");
+      if (!href || href === "#") return;
+      e.preventDefault();
+      await desktopSaveUrlFile(href, downloadTextLink.getAttribute("download") || "");
     });
   }
   if (bookLookupCloseBtn) {
@@ -15567,6 +15625,14 @@
   if (typeof ResizeObserver !== "undefined" && stageCanvasWrap) {
     new ResizeObserver(scheduleRefit).observe(stageCanvasWrap);
   }
+
+  // Native desktop WebView reload shortcut (Cmd/Ctrl+R)
+  window.addEventListener("keydown", (e) => {
+    if (window.pywebview && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === "r" || e.key === "R")) {
+      e.preventDefault();
+      window.location.reload();
+    }
+  });
 
   // Desktop App lifecycle bridge: keep WebSocket open while window is alive so closing the window stops server.py
   let desktopAppWs = null;

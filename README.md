@@ -60,12 +60,12 @@ cd prosody-player
 
 ### 独立桌面应用模式（点击图标启动，关闭窗口即自动停服务）
 
-不想开着终端黑框或普通浏览器标签页，可一键安装桌面应用图标（复用系统自带 Chrome / Edge 独立应用窗口，零额外依赖）：
+不想开着终端黑框或普通浏览器标签页，可一键安装桌面应用图标（**优先使用原生桌面窗口** `pywebview`——macOS WKWebView / Windows Edge WebView2 / Linux WebKitGTK，自带专属 Dock/任务栏图标与原生保存弹窗；若原生组件不可用则自动回退为 Chrome / Edge 独立应用窗口）：
 
-- **macOS**：运行 `python3 install_app.py`（加 `--desktop` 可同时在桌面放一份），在 `~/Applications` 生成带独立签名的原生 **`Prosody Stage.app`**，可拖进程序坞（Dock）或通过 Spotlight 打开；点窗口左上角红叉或 `Cmd+Q` 自动停止后台服务。
+- **macOS**：运行 `python3 install_app.py`（加 `--desktop` 可同时在桌面放一份），在 `~/Applications` 生成带独立签名的原生 **`Prosody Stage.app`**，可拖进程序坞（Dock）或通过 Spotlight 打开；点窗口左上角红叉或 `Cmd+Q` 立即停止后台服务。
 - **Windows**：双击 **`install_app.bat`**（或运行 `python install_app.py`），自动在桌面创建无黑框的 **`Prosody Stage`** 快捷方式图标；关闭窗口即自动退出后台。
 - **Ubuntu / Linux**：运行 `python3 install_app.py`，在应用菜单生成 **`Prosody Stage`** 图标并可固定到侧边栏。
-- 如需局域网其他设备同时访问，安装图标时附加 `--lan`（例如 `python3 install_app.py --lan`）。
+- 如需局域网其他设备同时访问，安装图标时附加 `--lan`（例如 `python3 install_app.py --lan`）；如需强制使用 Chrome/Edge 模式，启动 `desktop_app.py` 时可加 `--chrome`。
 
 ### 共享给局域网其他设备访问（手机 / 平板 / 其他电脑）
 

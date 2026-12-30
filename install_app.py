@@ -216,9 +216,7 @@ exec "$PY" "$REPO/desktop_app.py"{extra_flag}
   <string>APPL</string>
   <key>CFBundleExecutable</key>
   <string>{exe_name}</string>
-{icon_entry}  <key>LSUIElement</key>
-  <true/>
-  <key>NSHighResolutionCapable</key>
+{icon_entry}  <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>Prosody Stage 需要麦克风权限用于口语跟读练习与个人音色采集。</string>
@@ -326,12 +324,37 @@ StartupWMClass=ProsodyStage
     print("💡 现在可在 Ubuntu 应用菜单中搜索「Prosody Stage」并固定到侧边栏。关闭窗口即自动停止服务。")
 
 
+def _ensure_pywebview() -> None:
+    """Best-effort install pywebview so desktop app uses native OS window (falls back to Chrome/Edge if skipped)."""
+    py_cands = []
+    if platform.system() == "Windows":
+        py_cands.append(ROOT / ".venv" / "Scripts" / "python.exe")
+    else:
+        py_cands.append(ROOT / ".venv" / "bin" / "python")
+    py_cands.append(Path(sys.executable))
+
+    py_bin = next((str(p) for p in py_cands if p and p.is_file()), sys.executable)
+    chk = subprocess.run([py_bin, "-c", "import webview"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if chk.returncode == 0:
+        return
+    print("正在安装原生窗口组件 pywebview（失败将自动回退为 Chrome/Edge 独立窗口）...")
+    r = subprocess.run([py_bin, "-m", "pip", "install", "-q", "pywebview>=5.0"])
+    if r.returncode == 0:
+        print("✅ pywebview 已就绪（将优先使用原生桌面窗口与专属 Dock/任务栏图标）。")
+    else:
+        print("⚠️ pywebview 安装未成功，桌面应用将自动使用 Chrome / Edge 独立窗口模式。")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="为 Prosody Stage 安装一键点击的桌面应用图标")
     parser.add_argument("--desktop", action="store_true", help="macOS 下同时在桌面生成一份 .app")
     parser.add_argument("--system", action="store_true", help="macOS 下安装到系统 /Applications 而非 ~/Applications")
     parser.add_argument("--lan", action="store_true", help="让桌面应用默认监听 0.0.0.0（允许局域网设备访问）")
+    parser.add_argument("--no-webview", action="store_true", help="跳过 pywebview 安装，直接使用 Chrome/Edge 独立窗口")
     args = parser.parse_args()
+
+    if not args.no_webview:
+        _ensure_pywebview()
 
     sys_name = platform.system()
     if sys_name == "Darwin":
