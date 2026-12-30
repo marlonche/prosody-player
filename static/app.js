@@ -92,6 +92,20 @@
   const readerLookupPane = $("readerLookupPane");
   const readerLookupContent = $("readerLookupContent");
   const readerLookupCloseBtn = $("readerLookupCloseBtn");
+  const readerRightTabDict = $("readerRightTabDict");
+  const readerRightTabNotes = $("readerRightTabNotes");
+  const readerNotesExportBtn = $("readerNotesExportBtn");
+  const readerNotesBody = $("readerNotesBody");
+  const readerNotesFilterRow = $("readerNotesFilterRow");
+  const readerNotesList = $("readerNotesList");
+  const readerAnnotBar = $("readerAnnotBar");
+  const readerAnnotAddNoteBtn = $("readerAnnotAddNoteBtn");
+  const readerAnnotEditor = $("readerAnnotEditor");
+  const readerAnnotQuote = $("readerAnnotQuote");
+  const readerAnnotTextarea = $("readerAnnotTextarea");
+  const readerAnnotSaveBtn = $("readerAnnotSaveBtn");
+  const readerAnnotDeleteBtn = $("readerAnnotDeleteBtn");
+  const readerAnnotCloseBtn = $("readerAnnotCloseBtn");
   const readerInfoSource = $("readerInfoSource");
   const readerInfoDate = $("readerInfoDate");
   const readerInfoTitle = $("readerInfoTitle");
@@ -369,6 +383,10 @@
     lastView: "audio", // "audio" | "article"
     lastArticle: null, // lightweight metadata of last opened article
     readerTheme: "dark", // "dark" (Twilight) | "light"
+    readerRightTab: "dict", // "dict" | "notes"
+    readerAnnotations: [],
+    readerNotesFilter: "all",
+    readerLastHighlightColor: "yellow",
     localEpisodes: [], // all ready episodes from /api/episodes (for YouTube & 本地 tabs)
     localFetching: false,
     sidebarPinned: false, // false = floating hover sidebar; true = pinned side-by-side
@@ -6747,26 +6765,42 @@
       if (state.articleTtsVoice) articleVoiceSelect.value = state.articleTtsVoice;
     }
     if (readerVoiceSelect) {
-      if (optsHtml) readerVoiceSelect.innerHTML = optsHtml;
+      const shortOptsHtml = (state.articleTtsVoices || [])
+        .map((v) => {
+          const shortLbl = String(v.label || v.id || "")
+            .replace(/（[^）]*）/g, "")
+            .replace(/男声|女声/g, "")
+            .replace(/\s*·\s*/g, " · ")
+            .trim();
+          return `<option value="${escapeHtml(v.id)}">${escapeHtml(shortLbl || v.label || v.id)}</option>`;
+        })
+        .join("");
+      if (shortOptsHtml) readerVoiceSelect.innerHTML = shortOptsHtml;
       if (state.articleTtsVoice) readerVoiceSelect.value = state.articleTtsVoice;
     }
   }
 
   function applyReaderTheme(theme) {
     state.readerTheme = theme === "dark" ? "dark" : "light";
+    const isDark = state.readerTheme === "dark";
     if (articleReaderStage) {
-      articleReaderStage.classList.toggle("theme-dark", state.readerTheme === "dark");
-      articleReaderStage.classList.toggle("theme-light", state.readerTheme !== "dark");
+      articleReaderStage.classList.toggle("theme-dark", isDark);
+      articleReaderStage.classList.toggle("theme-light", !isDark);
     }
     if (readerThemeBtn) {
-      readerThemeBtn.textContent = state.readerTheme === "dark" ? "☀ 浅色" : "☾ Twilight";
+      const sunIcon = readerThemeBtn.querySelector(".icon-sun");
+      const moonIcon = readerThemeBtn.querySelector(".icon-moon");
+      if (sunIcon) sunIcon.classList.toggle("hidden", !isDark);
+      if (moonIcon) moonIcon.classList.toggle("hidden", isDark);
+      const tip = isDark ? "切换浅色模式" : "切换 Twilight 暗色模式";
+      readerThemeBtn.dataset.tip = tip;
+      readerThemeBtn.setAttribute("aria-label", tip);
     }
     if (bookReaderStage) {
-      bookReaderStage.classList.toggle("theme-dark", state.readerTheme === "dark");
-      bookReaderStage.classList.toggle("theme-light", state.readerTheme !== "dark");
+      bookReaderStage.classList.toggle("theme-dark", isDark);
+      bookReaderStage.classList.toggle("theme-light", !isDark);
     }
     if (bookThemeBtn) {
-      const isDark = state.readerTheme === "dark";
       const sunIcon = bookThemeBtn.querySelector(".icon-sun");
       const moonIcon = bookThemeBtn.querySelector(".icon-moon");
       if (sunIcon) sunIcon.classList.toggle("hidden", !isDark);
@@ -6783,6 +6817,8 @@
   function hideArticleReader() {
     state.activeArticle = null;
     closeReaderLookup();
+    if (typeof closeReaderAnnotBar === "function") closeReaderAnnotBar();
+    if (typeof closeReaderAnnotEditor === "function") closeReaderAnnotEditor();
     if (articleReaderStage) articleReaderStage.classList.add("hidden");
     if (transportBar && (!bookReaderStage || bookReaderStage.classList.contains("hidden"))) {
       transportBar.classList.remove("hidden");
@@ -7968,7 +8004,7 @@
     });
   }
 
-  function wrapBlockCharRange(blockEl, startOff, endOff, ann) {
+  function wrapBlockCharRange(blockEl, startOff, endOff, ann, pulseId = bookAnnotPulseId) {
     if (!blockEl || endOff <= startOff) return false;
     const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, null);
     const segments = [];
@@ -8000,7 +8036,7 @@
         r.setStart(tn, s);
         r.setEnd(tn, e);
         const mark = document.createElement("mark");
-        mark.className = `book-epub-hl hl-${ann.color || "yellow"}${ann.note ? " has-note" : ""}${ann.id === bookAnnotPulseId ? " is-pulse" : ""}`;
+        mark.className = `book-epub-hl hl-${ann.color || "yellow"}${ann.note ? " has-note" : ""}${ann.id === pulseId ? " is-pulse" : ""}`;
         mark.dataset.annId = ann.id;
         if (ann.note) mark.title = ann.note;
         r.surroundContents(mark);
@@ -9497,12 +9533,24 @@
     }
   }
 
+  function setReaderRightTab(tab) {
+    const next = tab === "notes" ? "notes" : "dict";
+    state.readerRightTab = next;
+    if (readerRightTabDict) readerRightTabDict.classList.toggle("is-active", next === "dict");
+    if (readerRightTabNotes) readerRightTabNotes.classList.toggle("is-active", next === "notes");
+    if (readerLookupContent) readerLookupContent.classList.toggle("hidden", next !== "dict");
+    if (readerNotesBody) readerNotesBody.classList.toggle("hidden", next !== "notes");
+    if (readerNotesExportBtn) readerNotesExportBtn.classList.toggle("hidden", next !== "notes");
+    if (next === "notes") {
+      renderReaderNotesList();
+    }
+  }
+
   function closeReaderLookup() {
     readerLookupSeq++;
-    lastReaderLookupQuery = "";
     stopReaderSpeak();
-    if (readerLookupPane) readerLookupPane.classList.add("hidden");
-    if (readerLookupContent) readerLookupContent.innerHTML = "";
+    // Preserve last dictionary/translation content in Dict tab; only collapse narrow-screen pop-open overlay
+    if (readerLookupPane) readerLookupPane.classList.remove("is-pop-open");
   }
 
   function cleanDictLookupTerm(text) {
@@ -9615,6 +9663,8 @@
 
     readerLookupContent.innerHTML = parts.join("");
     readerLookupPane.classList.remove("hidden");
+    readerLookupPane.classList.add("is-pop-open");
+    setReaderRightTab("dict");
   }
 
   const READER_BLOCK_SEL = "h2, h3, h4, p, blockquote, li, figcaption";
@@ -9842,7 +9892,10 @@
     const aiTag = aiMatch ? `1:${aiMatch.model}` : "0";
 
     const cacheKey = `${dictQuery.toLowerCase()}|${queryText}|${aiTag}`;
-    if (cacheKey === lastReaderLookupQuery && !readerLookupPane.classList.contains("hidden")) {
+    if (cacheKey === lastReaderLookupQuery && readerLookupContent && readerLookupContent.querySelector(".rl-query-block")) {
+      readerLookupPane.classList.remove("hidden");
+      readerLookupPane.classList.add("is-pop-open");
+      setReaderRightTab("dict");
       return;
     }
     lastReaderLookupQuery = cacheKey;
@@ -9921,6 +9974,402 @@
     }
   }
 
+  // ------------------------------------------------------------------------
+  // Article Reader Highlights & Notes (same UX as PDF/Book reader)
+  // ------------------------------------------------------------------------
+  let readerPendingAnnot = null;
+  let readerEditingAnnotCtx = null;
+  let readerAnnotPulseId = null;
+  let readerAnnotPulseTimer = null;
+
+  function closeReaderAnnotBar() {
+    readerPendingAnnot = null;
+    if (readerAnnotBar) readerAnnotBar.classList.add("hidden");
+  }
+
+  function closeReaderAnnotEditor() {
+    readerEditingAnnotCtx = null;
+    if (readerAnnotEditor) readerAnnotEditor.classList.add("hidden");
+  }
+
+  function positionReaderFloatingBox(boxEl, anchorRect, estW, estH, preferAbove = true) {
+    if (!boxEl || !articleReaderStage || !anchorRect) return;
+    const sr = articleReaderStage.getBoundingClientRect();
+    const w = Math.min(estW, Math.max(200, sr.width - 28));
+    const centerX = (anchorRect.left + anchorRect.right) * 0.5 - sr.left;
+    const left = clamp(centerX - w * 0.5, 14, Math.max(14, sr.width - w - 14));
+
+    const relTop = anchorRect.top - sr.top;
+    const relBot = anchorRect.bottom - sr.top;
+    let top;
+    if (preferAbove && relTop >= estH + 46) {
+      top = relTop - estH - 8;
+    } else if (sr.height - relBot >= estH + 14) {
+      top = relBot + 8;
+    } else {
+      top = clamp(relTop - estH - 8, 42, Math.max(42, sr.height - estH - 12));
+    }
+    boxEl.style.left = `${Math.round(left)}px`;
+    boxEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function getReaderBlockElements() {
+    if (!readerBodyHtml) return [];
+    return Array.from(readerBodyHtml.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, figcaption"));
+  }
+
+  function captureArticleSelectionForAnnotation(sel) {
+    const art = state.activeArticle;
+    if (!art || state.readerShowTranslated || !readerBodyHtml) return null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    const range = sel.getRangeAt(0);
+    if (!readerBodyHtml.contains(range.startContainer) || !readerBodyHtml.contains(range.endContainer)) {
+      return null;
+    }
+    const anchorRect = range.getBoundingClientRect();
+    if (!anchorRect || (anchorRect.width < 2 && anchorRect.height < 2)) return null;
+
+    const blocks = getReaderBlockElements();
+    const findBlockIdx = (n) => {
+      let cur = n.nodeType === 1 ? n : n.parentElement;
+      while (cur && cur !== readerBodyHtml) {
+        const idx = blocks.indexOf(cur);
+        if (idx >= 0) return idx;
+        cur = cur.parentElement;
+      }
+      return -1;
+    };
+    const startIdx = findBlockIdx(range.startContainer);
+    const endIdx = findBlockIdx(range.endContainer);
+    if (startIdx < 0 || endIdx < 0) return null;
+    const b0 = Math.min(startIdx, endIdx);
+    const b1 = Math.max(startIdx, endIdx);
+    const startOff = getCharOffsetInElement(blocks[b0], range.startContainer, range.startOffset);
+    const endOff = getCharOffsetInElement(blocks[b1], range.endContainer, range.endOffset);
+    return {
+      block_idx: b0,
+      end_block_idx: b1,
+      start_offset: Math.max(0, startOff),
+      end_offset: Math.max(0, endOff),
+      text,
+      anchorRect,
+    };
+  }
+
+  function showReaderAnnotBarForSelection(sel) {
+    if (!readerAnnotBar) return;
+    const captured = captureArticleSelectionForAnnotation(sel);
+    if (!captured) {
+      closeReaderAnnotBar();
+      return;
+    }
+    readerPendingAnnot = captured;
+    readerAnnotBar.classList.remove("hidden");
+    positionReaderFloatingBox(readerAnnotBar, captured.anchorRect, 206, 36, true);
+  }
+
+  function renderArticleAnnotations() {
+    if (!readerBodyHtml || state.readerShowTranslated) return;
+    readerBodyHtml.querySelectorAll("mark.book-epub-hl").forEach((m) => {
+      const parent = m.parentNode;
+      if (!parent) return;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    });
+
+    const items = state.readerAnnotations || [];
+    if (!items.length) return;
+    const blocks = getReaderBlockElements();
+
+    items.forEach((ann) => {
+      const b0 = Number(ann.block_idx || 0);
+      const b1 = Number(ann.end_block_idx != null ? ann.end_block_idx : b0);
+      if (b0 < 0 || b0 >= blocks.length) return;
+      if (b0 === b1) {
+        const blk = blocks[b0];
+        let s = Number(ann.start_offset || 0);
+        let e = Number(ann.end_offset || 0);
+        const fullTxt = blk.textContent || "";
+        if (e <= s || e > fullTxt.length) {
+          const found = fullTxt.indexOf(ann.text || "");
+          if (found >= 0) {
+            s = found;
+            e = found + (ann.text || "").length;
+          }
+        }
+        wrapBlockCharRange(blk, s, e, ann, readerAnnotPulseId);
+      } else {
+        for (let bi = b0; bi <= Math.min(b1, blocks.length - 1); bi++) {
+          const blk = blocks[bi];
+          const len = (blk.textContent || "").length;
+          const s = bi === b0 ? Number(ann.start_offset || 0) : 0;
+          const e = bi === b1 ? Number(ann.end_offset || len) : len;
+          wrapBlockCharRange(blk, s, e, ann, readerAnnotPulseId);
+        }
+      }
+    });
+  }
+
+  function pulseArticleAnnotation(annId) {
+    readerAnnotPulseId = annId;
+    renderArticleAnnotations();
+    clearTimeout(readerAnnotPulseTimer);
+    readerAnnotPulseTimer = setTimeout(() => {
+      readerAnnotPulseId = null;
+      renderArticleAnnotations();
+    }, 2200);
+  }
+
+  function syncReaderAnnotEditorColors(color) {
+    if (!readerAnnotEditor) return;
+    readerAnnotEditor.querySelectorAll("[data-red-color]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.redColor === color);
+    });
+    if (readerAnnotQuote) {
+      readerAnnotQuote.className = `book-annot-quote hl-${color}`;
+    }
+  }
+
+  function openReaderAnnotEditorForCreate(pending) {
+    if (!pending || !readerAnnotEditor) return;
+    closeReaderAnnotBar();
+    const color = state.readerLastHighlightColor || "yellow";
+    readerEditingAnnotCtx = { mode: "create", ann: null, pending, color, anchorRect: pending.anchorRect };
+    syncReaderAnnotEditorColors(color);
+    if (readerAnnotQuote) readerAnnotQuote.textContent = pending.text || "";
+    if (readerAnnotTextarea) readerAnnotTextarea.value = "";
+    if (readerAnnotDeleteBtn) readerAnnotDeleteBtn.classList.add("hidden");
+    if (readerAnnotSaveBtn) readerAnnotSaveBtn.textContent = "保存高亮与笔记";
+    readerAnnotEditor.classList.remove("hidden");
+    positionReaderFloatingBox(readerAnnotEditor, pending.anchorRect, 350, 235, false);
+    if (readerAnnotTextarea) setTimeout(() => readerAnnotTextarea.focus(), 25);
+  }
+
+  function openReaderAnnotEditorForExisting(ann, anchorRect) {
+    if (!ann || !readerAnnotEditor) return;
+    closeReaderAnnotBar();
+    const color = ann.color || "yellow";
+    readerEditingAnnotCtx = { mode: "edit", ann, pending: null, color, anchorRect };
+    syncReaderAnnotEditorColors(color);
+    if (readerAnnotQuote) readerAnnotQuote.textContent = ann.text || "";
+    if (readerAnnotTextarea) readerAnnotTextarea.value = ann.note || "";
+    if (readerAnnotDeleteBtn) readerAnnotDeleteBtn.classList.remove("hidden");
+    if (readerAnnotSaveBtn) readerAnnotSaveBtn.textContent = "保存笔记";
+    readerAnnotEditor.classList.remove("hidden");
+    positionReaderFloatingBox(readerAnnotEditor, anchorRect, 350, 235, false);
+    if (readerAnnotTextarea) setTimeout(() => readerAnnotTextarea.focus(), 25);
+  }
+
+  async function loadArticleAnnotations(artId) {
+    if (!artId) return;
+    try {
+      const resp = await fetch(`/api/articles/${encodeURIComponent(artId)}/annotations`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!state.activeArticle || state.activeArticle.id !== artId) return;
+      state.readerAnnotations = Array.isArray(data.items) ? data.items : [];
+      renderArticleAnnotations();
+      renderReaderNotesList();
+    } catch (_) { }
+  }
+
+  async function createArticleAnnotationQuick(pending, color, noteText = "") {
+    const art = state.activeArticle;
+    if (!art || !pending) return null;
+    state.readerLastHighlightColor = color || "yellow";
+    try {
+      const resp = await fetch(`/api/articles/${encodeURIComponent(art.id)}/annotations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: pending.text,
+          color: state.readerLastHighlightColor,
+          note: (noteText || "").trim(),
+          block_idx: pending.block_idx,
+          end_block_idx: pending.end_block_idx,
+          start_offset: pending.start_offset,
+          end_offset: pending.end_offset,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (data.item) {
+        state.readerAnnotations = [...(state.readerAnnotations || []), data.item];
+        renderArticleAnnotations();
+        renderReaderNotesList();
+        try {
+          const s = window.getSelection();
+          if (s) s.removeAllRanges();
+        } catch (_) { }
+        return data.item;
+      }
+    } catch (err) {
+      showToast(err && err.message ? err.message : "保存高亮失败", true);
+    }
+    return null;
+  }
+
+  async function updateExistingArticleAnnotation(annId, patch) {
+    const art = state.activeArticle;
+    if (!art || !annId) return null;
+    try {
+      const resp = await fetch(`/api/articles/${encodeURIComponent(art.id)}/annotations/${encodeURIComponent(annId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (data.item) {
+        state.readerAnnotations = (state.readerAnnotations || []).map((a) => (a.id === annId ? data.item : a));
+        renderArticleAnnotations();
+        renderReaderNotesList();
+        return data.item;
+      }
+    } catch (err) {
+      showToast(err && err.message ? err.message : "更新笔记失败", true);
+    }
+    return null;
+  }
+
+  async function deleteExistingArticleAnnotation(annId) {
+    const art = state.activeArticle;
+    if (!art || !annId) return;
+    try {
+      const resp = await fetch(`/api/articles/${encodeURIComponent(art.id)}/annotations/${encodeURIComponent(annId)}`, {
+        method: "DELETE",
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      state.readerAnnotations = (state.readerAnnotations || []).filter((a) => a.id !== annId);
+      if (readerEditingAnnotCtx && readerEditingAnnotCtx.ann && readerEditingAnnotCtx.ann.id === annId) {
+        closeReaderAnnotEditor();
+      }
+      renderArticleAnnotations();
+      renderReaderNotesList();
+      showToast("已删除标注");
+    } catch (err) {
+      showToast(err && err.message ? err.message : "删除失败", true);
+    }
+  }
+
+  function jumpToArticleAnnotation(ann) {
+    if (!ann || !state.activeArticle) return;
+    if (state.readerShowTranslated) {
+      state.readerShowTranslated = false;
+      renderReaderArticleBody(false);
+    }
+    const mark = readerBodyHtml && readerBodyHtml.querySelector(`mark.book-epub-hl[data-ann-id="${ann.id}"]`);
+    if (mark) {
+      scrollReaderToMarkOrElement(mark);
+    } else {
+      const blocks = getReaderBlockElements();
+      const blk = blocks[Number(ann.block_idx || 0)];
+      if (blk) scrollReaderToMarkOrElement(blk);
+    }
+    pulseArticleAnnotation(ann.id);
+  }
+
+  function renderReaderNotesList() {
+    if (!readerNotesList) return;
+    const f = state.readerNotesFilter || "all";
+    if (readerNotesFilterRow) {
+      readerNotesFilterRow.querySelectorAll("[data-rnf]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.rnf === f);
+      });
+    }
+    const allItems = state.readerAnnotations || [];
+    if (readerRightTabNotes) {
+      readerRightTabNotes.dataset.tip = allItems.length ? `高亮与笔记 (${allItems.length})` : "高亮与笔记";
+    }
+    const items = allItems.filter((ann) => {
+      if (f === "note") return Boolean(ann.note && ann.note.trim());
+      if (f !== "all") return ann.color === f;
+      return true;
+    });
+    if (!items.length) {
+      readerNotesList.innerHTML = `<div class="reader-right-empty">${allItems.length ? "该筛选条件下暂无标注" : "选中正文任意文字即可添加彩色高亮与笔记"}</div>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    items.forEach((ann) => {
+      const card = document.createElement("div");
+      card.className = `book-note-card hl-${ann.color || "yellow"}`;
+      const locText = `第 ${(Number(ann.block_idx || 0)) + 1} 段`;
+      const quotePreview = (ann.text || "").length > 180 ? ann.text.slice(0, 180) + "…" : (ann.text || "");
+      card.innerHTML = `
+        <div class="book-note-card-top">
+          <span class="book-note-loc">${escapeHtml(locText)}</span>
+          <div class="book-note-card-btns">
+            <button type="button" class="book-note-mini-btn edit">编辑</button>
+            <button type="button" class="book-note-mini-btn del">删除</button>
+          </div>
+        </div>
+        <div class="book-note-quote">${escapeHtml(quotePreview)}</div>
+        ${ann.note ? `<div class="book-note-body">${escapeHtml(ann.note)}</div>` : ""}
+      `;
+      card.addEventListener("click", (e) => {
+        if (e.target.closest(".book-note-mini-btn")) return;
+        jumpToArticleAnnotation(ann);
+      });
+      const editBtn = card.querySelector(".book-note-mini-btn.edit");
+      if (editBtn) {
+        editBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openReaderAnnotEditorForExisting(ann, card.getBoundingClientRect());
+        });
+      }
+      const delBtn = card.querySelector(".book-note-mini-btn.del");
+      if (delBtn) {
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteExistingArticleAnnotation(ann.id);
+        });
+      }
+      frag.appendChild(card);
+    });
+    readerNotesList.innerHTML = "";
+    readerNotesList.appendChild(frag);
+  }
+
+  function exportArticleNotesMarkdown() {
+    const art = state.activeArticle;
+    const items = state.readerAnnotations || [];
+    if (!art || !items.length) {
+      showToast("当前文章还没有高亮或笔记可导出", true);
+      return;
+    }
+    const colorName = { yellow: "暖黄", green: "翠绿", blue: "天蓝", pink: "珊瑚粉", purple: "淡紫" };
+    const lines = [`# ${art.title || art.id} — 阅读高亮与笔记`, ""];
+    if (art.article_url) {
+      lines.push(`原文链接：${art.article_url}`, "");
+    }
+    items.forEach((ann, idx) => {
+      const loc = `第 ${Number(ann.block_idx || 0) + 1} 段`;
+      const cLbl = colorName[ann.color] || ann.color || "暖黄";
+      lines.push(`## ${idx + 1}. ${loc}（${cLbl}）`);
+      lines.push(`> ${ann.text || ""}`);
+      if (ann.note) {
+        lines.push("");
+        lines.push(ann.note);
+      }
+      lines.push("");
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const safeTitle = (art.title || art.id).replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60);
+    a.download = `${safeTitle}_notes.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function scheduleReaderSelectionLookup() {
     clearTimeout(readerSelDebounceTimer);
     readerSelDebounceTimer = setTimeout(() => {
@@ -9928,15 +10377,23 @@
         return;
       }
       const sel = window.getSelection();
-      if (!sel || sel.isCollapsed) return;
+      if (!sel || sel.isCollapsed) {
+        closeReaderAnnotBar();
+        return;
+      }
       const anchorNode = sel.anchorNode;
       const focusNode = sel.focusNode;
       if (!anchorNode || !focusNode) return;
       if (!articleReaderPaper.contains(anchorNode) || !articleReaderPaper.contains(focusNode)) {
+        closeReaderAnnotBar();
         return;
       }
       const text = sel.toString();
-      if (!text || !text.trim()) return;
+      if (!text || !text.trim()) {
+        closeReaderAnnotBar();
+        return;
+      }
+      showReaderAnnotBarForSelection(sel);
       lookupReaderSelection(text, sel);
     }, 30);
   }
@@ -10170,6 +10627,9 @@
     }
     if (readerBodyHtml) {
       readerBodyHtml.innerHTML = showZh ? art.ai_translation.body_html_zh : (art.body_html || "");
+      if (!showZh) {
+        renderArticleAnnotations();
+      }
     }
 
     if (preserveScroll && articleReaderScroll && scrollRatio > 0) {
@@ -10311,13 +10771,16 @@
     const hasAudio = Boolean(art.cached || art.has_audio);
     readerSynthesizeBtn.disabled = isBusy;
     readerSynthesizeBtn.classList.toggle("is-ready", !isBusy && hasAudio);
-    if (isBusy) {
-      readerSynthesizeBtn.textContent = "⏳ 正在合成与对齐…";
-    } else if (hasAudio) {
-      readerSynthesizeBtn.textContent = "▶ 进入韵律播放（已合成）";
-    } else {
-      readerSynthesizeBtn.textContent = "🔊 语音合成并韵律播放";
-    }
+    readerSynthesizeBtn.classList.toggle("is-busy", isBusy);
+    const synthIcon = readerSynthesizeBtn.querySelector(".icon-tts-synth");
+    const playIcon = readerSynthesizeBtn.querySelector(".icon-tts-play");
+    if (synthIcon) synthIcon.classList.toggle("hidden", !isBusy && hasAudio);
+    if (playIcon) playIcon.classList.toggle("hidden", isBusy || !hasAudio);
+    const tip = isBusy
+      ? "正在合成与对齐…"
+      : (hasAudio ? "进入韵律播放（已合成）" : "语音合成并韵律播放");
+    readerSynthesizeBtn.dataset.tip = tip;
+    readerSynthesizeBtn.setAttribute("aria-label", tip);
   }
 
   function buildProsodySyncAnchor(ep, curT) {
@@ -10668,6 +11131,11 @@
       recordBrowseHistory({ ...item, source: "article", kind: "article", media_type: "article" });
     }
     closeReaderLookup();
+    closeReaderAnnotBar();
+    closeReaderAnnotEditor();
+    state.readerAnnotations = [];
+    renderReaderNotesList();
+    setReaderRightTab(state.readerRightTab || "dict");
     hideBookReader();
     applyReaderTheme(state.readerTheme);
     syncArticleVoiceSelect();
@@ -10801,6 +11269,7 @@
           alignReaderToProsodyAnchor(prosodyAnchor);
         }
       }
+      loadArticleAnnotations(merged.id);
       const srcUrl = data.article_url || item.article_url || item.story_url || "";
       if (readerSourceLink) {
         readerSourceLink.href = srcUrl || "#";
@@ -13269,6 +13738,14 @@
       return;
     }
     if (e.key === "Escape") {
+      if (readerAnnotEditor && !readerAnnotEditor.classList.contains("hidden")) {
+        closeReaderAnnotEditor();
+        return;
+      }
+      if (readerAnnotBar && !readerAnnotBar.classList.contains("hidden")) {
+        closeReaderAnnotBar();
+        return;
+      }
       if (bookAnnotEditor && !bookAnnotEditor.classList.contains("hidden")) {
         closeBookAnnotEditor();
         return;
@@ -13422,6 +13899,16 @@
     if (bookAnnotEditor && !bookAnnotEditor.classList.contains("hidden")) {
       if (!bookAnnotEditor.contains(e.target) && !(e.target.closest && e.target.closest(".book-annot-note-pin, mark.book-epub-hl, .book-note-mini-btn"))) {
         closeBookAnnotEditor();
+      }
+    }
+    if (readerAnnotBar && !readerAnnotBar.classList.contains("hidden")) {
+      if (!readerAnnotBar.contains(e.target)) {
+        closeReaderAnnotBar();
+      }
+    }
+    if (readerAnnotEditor && !readerAnnotEditor.classList.contains("hidden")) {
+      if (!readerAnnotEditor.contains(e.target) && !(e.target.closest && e.target.closest("mark.book-epub-hl, .book-note-mini-btn"))) {
+        closeReaderAnnotEditor();
       }
     }
   });
@@ -13767,6 +14254,116 @@
   if (readerLookupCloseBtn) {
     readerLookupCloseBtn.addEventListener("click", () => {
       closeReaderLookup();
+    });
+  }
+
+  if (readerRightTabDict) {
+    readerRightTabDict.addEventListener("click", () => setReaderRightTab("dict"));
+  }
+  if (readerRightTabNotes) {
+    readerRightTabNotes.addEventListener("click", () => setReaderRightTab("notes"));
+  }
+  if (readerNotesExportBtn) {
+    readerNotesExportBtn.addEventListener("click", exportArticleNotesMarkdown);
+  }
+  if (readerNotesFilterRow) {
+    readerNotesFilterRow.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-rnf]");
+      if (!btn) return;
+      state.readerNotesFilter = btn.dataset.rnf || "all";
+      renderReaderNotesList();
+    });
+  }
+
+  // Article Highlights & Notes Event Bindings
+  if (readerAnnotBar) {
+    readerAnnotBar.addEventListener("mousedown", (e) => e.preventDefault());
+    readerAnnotBar.addEventListener("click", async (e) => {
+      const colorBtn = e.target.closest("[data-rhl-color]");
+      if (colorBtn && readerPendingAnnot) {
+        const snap = readerPendingAnnot;
+        closeReaderAnnotBar();
+        if (readerLookupPane) readerLookupPane.classList.remove("is-pop-open");
+        const saved = await createArticleAnnotationQuick(snap, colorBtn.dataset.rhlColor || "yellow", "");
+        if (saved) showToast("已添加高亮标记");
+        return;
+      }
+    });
+  }
+  if (readerAnnotAddNoteBtn) {
+    readerAnnotAddNoteBtn.addEventListener("click", () => {
+      if (readerPendingAnnot) {
+        if (readerLookupPane) readerLookupPane.classList.remove("is-pop-open");
+        openReaderAnnotEditorForCreate(readerPendingAnnot);
+      }
+    });
+  }
+  if (readerAnnotEditor) {
+    readerAnnotEditor.addEventListener("click", async (e) => {
+      const colorBtn = e.target.closest("[data-red-color]");
+      if (!colorBtn || !readerEditingAnnotCtx) return;
+      const newColor = colorBtn.dataset.redColor || "yellow";
+      readerEditingAnnotCtx.color = newColor;
+      state.readerLastHighlightColor = newColor;
+      syncReaderAnnotEditorColors(newColor);
+      if (readerEditingAnnotCtx.mode === "edit" && readerEditingAnnotCtx.ann) {
+        const updated = await updateExistingArticleAnnotation(readerEditingAnnotCtx.ann.id, { color: newColor });
+        if (updated) readerEditingAnnotCtx.ann = updated;
+      }
+    });
+  }
+  const commitReaderAnnotEditor = async () => {
+    if (!readerEditingAnnotCtx) return;
+    const noteVal = (readerAnnotTextarea && readerAnnotTextarea.value || "").trim();
+    const color = readerEditingAnnotCtx.color || "yellow";
+    if (readerEditingAnnotCtx.mode === "create" && readerEditingAnnotCtx.pending) {
+      const snap = readerEditingAnnotCtx.pending;
+      closeReaderAnnotEditor();
+      const created = await createArticleAnnotationQuick(snap, color, noteVal);
+      if (created) showToast(noteVal ? "已保存高亮与笔记" : "已保存高亮标记");
+    } else if (readerEditingAnnotCtx.mode === "edit" && readerEditingAnnotCtx.ann) {
+      const id = readerEditingAnnotCtx.ann.id;
+      closeReaderAnnotEditor();
+      const updated = await updateExistingArticleAnnotation(id, { color, note: noteVal });
+      if (updated) showToast("笔记已更新");
+    }
+  };
+  if (readerAnnotSaveBtn) {
+    readerAnnotSaveBtn.addEventListener("click", commitReaderAnnotEditor);
+  }
+  if (readerAnnotTextarea) {
+    readerAnnotTextarea.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        commitReaderAnnotEditor();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeReaderAnnotEditor();
+      }
+    });
+  }
+  if (readerAnnotDeleteBtn) {
+    readerAnnotDeleteBtn.addEventListener("click", () => {
+      if (readerEditingAnnotCtx && readerEditingAnnotCtx.mode === "edit" && readerEditingAnnotCtx.ann) {
+        deleteExistingArticleAnnotation(readerEditingAnnotCtx.ann.id);
+      }
+    });
+  }
+  if (readerAnnotCloseBtn) {
+    readerAnnotCloseBtn.addEventListener("click", closeReaderAnnotEditor);
+  }
+  if (readerBodyHtml) {
+    readerBodyHtml.addEventListener("click", (e) => {
+      const mark = e.target.closest && e.target.closest("mark.book-epub-hl");
+      if (!mark) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+      const annId = mark.dataset.annId;
+      const hit = (state.readerAnnotations || []).find((a) => a.id === annId);
+      if (hit) {
+        e.stopPropagation();
+        openReaderAnnotEditorForExisting(hit, mark.getBoundingClientRect());
+      }
     });
   }
 

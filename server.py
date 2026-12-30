@@ -42,15 +42,19 @@ from article_fetcher import (
     DEFAULT_TTS_VOICE,
     add_article_feed,
     cache_article_offline_assets,
+    create_article_annotation,
+    delete_article_annotation,
     delete_article_local_cache,
     fetch_article_catalog,
     fetch_article_episode,
     fetch_article_reader_content,
     generate_article_ai_summary,
     generate_article_ai_translation,
+    list_article_annotations,
     list_article_feeds,
     list_ollama_models,
     remove_article_feed,
+    update_article_annotation,
 )
 from podcast_fetcher import (
     CURATED_PODCAST_PRESETS,
@@ -1651,6 +1655,60 @@ async def handle_article_ai_translation(request: web.Request) -> web.Response:
     return web.json_response({"cached": False, "id": ep_id, "job_id": job_id})
 
 
+async def handle_list_article_annotations(request: web.Request) -> web.Response:
+    art_id = (request.match_info.get("art_id") or "").strip()
+    if not art_id or not re.match(r"^[A-Za-z0-9_\-]+$", art_id):
+        return web.json_response({"error": "无效的文章 ID"}, status=400)
+    items = await asyncio.to_thread(list_article_annotations, art_id, DATA_DIR)
+    return web.json_response({"article_id": art_id, "items": items, "count": len(items)})
+
+
+async def handle_create_article_annotation(request: web.Request) -> web.Response:
+    art_id = (request.match_info.get("art_id") or "").strip()
+    if not art_id or not re.match(r"^[A-Za-z0-9_\-]+$", art_id):
+        return web.json_response({"error": "无效的文章 ID"}, status=400)
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+    try:
+        item = await asyncio.to_thread(create_article_annotation, art_id, payload, DATA_DIR)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"保存标注失败：{exc}"}, status=500)
+    return web.json_response({"item": item})
+
+
+async def handle_update_article_annotation(request: web.Request) -> web.Response:
+    art_id = (request.match_info.get("art_id") or "").strip()
+    ann_id = (request.match_info.get("ann_id") or "").strip()
+    if not art_id or not re.match(r"^[A-Za-z0-9_\-]+$", art_id):
+        return web.json_response({"error": "无效的文章 ID"}, status=400)
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+    try:
+        item = await asyncio.to_thread(update_article_annotation, art_id, ann_id, payload, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except Exception as exc:
+        return web.json_response({"error": f"更新标注失败：{exc}"}, status=500)
+    return web.json_response({"item": item})
+
+
+async def handle_delete_article_annotation(request: web.Request) -> web.Response:
+    art_id = (request.match_info.get("art_id") or "").strip()
+    ann_id = (request.match_info.get("ann_id") or "").strip()
+    if not art_id or not re.match(r"^[A-Za-z0-9_\-]+$", art_id):
+        return web.json_response({"error": "无效的文章 ID"}, status=400)
+    deleted = await asyncio.to_thread(delete_article_annotation, art_id, ann_id, DATA_DIR)
+    if not deleted:
+        return web.json_response({"error": "未找到该标注"}, status=404)
+    return web.json_response({"deleted": True, "id": ann_id})
+
+
 async def handle_import_article(request: web.Request) -> web.Response:
     try:
         payload = await request.json()
@@ -2788,6 +2846,10 @@ def create_app() -> web.Application:
     app.router.add_get("/api/articles/assets/{art_id}/{filename}", handle_get_article_asset)
     app.router.add_post("/api/articles/summary", handle_article_ai_summary)
     app.router.add_post("/api/articles/translate", handle_article_ai_translation)
+    app.router.add_get("/api/articles/{art_id}/annotations", handle_list_article_annotations)
+    app.router.add_post("/api/articles/{art_id}/annotations", handle_create_article_annotation)
+    app.router.add_patch("/api/articles/{art_id}/annotations/{ann_id}", handle_update_article_annotation)
+    app.router.add_delete("/api/articles/{art_id}/annotations/{ann_id}", handle_delete_article_annotation)
     app.router.add_get("/api/favorites", handle_list_favorites)
     app.router.add_post("/api/favorites", handle_add_favorite)
     app.router.add_delete("/api/favorites/{ep_id}", handle_delete_favorite)

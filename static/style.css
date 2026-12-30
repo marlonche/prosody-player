@@ -1225,14 +1225,14 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 10px 18px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  padding: 3px 12px;
   background: var(--reader-toolbar-bg);
   border-bottom: 1px solid var(--reader-border);
   backdrop-filter: blur(12px);
   flex-shrink: 0;
-  z-index: 5;
+  z-index: 26;
 }
 .reader-toolbar-left {
   display: flex;
@@ -1244,12 +1244,12 @@ html, body {
 .reader-toolbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 2px;
+  flex-wrap: nowrap;
   flex-shrink: 0;
 }
 .reader-toolbar-title {
-  font-size: 14px;
+  font-size: 12.5px;
   font-weight: 650;
   color: var(--reader-bold);
   white-space: nowrap;
@@ -1258,15 +1258,49 @@ html, body {
 }
 
 .reader-voice-select {
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 8px;
+  height: 22px;
+  max-width: 118px;
+  padding: 0 5px;
+  border-radius: 5px;
   border: 1px solid var(--reader-border);
   background: var(--reader-surface);
-  color: var(--reader-ink);
-  font-size: 12px;
+  color: var(--reader-muted);
+  font-size: 11px;
   cursor: pointer;
   outline: none;
+}
+.reader-tts-icon-btn {
+  color: var(--reader-link) !important;
+}
+.reader-tts-icon-btn.is-ready {
+  color: #52e59f !important;
+  background: rgba(82, 229, 159, 0.14) !important;
+}
+.reader-tts-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.article-reader-stage .book-icon-only {
+  width: 24px;
+  height: 24px;
+  padding: 0 !important;
+  justify-content: center;
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--reader-muted);
+}
+.article-reader-stage .book-icon-only svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.article-reader-stage .book-icon-only:hover:not(:disabled) {
+  background: var(--reader-quote-bg) !important;
+  color: var(--reader-bold);
+}
+.article-reader-stage .book-icon-only:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 .reader-tts-btn {
   display: inline-flex;
@@ -1321,7 +1355,7 @@ html, body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px 24px 64px;
+  padding: 12px 24px 64px;
   scrollbar-width: thin;
   scrollbar-color: rgba(120, 130, 150, 0.3) transparent;
 }
@@ -1528,10 +1562,10 @@ html, body {
 /* Left-Margin Article Overview & Summary Pane */
 .reader-info-pane {
   position: absolute;
-  top: 64px;
+  top: 44px;
   left: 16px;
   width: clamp(232px, calc((100% - 760px) / 2 - 28px), 340px);
-  max-height: calc(100% - 82px);
+  max-height: calc(100% - 58px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1879,13 +1913,13 @@ html, body {
   color: #de7c4c;
 }
 
-/* Right-Margin Reader Lookup Pane (ECDICT + Google Translate) */
+/* Right-Margin Reader Lookup & Notes Companion Pane */
 .reader-lookup-pane {
   position: absolute;
-  top: 64px;
+  top: 44px;
   right: 16px;
   width: clamp(256px, calc((100% - 760px) / 2 - 28px), 360px);
-  max-height: calc(100% - 82px);
+  max-height: calc(100% - 58px);
   display: flex;
   flex-direction: column;
   border-radius: 12px;
@@ -1894,8 +1928,54 @@ html, body {
   color: var(--reader-ink);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.28);
   z-index: 12;
-  overflow: hidden;
+  overflow: visible;
   font-family: var(--font-ui);
+}
+.reader-right-pane .reader-lookup-header {
+  padding: 5px 8px;
+}
+.reader-right-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.reader-right-tab.is-active {
+  background: rgba(226, 196, 126, 0.16) !important;
+  color: var(--reader-link) !important;
+}
+.article-reader-stage.theme-light .reader-right-tab.is-active {
+  background: rgba(11, 87, 208, 0.12) !important;
+  color: #0b57d0 !important;
+}
+.reader-right-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.reader-pane-narrow-close {
+  display: none !important;
+}
+@container (max-width: 1245px) {
+  .reader-right-pane:not(.is-pop-open) {
+    display: none;
+  }
+  .reader-right-pane.is-pop-open .reader-pane-narrow-close {
+    display: inline-flex !important;
+  }
+}
+.reader-right-empty {
+  padding: 18px 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--reader-muted);
+  text-align: center;
+}
+.reader-notes-tab-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .article-reader-stage.theme-dark .reader-lookup-pane {
   background: #262e31;
@@ -2996,7 +3076,8 @@ html, body {
   color: #ffffff;
 }
 
-/* Highlight Color Tokens (Twilight Dark & Light) */
+/* Highlight Color Tokens (shared across Article Reader & Book Reader) */
+.article-reader-stage,
 .book-reader-stage {
   --hl-yellow: rgba(235, 198, 72, 0.34);
   --hl-green: rgba(128, 205, 118, 0.34);
@@ -3009,6 +3090,7 @@ html, body {
   --hl-pink-solid: #e8849a;
   --hl-purple-solid: #c29ef0;
 }
+.article-reader-stage.theme-light,
 .book-reader-stage.theme-light {
   --hl-yellow: rgba(250, 204, 21, 0.38);
   --hl-green: rgba(74, 222, 128, 0.34);

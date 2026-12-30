@@ -1313,6 +1313,128 @@ def _reader_cache_path(data_dir: Path, art_id: str) -> Path:
     return d / f"{art_id}.json"
 
 
+# ---------------------------------------------------------------------------
+# Article Highlights & Notes Persistence (`data/_article_pages/<art_id>_annotations.json`)
+# ---------------------------------------------------------------------------
+
+_ARTICLE_ANNOT_COLORS = ("yellow", "green", "blue", "pink", "purple")
+_ARTICLE_ANNOT_LOCK = threading.Lock()
+
+
+def _article_annotations_path(data_dir: Path, art_id: str) -> Path:
+    d = data_dir / "_article_pages"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{art_id}_annotations.json"
+
+
+def _read_article_annotations_unlocked(data_dir: Path, art_id: str) -> list[dict]:
+    p = _article_annotations_path(data_dir, art_id)
+    if not p.exists():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        items = raw.get("items", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        return [it for it in items if isinstance(it, dict) and it.get("id")]
+    except Exception:
+        return []
+
+
+def _write_article_annotations_unlocked(data_dir: Path, art_id: str, items: list[dict]) -> None:
+    p = _article_annotations_path(data_dir, art_id)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"items": items}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+
+
+def _sort_article_annotations(items: list[dict]) -> list[dict]:
+    return sorted(
+        items,
+        key=lambda it: (
+            int(it.get("block_idx") or 0),
+            int(it.get("start_offset") or 0),
+            float(it.get("created_at") or 0),
+        ),
+    )
+
+
+def list_article_annotations(art_id: str, data_dir: Path) -> list[dict]:
+    art_id = (art_id or "").strip()
+    if not art_id:
+        return []
+    with _ARTICLE_ANNOT_LOCK:
+        items = _read_article_annotations_unlocked(data_dir, art_id)
+    return _sort_article_annotations(items)
+
+
+def create_article_annotation(art_id: str, payload: dict, data_dir: Path) -> dict:
+    art_id = (art_id or "").strip()
+    if not art_id:
+        raise ValueError("缺少文章 ID")
+    text = re.sub(r"\s+", " ", str(payload.get("text") or "")).strip()
+    if not text:
+        raise ValueError("高亮文本不能为空")
+    if len(text) > 2000:
+        text = text[:2000].rstrip()
+
+    color = str(payload.get("color") or "yellow").strip().lower()
+    if color not in _ARTICLE_ANNOT_COLORS:
+        color = "yellow"
+
+    note = str(payload.get("note") or "").strip()[:8000]
+    block_idx = max(0, int(payload.get("block_idx") or 0))
+    end_block_idx = max(block_idx, int(payload.get("end_block_idx") if payload.get("end_block_idx") is not None else block_idx))
+    start_offset = max(0, int(payload.get("start_offset") or 0))
+    end_offset = max(0, int(payload.get("end_offset") or 0))
+
+    now = time.time()
+    ann_id = f"aann-{int(now * 1000)}-{hashlib.sha1(f'{art_id}|{now}|{text[:40]}'.encode('utf-8')).hexdigest()[:6]}"
+    item = {
+        "id": ann_id,
+        "text": text,
+        "color": color,
+        "note": note,
+        "block_idx": block_idx,
+        "end_block_idx": end_block_idx,
+        "start_offset": start_offset,
+        "end_offset": end_offset,
+        "created_at": now,
+        "updated_at": now,
+    }
+    with _ARTICLE_ANNOT_LOCK:
+        items = _read_article_annotations_unlocked(data_dir, art_id)
+        items.append(item)
+        items = _sort_article_annotations(items)
+        _write_article_annotations_unlocked(data_dir, art_id, items)
+    return item
+
+
+def update_article_annotation(art_id: str, ann_id: str, payload: dict, data_dir: Path) -> dict:
+    with _ARTICLE_ANNOT_LOCK:
+        items = _read_article_annotations_unlocked(data_dir, art_id)
+        target = next((it for it in items if it.get("id") == ann_id), None)
+        if target is None:
+            raise FileNotFoundError("未找到该标注")
+        if "color" in payload and payload["color"] is not None:
+            c = str(payload["color"]).strip().lower()
+            if c in _ARTICLE_ANNOT_COLORS:
+                target["color"] = c
+        if "note" in payload and payload["note"] is not None:
+            target["note"] = str(payload["note"]).strip()[:8000]
+        target["updated_at"] = time.time()
+        _write_article_annotations_unlocked(data_dir, art_id, items)
+        return dict(target)
+
+
+def delete_article_annotation(art_id: str, ann_id: str, data_dir: Path) -> bool:
+    with _ARTICLE_ANNOT_LOCK:
+        items = _read_article_annotations_unlocked(data_dir, art_id)
+        new_items = [it for it in items if it.get("id") != ann_id]
+        if len(new_items) == len(items):
+            return False
+        _write_article_annotations_unlocked(data_dir, art_id, new_items)
+    return True
+
+
 def _reader_assets_dir(data_dir: Path, art_id: str) -> Path:
     d = data_dir / "_article_pages" / f"{art_id}_assets"
     d.mkdir(parents=True, exist_ok=True)

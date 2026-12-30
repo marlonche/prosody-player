@@ -175,20 +175,47 @@
               <div class="reader-toolbar-left">
                 <span id="readerToolbarTitle" class="reader-toolbar-title"></span>
               </div>
-              <div class="reader-toolbar-right">
+              <div class="reader-toolbar-right book-minimal-toolbar">
                 <select id="readerVoiceSelect" class="reader-voice-select" title="选择朗读合成音色">
-                  <option value="en-US-AndrewMultilingualNeural">美音 · Andrew</option>
-                  <option value="en-US-AvaMultilingualNeural">美音 · Ava</option>
-                  <option value="en-GB-SoniaNeural">英音 · Sonia</option>
-                  <option value="en-GB-RyanNeural">英音 · Ryan</option>
+                  <option value="en-US-AndrewMultilingualNeural">美 · Andrew</option>
+                  <option value="en-US-AvaMultilingualNeural">美 · Ava</option>
+                  <option value="en-GB-SoniaNeural">英 · Sonia</option>
+                  <option value="en-GB-RyanNeural">英 · Ryan</option>
                 </select>
-                <button id="readerSynthesizeBtn" type="button" class="reader-tts-btn" title="点击才开始调用神经语音合成并进入韵律播放">
-                  🔊 语音合成并韵律播放
+                <button id="readerSynthesizeBtn" type="button" class="reader-icon-btn book-icon-only reader-tts-icon-btn" data-tip="语音合成并韵律播放" aria-label="语音合成并韵律播放">
+                  <svg class="icon-tts-synth" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+                  </svg>
+                  <svg class="icon-tts-play hidden" viewBox="0 0 24 24" fill="currentColor">
+                    <polygon points="6 4 20 12 6 20 6 4"/>
+                  </svg>
                 </button>
-                <button id="readerThemeBtn" type="button" class="reader-icon-btn" title="切换 Twilight / 浅色纸面阅读风格">
-                  ☀ 浅色
+                <span class="book-toolbar-sep" aria-hidden="true"></span>
+                <button id="readerThemeBtn" type="button" class="reader-icon-btn book-icon-only" data-tip="切换浅色模式" aria-label="切换浅色或暗色模式">
+                  <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="4"/>
+                    <line x1="12" y1="2" x2="12" y2="5"/>
+                    <line x1="12" y1="19" x2="12" y2="22"/>
+                    <line x1="4.93" y1="4.93" x2="7.05" y2="7.05"/>
+                    <line x1="16.95" y1="16.95" x2="19.07" y2="19.07"/>
+                    <line x1="2" y1="12" x2="5" y2="12"/>
+                    <line x1="19" y1="12" x2="22" y2="12"/>
+                    <line x1="4.93" y1="19.07" x2="7.05" y2="16.95"/>
+                    <line x1="16.95" y1="7.05" x2="19.07" y2="4.93"/>
+                  </svg>
+                  <svg class="icon-moon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+                  </svg>
                 </button>
-                <a id="readerSourceLink" class="reader-icon-btn" target="_blank" rel="noopener noreferrer">原网页 ↗</a>
+                <a id="readerSourceLink" class="reader-icon-btn book-icon-only tip-right" target="_blank" rel="noopener noreferrer" data-tip="打开原网页" aria-label="打开原网页">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                    <polyline points="15 3 21 3 21 9"/>
+                    <line x1="10" y1="14" x2="21" y2="3"/>
+                  </svg>
+                </a>
               </div>
             </div>
 
@@ -241,14 +268,92 @@
               </div>
             </aside>
 
-            <!-- Right-margin Dictionary & Google Translate Companion Pane -->
-            <aside id="readerLookupPane" class="reader-lookup-pane hidden" aria-label="词典释义与 Google 翻译">
+            <!-- Right-margin Tabbed Companion Pane: Dictionary/Translate + Highlights/Notes -->
+            <aside id="readerLookupPane" class="reader-lookup-pane reader-right-pane" aria-label="词典翻译与高亮笔记">
               <div class="reader-lookup-header">
-                <span class="reader-lookup-title">词典与翻译</span>
-                <button id="readerLookupCloseBtn" type="button" class="reader-lookup-close" title="关闭面板">✕</button>
+                <div class="reader-right-tabs" role="tablist" aria-label="右侧辅助功能">
+                  <button id="readerRightTabDict" type="button" class="reader-icon-btn book-icon-only reader-right-tab is-active" data-rtab="dict" data-tip="词典与翻译" aria-label="词典与翻译">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+                      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+                      <line x1="9" y1="8" x2="16" y2="8"/>
+                      <line x1="9" y1="12" x2="14" y2="12"/>
+                    </svg>
+                  </button>
+                  <button id="readerRightTabNotes" type="button" class="reader-icon-btn book-icon-only reader-right-tab" data-rtab="notes" data-tip="高亮与笔记" aria-label="高亮与笔记">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 20h9"/>
+                      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                    </svg>
+                  </button>
+                </div>
+                <div class="reader-right-head-actions">
+                  <button id="readerNotesExportBtn" type="button" class="reader-icon-btn book-icon-only tip-right hidden" data-tip="导出 Markdown 笔记" aria-label="导出 Markdown 笔记">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="7 10 12 15 17 10"/>
+                      <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                  </button>
+                  <button id="readerLookupCloseBtn" type="button" class="reader-lookup-close reader-pane-narrow-close" title="关闭面板">✕</button>
+                </div>
               </div>
-              <div id="readerLookupContent" class="reader-lookup-content"></div>
+              <div id="readerLookupContent" class="reader-lookup-content">
+                <div class="reader-right-empty">双击或划选正文单词或句子，在此查看词典解释与翻译。</div>
+              </div>
+              <div id="readerNotesBody" class="reader-notes-tab-body hidden">
+                <div id="readerNotesFilterRow" class="book-notes-filters">
+                  <button type="button" class="book-notes-filter is-active" data-rnf="all">全部</button>
+                  <button type="button" class="book-notes-filter" data-rnf="note">仅笔记</button>
+                  <button type="button" class="book-color-dot c-yellow" data-rnf="yellow" title="暖黄"></button>
+                  <button type="button" class="book-color-dot c-green" data-rnf="green" title="翠绿"></button>
+                  <button type="button" class="book-color-dot c-blue" data-rnf="blue" title="天蓝"></button>
+                  <button type="button" class="book-color-dot c-pink" data-rnf="pink" title="珊瑚粉"></button>
+                  <button type="button" class="book-color-dot c-purple" data-rnf="purple" title="淡紫"></button>
+                </div>
+                <div id="readerNotesList" class="book-notes-list"></div>
+              </div>
             </aside>
+
+            <!-- Floating Article Selection Highlight Bar (5 colors + Add Note) -->
+            <div id="readerAnnotBar" class="book-annot-bar hidden" role="toolbar" aria-label="高亮与笔记工具">
+              <button type="button" class="book-color-dot c-yellow" data-rhl-color="yellow" title="暖黄高亮"></button>
+              <button type="button" class="book-color-dot c-green" data-rhl-color="green" title="翠绿高亮"></button>
+              <button type="button" class="book-color-dot c-blue" data-rhl-color="blue" title="天蓝高亮"></button>
+              <button type="button" class="book-color-dot c-pink" data-rhl-color="pink" title="珊瑚粉高亮"></button>
+              <button type="button" class="book-color-dot c-purple" data-rhl-color="purple" title="淡紫高亮"></button>
+              <span class="book-annot-sep" aria-hidden="true"></span>
+              <button id="readerAnnotAddNoteBtn" type="button" class="book-annot-note-btn" title="高亮并写笔记">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9"/>
+                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                </svg>
+                <span>笔记</span>
+              </button>
+            </div>
+
+            <!-- Floating Article Annotation Editor Popover -->
+            <div id="readerAnnotEditor" class="book-annot-editor hidden" role="dialog" aria-label="编辑高亮与笔记">
+              <div class="book-annot-ed-head">
+                <div class="book-annot-ed-colors">
+                  <button type="button" class="book-color-dot c-yellow" data-red-color="yellow" title="暖黄"></button>
+                  <button type="button" class="book-color-dot c-green" data-red-color="green" title="翠绿"></button>
+                  <button type="button" class="book-color-dot c-blue" data-red-color="blue" title="天蓝"></button>
+                  <button type="button" class="book-color-dot c-pink" data-red-color="pink" title="珊瑚粉"></button>
+                  <button type="button" class="book-color-dot c-purple" data-red-color="purple" title="淡紫"></button>
+                </div>
+                <div class="book-annot-ed-tools">
+                  <button id="readerAnnotDeleteBtn" type="button" class="book-annot-ed-del" title="删除标注">删除</button>
+                  <button id="readerAnnotCloseBtn" type="button" class="book-link-pop-btn" title="关闭 (Esc)">✕</button>
+                </div>
+              </div>
+              <div id="readerAnnotQuote" class="book-annot-quote"></div>
+              <textarea id="readerAnnotTextarea" class="book-annot-textarea" rows="3" placeholder="输入笔记（Cmd/Ctrl + Enter 保存）…"></textarea>
+              <div class="book-annot-ed-foot">
+                <span class="book-annot-hint">Cmd/Ctrl + Enter 保存</span>
+                <button id="readerAnnotSaveBtn" type="button" class="book-annot-save-btn">保存笔记</button>
+              </div>
+            </div>
           </section>
 
           <!-- Local Book Reader Stage (PDF / DjVu / EPUB) -->
