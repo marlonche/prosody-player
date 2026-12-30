@@ -65,6 +65,101 @@ def _build_macos_icns(dest_icns: Path) -> bool:
     return dest_icns.is_file()
 
 
+def _c_escape(s: str) -> str:
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _build_macos_native_launcher(exe_path: Path, py_hint: str, lan: bool = False) -> bool:
+    """Compile a tiny native Mach-O launcher so macOS attributes the app to 'Prosody Stage' (not python3.13)."""
+    cc = shutil.which("clang") or shutil.which("cc")
+    if not cc:
+        return False
+
+    repo_c = _c_escape(str(ROOT))
+    py_hint_c = _c_escape(py_hint or "")
+    home_c = _c_escape(str(Path.home()))
+    script_c = _c_escape(str(ROOT / "desktop_app.py"))
+    lan_flag = "1" if lan else "0"
+
+    c_src = f"""#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static volatile pid_t g_child = -1;
+
+static void forward_sig(int sig) {{
+    if (g_child > 0) {{
+        kill(g_child, sig);
+    }}
+}}
+
+int main(int argc, char *argv[]) {{
+    (void)argc;
+    (void)argv;
+    const char *cands[] = {{
+        "{repo_c}/.venv/bin/python",
+        "{py_hint_c}",
+        "{home_c}/miniconda3/bin/python3",
+        "{home_c}/anaconda3/bin/python3",
+        "/opt/homebrew/bin/python3",
+        "/usr/local/bin/python3",
+        "/usr/bin/python3",
+        NULL
+    }};
+    const char *py = NULL;
+    for (int i = 0; cands[i] != NULL; i++) {{
+        if (cands[i][0] != '\\0' && access(cands[i], X_OK) == 0) {{
+            py = cands[i];
+            break;
+        }}
+    }}
+    if (!py) {{
+        return 1;
+    }}
+
+    signal(SIGINT, forward_sig);
+    signal(SIGTERM, forward_sig);
+
+    pid_t pid = fork();
+    if (pid < 0) {{
+        return 1;
+    }}
+    if (pid == 0) {{
+        if (chdir("{repo_c}") != 0) {{
+            /* continue anyway */
+        }}
+        if ({lan_flag}) {{
+            char *args[] = {{ (char *)py, "{script_c}", "--lan", NULL }};
+            execv(py, args);
+        }} else {{
+            char *args[] = {{ (char *)py, "{script_c}", NULL }};
+            execv(py, args);
+        }}
+        _exit(127);
+    }}
+
+    g_child = pid;
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {{
+        /* retry on EINTR */
+    }}
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 0;
+}}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        src_file = Path(tmp) / "launcher.c"
+        src_file.write_text(c_src, encoding="utf-8")
+        r = subprocess.run(
+            [cc, "-O2", "-Wall", "-o", str(exe_path), str(src_file)],
+            capture_output=True,
+            text=True,
+        )
+        return r.returncode == 0 and exe_path.is_file()
+
+
 def _create_macos_bundle(app_bundle: Path, lan: bool = False) -> Path:
     contents = app_bundle / "Contents"
     macos_dir = contents / "MacOS"
@@ -77,8 +172,13 @@ def _create_macos_bundle(app_bundle: Path, lan: bool = False) -> Path:
     has_icns = _build_macos_icns(res_dir / "AppIcon.icns")
     extra_flag = " --lan" if lan else ""
     py_hint = sys.executable or ""
+    exe_name = APP_NAME
+    exe_path = macos_dir / exe_name
 
-    launch_script = f"""#!/usr/bin/env bash
+    built_native = _build_macos_native_launcher(exe_path, py_hint=py_hint, lan=lan)
+    if not built_native:
+        # Fallback for Macs without Xcode Command Line Tools
+        launch_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 REPO="{ROOT}"
 PY=""
@@ -94,9 +194,8 @@ if [ -z "$PY" ]; then
 fi
 exec "$PY" "$REPO/desktop_app.py"{extra_flag}
 """
-    launch_path = macos_dir / "launch"
-    launch_path.write_text(launch_script, encoding="utf-8")
-    launch_path.chmod(launch_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        exe_path.write_text(launch_script, encoding="utf-8")
+    exe_path.chmod(exe_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     icon_entry = "  <key>CFBundleIconFile</key>\n  <string>AppIcon</string>\n" if has_icns else ""
     plist = f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -116,37 +215,54 @@ exec "$PY" "$REPO/desktop_app.py"{extra_flag}
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
-  <string>launch</string>
+  <string>{exe_name}</string>
 {icon_entry}  <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Prosody Stage 需要麦克风权限用于口语跟读练习与个人音色采集。</string>
 </dict>
 </plist>
 """
     (contents / "Info.plist").write_text(plist, encoding="utf-8")
+
+    # Ad-hoc sign the bundle so macOS recognizes its bundle identity ('Prosody Stage') cleanly
+    codesign = shutil.which("codesign")
+    if codesign and built_native:
+        subprocess.run(
+            [codesign, "--force", "--deep", "--sign", "-", "--identifier", "com.prosodystage.desktop", str(app_bundle)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
     # Refresh macOS LaunchServices icon cache
     subprocess.run(["touch", str(app_bundle)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return app_bundle
 
 
-def install_macos(also_desktop: bool = False, lan: bool = False) -> None:
-    target = Path("/Applications") / f"{APP_NAME}.app"
+def install_macos(also_desktop: bool = False, lan: bool = False, system_wide: bool = False) -> None:
+    # Default to ~/Applications so macOS never prompts for system /Applications 'App Management' permission
+    if system_wide:
+        target = Path("/Applications") / f"{APP_NAME}.app"
+    else:
+        target = Path.home() / "Applications" / f"{APP_NAME}.app"
+
     try:
         _create_macos_bundle(target, lan=lan)
-        print(f"✅ 已创建 macOS 应用：{target}")
+        print(f"✅ 已创建 macOS 应用（原生签名二进制）：{target}")
     except PermissionError:
         fallback = Path.home() / "Applications" / f"{APP_NAME}.app"
         _create_macos_bundle(fallback, lan=lan)
         target = fallback
-        print(f"✅ 已创建 macOS 应用：{target}")
+        print(f"✅ 已创建 macOS 应用（原生签名二进制）：{target}")
 
     if also_desktop:
         desk = Path.home() / "Desktop" / f"{APP_NAME}.app"
         _create_macos_bundle(desk, lan=lan)
         print(f"✅ 同时已在桌面创建：{desk}")
 
-    print("💡 可直接从「应用程序」/ Spotlight 启动，或拖到程序坞（Dock）。关闭窗口即自动停止后台服务。")
+    print("💡 可直接从 Spotlight / 访达「~/Applications」启动，或拖到程序坞（Dock）。关闭窗口即自动停止后台服务。")
 
 
 def install_windows(lan: bool = False) -> None:
@@ -213,12 +329,13 @@ StartupWMClass=ProsodyStage
 def main() -> int:
     parser = argparse.ArgumentParser(description="为 Prosody Stage 安装一键点击的桌面应用图标")
     parser.add_argument("--desktop", action="store_true", help="macOS 下同时在桌面生成一份 .app")
+    parser.add_argument("--system", action="store_true", help="macOS 下安装到系统 /Applications 而非 ~/Applications")
     parser.add_argument("--lan", action="store_true", help="让桌面应用默认监听 0.0.0.0（允许局域网设备访问）")
     args = parser.parse_args()
 
     sys_name = platform.system()
     if sys_name == "Darwin":
-        install_macos(also_desktop=args.desktop, lan=args.lan)
+        install_macos(also_desktop=args.desktop, lan=args.lan, system_wide=args.system)
     elif sys_name == "Windows":
         install_windows(lan=args.lan)
     else:

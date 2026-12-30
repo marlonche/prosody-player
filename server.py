@@ -2879,15 +2879,15 @@ async def handle_desktop_ws(request: web.Request) -> web.WebSocketResponse:
     ws = web.WebSocketResponse(heartbeat=15.0)
     await ws.prepare(request)
 
-    app = request.app
-    clients = app["desktop_ws_clients"]
+    dstate = request.app["desktop_state"]
+    clients = dstate["clients"]
     clients.add(ws)
-    app["desktop_ws_seen"] = True
+    dstate["seen"] = True
 
-    pending = app.get("desktop_shutdown_handle")
+    pending = dstate.get("shutdown_handle")
     if pending is not None:
         pending.cancel()
-        app["desktop_shutdown_handle"] = None
+        dstate["shutdown_handle"] = None
 
     try:
         async for msg in ws:
@@ -2895,18 +2895,18 @@ async def handle_desktop_ws(request: web.Request) -> web.WebSocketResponse:
                 await ws.send_str("pong")
     finally:
         clients.discard(ws)
-        if os.environ.get("PROSODY_DESKTOP_APP") == "1" and not clients and app.get("desktop_ws_seen"):
+        if os.environ.get("PROSODY_DESKTOP_APP") == "1" and not clients and dstate.get("seen"):
             grace = float(os.environ.get("PROSODY_DESKTOP_GRACE") or "2.5")
             loop = asyncio.get_running_loop()
 
             def _trigger_shutdown():
-                app["desktop_shutdown_handle"] = None
-                if not app["desktop_ws_clients"]:
-                    ev = app.get("desktop_shutdown_event")
+                dstate["shutdown_handle"] = None
+                if not dstate["clients"]:
+                    ev = dstate.get("shutdown_event")
                     if ev is not None:
                         ev.set()
 
-            app["desktop_shutdown_handle"] = loop.call_later(grace, _trigger_shutdown)
+            dstate["shutdown_handle"] = loop.call_later(grace, _trigger_shutdown)
 
     return ws
 
@@ -2926,10 +2926,12 @@ def create_app() -> web.Application:
         client_max_size=512 * 1024 * 1024,
         middlewares=[no_cache_ui_middleware],
     )
-    app["desktop_ws_clients"] = set()
-    app["desktop_ws_seen"] = False
-    app["desktop_shutdown_handle"] = None
-    app["desktop_shutdown_event"] = None
+    app["desktop_state"] = {
+        "clients": set(),
+        "seen": False,
+        "shutdown_handle": None,
+        "shutdown_event": None,
+    }
 
     app.router.add_get("/", handle_index)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
@@ -3013,8 +3015,9 @@ def create_app() -> web.Application:
 
 async def _run_server(host: str, port: int) -> None:
     app = create_app()
+    dstate = app["desktop_state"]
     shutdown_event = asyncio.Event()
-    app["desktop_shutdown_event"] = shutdown_event
+    dstate["shutdown_event"] = shutdown_event
 
     loop = asyncio.get_running_loop()
     for sig_name in ("SIGINT", "SIGTERM"):
@@ -3033,10 +3036,10 @@ async def _run_server(host: str, port: int) -> None:
     try:
         await shutdown_event.wait()
     finally:
-        pending = app.get("desktop_shutdown_handle")
+        pending = dstate.get("shutdown_handle")
         if pending is not None:
             pending.cancel()
-        for ws in list(app["desktop_ws_clients"]):
+        for ws in list(dstate["clients"]):
             try:
                 await ws.close()
             except Exception:
