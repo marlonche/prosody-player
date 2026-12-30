@@ -10176,6 +10176,31 @@
     } catch (_) { }
   }
 
+  function buildActiveArticleMetaPayload(art) {
+    if (!art) return null;
+    return {
+      title: art.title || "",
+      program: art.program || "",
+      program_tag: art.program_tag || art.program || art.group || "",
+      group: art.group || "",
+      feed_id: art.feed_id || "",
+      date: art.date || "",
+      article_url: art.article_url || art.story_url || "",
+      story_url: art.story_url || art.article_url || "",
+      summary: art.summary || "",
+    };
+  }
+
+  function syncAutoFavoriteFromAnnotResponse(data) {
+    if (!data || !data.favorite_item || !data.favorite_item.id) return false;
+    const fav = data.favorite_item;
+    const wasNew = Boolean(data.auto_favorited || !state.favoriteIds.has(fav.id));
+    state.favoriteIds.add(fav.id);
+    state.favorites = [fav, ...state.favorites.filter((x) => x && x.id !== fav.id)];
+    renderCatalogSidebar();
+    return wasNew;
+  }
+
   async function createArticleAnnotationQuick(pending, color, noteText = "") {
     const art = state.activeArticle;
     if (!art || !pending) return null;
@@ -10192,11 +10217,13 @@
           end_block_idx: pending.end_block_idx,
           start_offset: pending.start_offset,
           end_offset: pending.end_offset,
+          article: buildActiveArticleMetaPayload(art),
         }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       if (data.item) {
+        const autoFav = syncAutoFavoriteFromAnnotResponse(data);
         state.readerAnnotations = [...(state.readerAnnotations || []), data.item];
         renderArticleAnnotations();
         renderReaderNotesList();
@@ -10204,7 +10231,7 @@
           const s = window.getSelection();
           if (s) s.removeAllRanges();
         } catch (_) { }
-        return data.item;
+        return { item: data.item, autoFavorited: autoFav };
       }
     } catch (err) {
       showToast(err && err.message ? err.message : "保存高亮失败", true);
@@ -10219,11 +10246,12 @@
       const resp = await fetch(`/api/articles/${encodeURIComponent(art.id)}/annotations/${encodeURIComponent(annId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
+        body: JSON.stringify({ ...patch, article: buildActiveArticleMetaPayload(art) }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       if (data.item) {
+        syncAutoFavoriteFromAnnotResponse(data);
         state.readerAnnotations = (state.readerAnnotations || []).map((a) => (a.id === annId ? data.item : a));
         renderArticleAnnotations();
         renderReaderNotesList();
@@ -14285,7 +14313,9 @@
         closeReaderAnnotBar();
         if (readerLookupPane) readerLookupPane.classList.remove("is-pop-open");
         const saved = await createArticleAnnotationQuick(snap, colorBtn.dataset.rhlColor || "yellow", "");
-        if (saved) showToast("已添加高亮标记");
+        if (saved) {
+          showToast(saved.autoFavorited ? "已添加高亮，并自动离线保存与收藏" : "已添加高亮标记");
+        }
         return;
       }
     });
@@ -14320,7 +14350,10 @@
       const snap = readerEditingAnnotCtx.pending;
       closeReaderAnnotEditor();
       const created = await createArticleAnnotationQuick(snap, color, noteVal);
-      if (created) showToast(noteVal ? "已保存高亮与笔记" : "已保存高亮标记");
+      if (created) {
+        const baseMsg = noteVal ? "已保存高亮与笔记" : "已保存高亮标记";
+        showToast(created.autoFavorited ? `${baseMsg}，并自动离线保存与收藏` : baseMsg);
+      }
     } else if (readerEditingAnnotCtx.mode === "edit" && readerEditingAnnotCtx.ann) {
       const id = readerEditingAnnotCtx.ann.id;
       closeReaderAnnotEditor();

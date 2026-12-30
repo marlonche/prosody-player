@@ -1663,6 +1663,60 @@ async def handle_list_article_annotations(request: web.Request) -> web.Response:
     return web.json_response({"article_id": art_id, "items": items, "count": len(items)})
 
 
+def _ensure_article_favorited_offline(art_id: str, article_meta: dict | None = None) -> tuple[dict | None, bool]:
+    """Ensure an annotated article is saved locally (with offline assets) and added to Favorites."""
+    meta = article_meta if isinstance(article_meta, dict) else {}
+    existing_favs = _read_favorites()
+    existing_entry = next((it for it in existing_favs if it.get("id") == art_id), None)
+
+    cache_file = DATA_DIR / "_article_pages" / f"{art_id}.json"
+    cached_page: dict = {}
+    if cache_file.exists():
+        try:
+            cached_page = json.loads(cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            cached_page = {}
+
+    article_spec = {
+        "id": art_id,
+        "title": cached_page.get("title") or meta.get("title") or (existing_entry or {}).get("title") or art_id,
+        "program": cached_page.get("program") or meta.get("program") or (existing_entry or {}).get("program") or "",
+        "program_tag": meta.get("program_tag") or cached_page.get("program") or cached_page.get("group") or meta.get("group") or "文章",
+        "group": cached_page.get("group") or meta.get("group") or (existing_entry or {}).get("group") or "",
+        "feed_id": meta.get("feed_id") or (existing_entry or {}).get("feed_id") or "",
+        "date": cached_page.get("date") or meta.get("date") or (existing_entry or {}).get("date") or "",
+        "article_url": cached_page.get("article_url") or meta.get("article_url") or meta.get("story_url") or (existing_entry or {}).get("article_url") or "",
+        "story_url": cached_page.get("article_url") or meta.get("story_url") or meta.get("article_url") or (existing_entry or {}).get("story_url") or "",
+        "summary": cached_page.get("summary") or meta.get("summary") or (existing_entry or {}).get("summary") or "",
+    }
+
+    was_new = existing_entry is None
+    if was_new:
+        fav_base = _normalize_favorite_entry({
+            **article_spec,
+            "kind": "article",
+            "source": "article",
+            "media_type": "article",
+            "saved_at": time.time(),
+        })
+        saved = _upsert_favorite(fav_base)
+    else:
+        saved = existing_entry
+
+    # Cache full reader HTML + inline/hero images locally in background so annotation stays instant
+    if not cached_page.get("offline_assets_cached"):
+        def _bg_cache():
+            try:
+                cache_article_offline_assets(article_spec, DATA_DIR)
+            except Exception:
+                pass
+        threading.Thread(target=_bg_cache, daemon=True).start()
+
+    local_eps = _list_local_episodes()
+    ready_map = {e["id"]: e for e in local_eps if e.get("ready")}
+    return _enrich_favorite_item(saved, ready_map), was_new
+
+
 async def handle_create_article_annotation(request: web.Request) -> web.Response:
     art_id = (request.match_info.get("art_id") or "").strip()
     if not art_id or not re.match(r"^[A-Za-z0-9_\-]+$", art_id):
@@ -1677,7 +1731,14 @@ async def handle_create_article_annotation(request: web.Request) -> web.Response
         return web.json_response({"error": str(exc)}, status=400)
     except Exception as exc:
         return web.json_response({"error": f"保存标注失败：{exc}"}, status=500)
-    return web.json_response({"item": item})
+    fav_item, auto_fav = await asyncio.to_thread(
+        _ensure_article_favorited_offline, art_id, payload.get("article")
+    )
+    return web.json_response({
+        "item": item,
+        "favorite_item": fav_item,
+        "auto_favorited": auto_fav,
+    })
 
 
 async def handle_update_article_annotation(request: web.Request) -> web.Response:
@@ -1695,7 +1756,14 @@ async def handle_update_article_annotation(request: web.Request) -> web.Response
         return web.json_response({"error": str(exc)}, status=404)
     except Exception as exc:
         return web.json_response({"error": f"更新标注失败：{exc}"}, status=500)
-    return web.json_response({"item": item})
+    fav_item, auto_fav = await asyncio.to_thread(
+        _ensure_article_favorited_offline, art_id, payload.get("article")
+    )
+    return web.json_response({
+        "item": item,
+        "favorite_item": fav_item,
+        "auto_favorited": auto_fav,
+    })
 
 
 async def handle_delete_article_annotation(request: web.Request) -> web.Response:
