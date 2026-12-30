@@ -349,9 +349,8 @@
     bookFullscreen: false,
     bookInfoCollapsed: false,
     bookInfoManualOverride: null, // null | "collapsed" | "expanded"
-    bookAiSummaryLoadingKey: "",
-    bookAiTranslateLoadingKey: "",
-    bookAiTranslateProgress: 0,
+    bookAiSummaryLoadingKeys: new Set(),
+    bookAiTranslateJobs: new Map(), // `${bookId}:${unitKey}` -> { progress, message }
     bookSearchQuery: "",
     bookSearchCase: false,
     bookSearchWholeWord: false,
@@ -378,9 +377,8 @@
     articleTtsVoice: "en-US-AndrewMultilingualNeural",
     aiSummaryModel: "gemma4:12b-agent",
     aiSummaryModels: [],
-    aiSummaryLoadingId: null,
-    aiTranslateLoadingId: null,
-    aiTranslateProgress: 0,
+    aiSummaryLoadingIds: new Set(),
+    aiTranslateJobs: new Map(), // artId -> { progress, message }
     readerShowTranslated: false,
     activeArticle: null, // currently open article item in Reader View
     lastView: "audio", // "audio" | "article" | "book"
@@ -397,7 +395,7 @@
     localFetching: false,
     sidebarPinned: false, // false = floating hover sidebar; true = pinned side-by-side
     sidebarHoverOpen: false,
-    loadingEpisodeId: null,
+    loadingEpisodeIds: new Set(),
     episode: null, // full prosody.json
     speakerColors: new Map(),
     displayMode: "2", // "1" | "2" | "scroll" | "dictation"
@@ -433,7 +431,7 @@
     twoLine: null,              // { topIdx, bottomIdx, topSlot, bottomSlot, activeSlot, styleKey }
     rafId: null,
     isScrubbing: false,
-    activeJobId: null,
+    activeImportJobs: new Map(), // jobId -> { epId, originSource, title, message, progress, autoPlay }
     ytFallbackToAudio: false,
     ytSize: "md",               // "sm" | "md" | "lg" | "hide"
     cleanWordBgm: false,        // on-demand single-word BGM removal (defaults OFF)
@@ -6327,7 +6325,7 @@
   }
 
   function pollFavoriteJob(jobId, epId, title) {
-    const ownsBanner = !state.activeJobId;
+    const ownsBanner = state.activeImportJobs.size === 0;
     if (ownsBanner) {
       showJobProgress(`正在后台下载并收藏「${title}」…`, 0.04);
     }
@@ -6336,12 +6334,12 @@
         const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const job = await resp.json();
-        if (!state.activeJobId) {
+        if (state.activeImportJobs.size === 0) {
           showJobProgress(job.message || `正在收藏「${title}」…`, job.progress || 0);
         }
         if (job.status === "done") {
           state.favoritesSavingIds.delete(epId);
-          if (!state.activeJobId) setTimeout(hideJobProgress, 600);
+          if (state.activeImportJobs.size === 0) setTimeout(hideJobProgress, 600);
           const foundNpr = state.catalog.find((x) => x.id === epId);
           const foundPod = state.podcastItems.find((x) => x.id === epId);
           const foundArt = state.articleItems.find((x) => x.id === epId);
@@ -6355,7 +6353,7 @@
         }
         if (job.status === "error") {
           state.favoritesSavingIds.delete(epId);
-          if (!state.activeJobId) hideJobProgress();
+          if (state.activeImportJobs.size === 0) hideJobProgress();
           renderCatalogSidebar();
           showToast(job.error || `收藏「${title}」失败`, true);
           return;
@@ -6363,7 +6361,7 @@
         setTimeout(tick, 500);
       } catch (err) {
         state.favoritesSavingIds.delete(epId);
-        if (!state.activeJobId) hideJobProgress();
+        if (state.activeImportJobs.size === 0) hideJobProgress();
         renderCatalogSidebar();
         showToast("收藏进度查询失败: " + err.message, true);
       }
@@ -6748,6 +6746,7 @@
     if (refreshOnSelect) {
       restoreCategoryContent(source);
     }
+    if (typeof syncImportJobsBanner === "function") syncImportJobsBanner();
     renderCatalogSidebar();
     if (persist) saveSettings();
   }
@@ -7272,7 +7271,7 @@
     const bk = state.activeBook;
     const uKey = currentBookUnitKey();
     const fullKey = bk ? `${bk.id}:${uKey}` : "";
-    const isBusy = Boolean(fullKey && state.bookAiSummaryLoadingKey === fullKey);
+    const isBusy = Boolean(fullKey && state.bookAiSummaryLoadingKeys.has(fullKey));
     const { ai_summary: summaryObj } = getCurrentBookUnitAiState();
 
     if (isBusy) {
@@ -7337,7 +7336,8 @@
     const bk = state.activeBook;
     const uKey = currentBookUnitKey();
     const fullKey = bk ? `${bk.id}:${uKey}` : "";
-    const isBusy = Boolean(fullKey && state.bookAiTranslateLoadingKey === fullKey);
+    const activeJob = fullKey ? state.bookAiTranslateJobs.get(fullKey) : null;
+    const isBusy = Boolean(activeJob);
     const { ai_translation: tr } = getCurrentBookUnitAiState();
     const hasTrans = Boolean(
       (tr && (tr.body_html_zh || tr.in_place_pdf))
@@ -7347,10 +7347,11 @@
     const isEpub = isChapterBook(bk);
 
     if (isBusy) {
-      const pct = Math.round(clamp(state.bookAiTranslateProgress || 0, 0, 1) * 100);
+      const pct = Math.round(clamp((activeJob && activeJob.progress) || 0, 0, 1) * 100);
       bookAiTranslateBtn.disabled = true;
       if (bookAiTranslateGroup) bookAiTranslateGroup.classList.remove("is-translated");
       bookAiTranslateBtn.textContent = pct >= 5 ? `⏳ ${pct}%` : "⏳ 翻译中…";
+      if (activeJob && activeJob.message) bookAiTranslateBtn.title = activeJob.message;
       if (bookAiTranslateRegenBtn) {
         bookAiTranslateRegenBtn.classList.add("hidden");
         bookAiTranslateRegenBtn.disabled = true;
@@ -7430,10 +7431,14 @@
     if (!bk) return;
     const uKey = currentBookUnitKey();
     const fullKey = `${bk.id}:${uKey}`;
-    if (state.bookAiSummaryLoadingKey === fullKey) return;
+    if (state.bookAiSummaryLoadingKeys.has(fullKey)) return;
 
+    const bkTitle = (bk.title || bk.id).slice(0, 28);
+    const unitLabel = isChapterBook(bk)
+      ? `第 ${parseInt(uKey.slice(3), 10) + 1} 章`
+      : `第 ${parseInt(uKey.slice(2), 10)} 页`;
     const model = (bookAiModelSelect && bookAiModelSelect.value) || state.aiSummaryModel || "gemma4:12b-agent";
-    state.bookAiSummaryLoadingKey = fullKey;
+    state.bookAiSummaryLoadingKeys.add(fullKey);
     renderBookAiSummary("");
 
     try {
@@ -7454,14 +7459,25 @@
         prev.ai_summary = data.ai_summary || null;
         state.bookPageTextCache.set(key, prev);
       }
-      if (state.bookAiSummaryLoadingKey === fullKey) state.bookAiSummaryLoadingKey = "";
-      if (state.activeBook && state.activeBook.id === bk.id && currentBookUnitKey() === uKey) {
+      state.bookAiSummaryLoadingKeys.delete(fullKey);
+      const isStillViewing = Boolean(
+        state.activeBook &&
+        state.activeBook.id === bk.id &&
+        currentBookUnitKey() === uKey &&
+        bookReaderStage &&
+        !bookReaderStage.classList.contains("hidden")
+      );
+      if (isStillViewing) {
         renderBookAiSummary("");
+      } else {
+        showToast(`「${bkTitle}」${unitLabel} AI 摘要已完成，切回书籍即可查看`);
       }
     } catch (err) {
-      if (state.bookAiSummaryLoadingKey === fullKey) state.bookAiSummaryLoadingKey = "";
+      state.bookAiSummaryLoadingKeys.delete(fullKey);
       if (state.activeBook && state.activeBook.id === bk.id && currentBookUnitKey() === uKey) {
         renderBookAiSummary(err && err.message ? err.message : "AI 摘要生成失败");
+      } else {
+        showToast(`「${bkTitle}」${unitLabel} AI 摘要失败：${err && err.message ? err.message : err}`, true);
       }
     }
   }
@@ -7471,7 +7487,12 @@
     if (!bk) return;
     const uKey = currentBookUnitKey();
     const fullKey = `${bk.id}:${uKey}`;
-    if (state.bookAiTranslateLoadingKey === fullKey) return;
+    if (state.bookAiTranslateJobs.has(fullKey)) return;
+
+    const bkTitle = (bk.title || bk.id).slice(0, 28);
+    const unitLabel = isChapterBook(bk)
+      ? `第 ${parseInt(uKey.slice(3), 10) + 1} 章`
+      : `第 ${parseInt(uKey.slice(2), 10)} 页`;
 
     const { ai_translation: existing } = getCurrentBookUnitAiState();
     const hasExisting = Boolean(
@@ -7492,19 +7513,28 @@
     }
 
     const model = (bookAiModelSelect && bookAiModelSelect.value) || state.aiSummaryModel || "gemma4:12b-agent";
-    state.bookAiTranslateLoadingKey = fullKey;
-    state.bookAiTranslateProgress = 0.02;
+    state.bookAiTranslateJobs.set(fullKey, { progress: 0.02, message: "正在准备 AI 翻译…" });
     syncBookTranslateButton();
 
     const saveResult = (tr) => {
+      const liveBk = (state.activeBook && state.activeBook.id === bk.id) ? state.activeBook : bk;
       if (tr && typeof tr === "object") {
-        if (tr.translated_export_ready) bk.translated_export_ready = true;
-        if (tr.translated_export_ext) bk.translated_export_ext = tr.translated_export_ext;
-        if (Array.isArray(tr.translated_units)) bk.translated_units = tr.translated_units;
+        if (tr.translated_export_ready) {
+          bk.translated_export_ready = true;
+          liveBk.translated_export_ready = true;
+        }
+        if (tr.translated_export_ext) {
+          bk.translated_export_ext = tr.translated_export_ext;
+          liveBk.translated_export_ext = tr.translated_export_ext;
+        }
+        if (Array.isArray(tr.translated_units)) {
+          bk.translated_units = tr.translated_units;
+          liveBk.translated_units = tr.translated_units;
+        }
       }
       const unitMap = tr && tr.unit_translations && typeof tr.unit_translations === "object" ? tr.unit_translations : null;
       if (isChapterBook(bk)) {
-        if (state.bookChapterData) {
+        if (state.activeBook && state.activeBook.id === bk.id && state.bookChapterData) {
           const curChKey = `ch-${state.bookChapterData.chapter_idx}`;
           if (unitMap && unitMap[curChKey]) {
             state.bookChapterData.ai_translation = unitMap[curChKey];
@@ -7534,6 +7564,7 @@
         }
         if (isInPlacePdfBook(bk)) {
           bk._zhVer = (bk._zhVer || 0) + 1;
+          liveBk._zhVer = (liveBk._zhVer || 0) + 1;
         }
       }
       updateBookExportButton();
@@ -7550,10 +7581,7 @@
 
       if (data.cached && data.ai_translation) {
         saveResult(data.ai_translation);
-        if (state.bookAiTranslateLoadingKey === fullKey) {
-          state.bookAiTranslateLoadingKey = "";
-          state.bookAiTranslateProgress = 0;
-        }
+        state.bookAiTranslateJobs.delete(fullKey);
         if (state.activeBook && state.activeBook.id === bk.id && currentBookUnitKey() === uKey) {
           state.bookShowTranslated = true;
           applyBookTranslatedView();
@@ -7569,23 +7597,30 @@
           const jr = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
           if (!jr.ok) throw new Error(`HTTP ${jr.status}`);
           const job = await jr.json();
-          if (state.bookAiTranslateLoadingKey === fullKey) {
-            state.bookAiTranslateProgress = Number(job.progress || 0);
-            if (bookAiTranslateBtn && job.message) bookAiTranslateBtn.title = job.message;
-            syncBookTranslateButton();
+          const curEntry = state.bookAiTranslateJobs.get(fullKey);
+          if (curEntry) {
+            curEntry.progress = Number(job.progress || 0);
+            if (job.message) curEntry.message = job.message;
+            if (state.activeBook && state.activeBook.id === bk.id && currentBookUnitKey() === uKey) {
+              syncBookTranslateButton();
+            }
           }
           if (job.status === "done") {
-            if (state.bookAiTranslateLoadingKey === fullKey) {
-              state.bookAiTranslateLoadingKey = "";
-              state.bookAiTranslateProgress = 0;
-            }
+            state.bookAiTranslateJobs.delete(fullKey);
             if (job.ai_translation) saveResult(job.ai_translation);
             const trDone = job.ai_translation;
             const range = trDone && Array.isArray(trDone.translated_range) && trDone.translated_range.length === 2
               ? trDone.translated_range
               : null;
             const unitKeysInDone = trDone && trDone.unit_translations ? Object.keys(trDone.unit_translations) : [uKey];
-            if (state.activeBook && state.activeBook.id === bk.id && trDone) {
+            const isViewingBook = Boolean(
+              state.activeBook &&
+              state.activeBook.id === bk.id &&
+              bookReaderStage &&
+              !bookReaderStage.classList.contains("hidden")
+            );
+            const usedModel = (trDone && trDone.model) || model;
+            if (isViewingBook && trDone) {
               if (unitKeysInDone.includes(currentBookUnitKey())) {
                 state.bookShowTranslated = true;
                 applyBookTranslatedView();
@@ -7595,7 +7630,6 @@
                   scheduleRefreshVisibleBookImages(0);
                 }
               }
-              const usedModel = trDone.model || model;
               if (range && range[0] !== range[1]) {
                 const spanTxt = isChapterBook(bk)
                   ? `第 ${range[0] + 1}–${range[1] + 1} 章`
@@ -7606,34 +7640,26 @@
               }
             } else {
               syncBookTranslateButton();
+              showToast(`「${bkTitle}」${unitLabel} AI 翻译已完成，切回书籍即可查看`);
             }
             return;
           }
           if (job.status === "error") {
-            if (state.bookAiTranslateLoadingKey === fullKey) {
-              state.bookAiTranslateLoadingKey = "";
-              state.bookAiTranslateProgress = 0;
-            }
+            state.bookAiTranslateJobs.delete(fullKey);
             syncBookTranslateButton();
-            showToast(job.error || "AI 翻译失败", true);
+            showToast(job.error || `「${bkTitle}」${unitLabel} AI 翻译失败`, true);
             return;
           }
           setTimeout(poll, 450);
         } catch (err) {
-          if (state.bookAiTranslateLoadingKey === fullKey) {
-            state.bookAiTranslateLoadingKey = "";
-            state.bookAiTranslateProgress = 0;
-          }
+          state.bookAiTranslateJobs.delete(fullKey);
           syncBookTranslateButton();
           showToast("查询翻译进度失败: " + (err.message || err), true);
         }
       };
       poll();
     } catch (err) {
-      if (state.bookAiTranslateLoadingKey === fullKey) {
-        state.bookAiTranslateLoadingKey = "";
-        state.bookAiTranslateProgress = 0;
-      }
+      state.bookAiTranslateJobs.delete(fullKey);
       syncBookTranslateButton();
       showToast(err && err.message ? err.message : "AI 翻译失败", true);
     }
@@ -10650,7 +10676,7 @@
   function renderReaderAiSummary(summaryObj, errMsg = "") {
     if (!readerAiBtn || !readerAiBody) return;
     const art = state.activeArticle;
-    const isBusy = Boolean(art && state.aiSummaryLoadingId === art.id);
+    const isBusy = Boolean(art && state.aiSummaryLoadingIds.has(art.id));
 
     if (isBusy) {
       readerAiBtn.disabled = true;
@@ -10719,11 +10745,12 @@
   async function requestArticleAiSummary(force = false) {
     const art = state.activeArticle;
     if (!art || !art.id) return;
-    if (state.aiSummaryLoadingId === art.id) return;
+    if (state.aiSummaryLoadingIds.has(art.id)) return;
 
     const targetId = art.id;
+    const artTitle = (art.title || targetId).slice(0, 28);
     const model = (readerAiModelSelect && readerAiModelSelect.value) || state.aiSummaryModel || "gemma4:12b-agent";
-    state.aiSummaryLoadingId = targetId;
+    state.aiSummaryLoadingIds.add(targetId);
     renderReaderAiSummary(art.ai_summary || null, "");
 
     try {
@@ -10746,19 +10773,25 @@
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
 
-      if (state.aiSummaryLoadingId === targetId) {
-        state.aiSummaryLoadingId = null;
-      }
-      if (state.activeArticle && state.activeArticle.id === targetId) {
+      state.aiSummaryLoadingIds.delete(targetId);
+      const isViewingArt = Boolean(
+        state.activeArticle &&
+        state.activeArticle.id === targetId &&
+        articleReaderStage &&
+        !articleReaderStage.classList.contains("hidden")
+      );
+      if (isViewingArt) {
         state.activeArticle.ai_summary = data.ai_summary || null;
         renderReaderAiSummary(state.activeArticle.ai_summary, "");
+      } else {
+        showToast(`「${artTitle}」AI 摘要已完成，切回文章即可查看`);
       }
     } catch (err) {
-      if (state.aiSummaryLoadingId === targetId) {
-        state.aiSummaryLoadingId = null;
-      }
+      state.aiSummaryLoadingIds.delete(targetId);
       if (state.activeArticle && state.activeArticle.id === targetId) {
         renderReaderAiSummary(null, err && err.message ? err.message : "AI 摘要生成失败");
+      } else {
+        showToast(`「${artTitle}」AI 摘要失败：${err && err.message ? err.message : err}`, true);
       }
     }
   }
@@ -10766,16 +10799,17 @@
   function syncReaderTranslateButton() {
     if (!readerAiTranslateBtn) return;
     const art = state.activeArticle;
-    const isBusy = Boolean(art && state.aiTranslateLoadingId === art.id);
+    const activeJob = art ? state.aiTranslateJobs.get(art.id) : null;
+    const isBusy = Boolean(activeJob);
     const hasTrans = Boolean(art && art.ai_translation && art.ai_translation.body_html_zh);
     const isZh = Boolean(state.readerShowTranslated && hasTrans);
 
     if (isBusy) {
-      const pct = Math.round(clamp(state.aiTranslateProgress || 0, 0, 1) * 100);
+      const pct = Math.round(clamp((activeJob && activeJob.progress) || 0, 0, 1) * 100);
       readerAiTranslateBtn.disabled = true;
       if (readerAiTranslateGroup) readerAiTranslateGroup.classList.remove("is-translated");
       readerAiTranslateBtn.textContent = pct >= 5 ? `⏳ ${pct}%` : "⏳ 翻译中…";
-      readerAiTranslateBtn.title = "正在使用本地 Ollama 翻译全文…";
+      readerAiTranslateBtn.title = (activeJob && activeJob.message) || "正在使用本地 Ollama 翻译全文…";
       if (readerAiTranslateRegenBtn) {
         readerAiTranslateRegenBtn.classList.add("hidden");
         readerAiTranslateRegenBtn.disabled = true;
@@ -10859,8 +10893,9 @@
     const art = state.activeArticle;
     if (!art || !art.id) return;
     const targetId = art.id;
+    const artTitle = (art.title || targetId).slice(0, 28);
 
-    if (state.aiTranslateLoadingId === targetId) return;
+    if (state.aiTranslateJobs.has(targetId)) return;
 
     // Fast toggle between Chinese AI translation and original English when not regenerating
     if (!force) {
@@ -10877,8 +10912,7 @@
     }
 
     const model = (readerAiModelSelect && readerAiModelSelect.value) || state.aiSummaryModel || "gemma4:12b-agent";
-    state.aiTranslateLoadingId = targetId;
-    state.aiTranslateProgress = 0.02;
+    state.aiTranslateJobs.set(targetId, { progress: 0.02, message: "正在使用本地 Ollama 翻译全文…" });
     syncReaderTranslateButton();
 
     try {
@@ -10902,10 +10936,7 @@
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
 
       if (data.cached && data.ai_translation) {
-        if (state.aiTranslateLoadingId === targetId) {
-          state.aiTranslateLoadingId = null;
-          state.aiTranslateProgress = 0;
-        }
+        state.aiTranslateJobs.delete(targetId);
         if (state.activeArticle && state.activeArticle.id === targetId) {
           state.activeArticle.ai_translation = data.ai_translation;
           state.readerShowTranslated = true;
@@ -10923,53 +10954,52 @@
           if (!jr.ok) throw new Error(`HTTP ${jr.status}`);
           const job = await jr.json();
 
-          if (state.aiTranslateLoadingId === targetId) {
-            state.aiTranslateProgress = Number(job.progress || 0);
-            syncReaderTranslateButton();
+          const curEntry = state.aiTranslateJobs.get(targetId);
+          if (curEntry) {
+            curEntry.progress = Number(job.progress || 0);
+            if (job.message) curEntry.message = job.message;
+            if (state.activeArticle && state.activeArticle.id === targetId) {
+              syncReaderTranslateButton();
+            }
           }
 
           if (job.status === "done") {
-            if (state.aiTranslateLoadingId === targetId) {
-              state.aiTranslateLoadingId = null;
-              state.aiTranslateProgress = 0;
-            }
-            if (state.activeArticle && state.activeArticle.id === targetId && job.ai_translation) {
+            state.aiTranslateJobs.delete(targetId);
+            const isViewingArt = Boolean(
+              state.activeArticle &&
+              state.activeArticle.id === targetId &&
+              articleReaderStage &&
+              !articleReaderStage.classList.contains("hidden")
+            );
+            if (isViewingArt && job.ai_translation) {
               state.activeArticle.ai_translation = job.ai_translation;
               state.readerShowTranslated = true;
               renderReaderArticleBody(true);
               showToast(`AI 全文翻译完成（${job.ai_translation.model || model}）`);
             } else {
               syncReaderTranslateButton();
+              showToast(`「${artTitle}」AI 全文翻译已完成，切回文章即可查看`);
             }
             return;
           }
 
           if (job.status === "error") {
-            if (state.aiTranslateLoadingId === targetId) {
-              state.aiTranslateLoadingId = null;
-              state.aiTranslateProgress = 0;
-            }
+            state.aiTranslateJobs.delete(targetId);
             syncReaderTranslateButton();
-            showToast(job.error || "AI 翻译失败", true);
+            showToast(job.error || `「${artTitle}」AI 翻译失败`, true);
             return;
           }
 
           setTimeout(pollTrans, 450);
         } catch (err) {
-          if (state.aiTranslateLoadingId === targetId) {
-            state.aiTranslateLoadingId = null;
-            state.aiTranslateProgress = 0;
-          }
+          state.aiTranslateJobs.delete(targetId);
           syncReaderTranslateButton();
           showToast("查询翻译进度失败: " + (err.message || err), true);
         }
       };
       pollTrans();
     } catch (err) {
-      if (state.aiTranslateLoadingId === targetId) {
-        state.aiTranslateLoadingId = null;
-        state.aiTranslateProgress = 0;
-      }
+      state.aiTranslateJobs.delete(targetId);
       syncReaderTranslateButton();
       showToast(err && err.message ? err.message : "AI 翻译失败", true);
     }
@@ -10978,7 +11008,7 @@
   function syncReaderSynthesizeButton() {
     if (!readerSynthesizeBtn || !state.activeArticle) return;
     const art = state.activeArticle;
-    const isBusy = state.loadingEpisodeId === art.id;
+    const isBusy = state.loadingEpisodeIds.has(art.id);
     const hasAudio = Boolean(art.cached || art.has_audio);
     readerSynthesizeBtn.disabled = isBusy;
     readerSynthesizeBtn.classList.toggle("is-ready", !isBusy && hasAudio);
@@ -12245,7 +12275,7 @@
       const isItemArticle = isArticleMode || it.kind === "article" || it.source === "article" || it.media_type === "article" || String(it.id || "").startsWith("art-");
       const isPlaying = (state.episode && state.episode.id === it.id && (!articleReaderStage || articleReaderStage.classList.contains("hidden"))) ||
         (state.activeArticle && state.activeArticle.id === it.id && articleReaderStage && !articleReaderStage.classList.contains("hidden"));
-      const isLoading = state.loadingEpisodeId === it.id;
+      const isLoading = state.loadingEpisodeIds.has(it.id);
       const isFav = state.favoriteIds.has(it.id);
       const isSavingFav = state.favoritesSavingIds.has(it.id);
 
@@ -12436,9 +12466,10 @@
       return;
     }
 
-    // Prevent launching concurrent jobs while another episode is being analyzed
-    if (state.loadingEpisodeId && state.loadingEpisodeId !== item.id) {
-      showToast("正在解析另一篇音频，请稍候片刻");
+    // If this exact episode is already being imported in background, just show status
+    if (state.loadingEpisodeIds.has(item.id)) {
+      syncImportJobsBanner();
+      showToast("该条目正在后台下载与解析中…");
       return;
     }
 
@@ -12452,16 +12483,20 @@
       return;
     }
 
-    await startImportUrl(item.transcript_url, item.id, { autoPlay: true });
+    await startImportUrl(item.transcript_url, item.id, { autoPlay: true, title: item.title || "" });
   }
 
   async function startImportArticle(item, opts = {}) {
     if (!item || !item.id) return;
+    if (state.loadingEpisodeIds.has(item.id)) return;
     const originSource = state.sidebarSource;
-    state.loadingEpisodeId = item.id;
+    const title = item.title || item.id;
+    state.loadingEpisodeIds.add(item.id);
     syncReaderSynthesizeButton();
     renderCatalogSidebar();
-    showJobProgress("正在提取文章正文并调用神经语音合成...", 0.02);
+    if (state.activeImportJobs.size === 0) {
+      showJobProgress("正在提取文章正文并调用神经语音合成...", 0.02);
+    }
 
     try {
       const resp = await fetch("/api/import/article", {
@@ -12486,22 +12521,22 @@
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
       if (data.cached) {
-        state.loadingEpisodeId = null;
-        hideJobProgress();
+        state.loadingEpisodeIds.delete(item.id);
+        syncImportJobsBanner();
         item.cached = true;
         renderCatalogSidebar();
         await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
         return;
       }
-      state.loadingEpisodeId = data.episode_id;
+      state.loadingEpisodeIds.add(data.episode_id);
       syncReaderSynthesizeButton();
       renderCatalogSidebar();
-      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
+      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource, epId: data.episode_id, title });
     } catch (err) {
-      state.loadingEpisodeId = null;
+      state.loadingEpisodeIds.delete(item.id);
       syncReaderSynthesizeButton();
       renderCatalogSidebar();
-      hideJobProgress();
+      syncImportJobsBanner();
       showToast(err.message || "文章合成失败", true);
     }
   }
@@ -12511,13 +12546,17 @@
       showToast("该播客节目缺少可下载的音频链接", true);
       return;
     }
+    if (state.loadingEpisodeIds.has(item.id)) return;
     const originSource = state.sidebarSource;
-    state.loadingEpisodeId = item.id;
+    const title = item.title || item.id;
+    state.loadingEpisodeIds.add(item.id);
     renderCatalogSidebar();
-    showJobProgress(
-      item.has_transcript ? "准备下载播客音频与官方文稿..." : "准备下载播客音频（无字幕将自动本地 Whisper 识别）...",
-      0.02
-    );
+    if (state.activeImportJobs.size === 0) {
+      showJobProgress(
+        item.has_transcript ? "准备下载播客音频与官方文稿..." : "准备下载播客音频（无字幕将自动本地 Whisper 识别）...",
+        0.02
+      );
+    }
 
     try {
       const resp = await fetch("/api/import/podcast", {
@@ -12542,20 +12581,20 @@
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
       if (data.cached) {
-        state.loadingEpisodeId = null;
-        hideJobProgress();
+        state.loadingEpisodeIds.delete(item.id);
+        syncImportJobsBanner();
         item.cached = true;
         renderCatalogSidebar();
         await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
         return;
       }
-      state.loadingEpisodeId = data.episode_id;
+      state.loadingEpisodeIds.add(data.episode_id);
       renderCatalogSidebar();
-      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
+      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource, epId: data.episode_id, title });
     } catch (err) {
-      state.loadingEpisodeId = null;
+      state.loadingEpisodeIds.delete(item.id);
       renderCatalogSidebar();
-      hideJobProgress();
+      syncImportJobsBanner();
       showToast(err.message || "播客导入失败", true);
     }
   }
@@ -12839,17 +12878,45 @@
     }
   }
 
+  const SOURCE_LABELS = {
+    npr: "NPR",
+    podcast: "播客",
+    article: "文章",
+    youtube: "YouTube",
+    local: "本地",
+    favorites: "收藏",
+    history: "历史",
+    book: "书籍",
+  };
+
+  function syncImportJobsBanner() {
+    const jobs = Array.from(state.activeImportJobs.values());
+    if (!jobs.length) {
+      hideJobProgress();
+      return;
+    }
+    const matching = jobs.find((j) => j.originSource === state.sidebarSource);
+    const chosen = matching || jobs[jobs.length - 1];
+    const srcLabel = SOURCE_LABELS[chosen.originSource] || "";
+    const prefix = jobs.length > 1
+      ? `后台任务 (${jobs.length}) · ${srcLabel ? `[${srcLabel}] ` : ""}`
+      : (chosen.originSource !== state.sidebarSource && srcLabel ? `[${srcLabel}后台] ` : "");
+    showJobProgress(`${prefix}${chosen.message || "处理中..."}`, chosen.progress || 0);
+  }
+
   async function startImportYouTube(url, removeBgm = false) {
     url = (url || "").trim();
     if (!url) return;
     const originSource = state.sidebarSource;
 
-    showJobProgress(
-      removeBgm
-        ? "正在解析 YouTube 链接（将执行 Demucs 整轨去背景音乐）..."
-        : "正在解析 YouTube 链接并检查本地缓存...",
-      0.03
-    );
+    if (state.activeImportJobs.size === 0) {
+      showJobProgress(
+        removeBgm
+          ? "正在解析 YouTube 链接（将执行 Demucs 整轨去背景音乐）..."
+          : "正在解析 YouTube 链接并检查本地缓存...",
+        0.03
+      );
+    }
 
     try {
       const resp = await fetch("/api/import/youtube", {
@@ -12863,19 +12930,18 @@
       }
 
       if (data.cached) {
-        hideJobProgress();
+        syncImportJobsBanner();
         showToast("该 YouTube 视频已在本地缓存，立即加载");
         await loadEpisode(data.episode_id, { originSource });
         return;
       }
 
-      state.loadingEpisodeId = data.episode_id;
+      state.loadingEpisodeIds.add(data.episode_id);
       renderCatalogSidebar();
-      pollJob(data.job_id, { originSource });
+      pollJob(data.job_id, { originSource, epId: data.episode_id, title: data.title || "YouTube 视频" });
     } catch (err) {
-      state.loadingEpisodeId = null;
       renderCatalogSidebar();
-      hideJobProgress();
+      syncImportJobsBanner();
       showToast(err.message, true);
     }
   }
@@ -12884,10 +12950,13 @@
     url = (url || "").trim();
     if (!url) return;
     const originSource = state.sidebarSource;
+    const title = (opts && opts.title) || "";
 
-    state.loadingEpisodeId = episodeHintId;
+    if (episodeHintId) state.loadingEpisodeIds.add(episodeHintId);
     renderCatalogSidebar();
-    showJobProgress("正在连接 NPR 并检查本地缓存...", 0.03);
+    if (state.activeImportJobs.size === 0) {
+      showJobProgress("正在连接 NPR 并检查本地缓存...", 0.03);
+    }
 
     try {
       const resp = await fetch("/api/import", {
@@ -12901,8 +12970,8 @@
       }
 
       if (data.cached) {
-        state.loadingEpisodeId = null;
-        hideJobProgress();
+        if (episodeHintId) state.loadingEpisodeIds.delete(episodeHintId);
+        syncImportJobsBanner();
         const found = state.catalog.find((x) => x.id === data.episode_id);
         if (found) found.cached = true;
         renderCatalogSidebar();
@@ -12910,13 +12979,21 @@
         return;
       }
 
-      state.loadingEpisodeId = data.episode_id;
+      if (episodeHintId && episodeHintId !== data.episode_id) {
+        state.loadingEpisodeIds.delete(episodeHintId);
+      }
+      state.loadingEpisodeIds.add(data.episode_id);
       renderCatalogSidebar();
-      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
+      pollJob(data.job_id, {
+        autoPlay: Boolean(opts && opts.autoPlay),
+        originSource,
+        epId: data.episode_id,
+        title: title || data.episode_id,
+      });
     } catch (err) {
-      state.loadingEpisodeId = null;
+      if (episodeHintId) state.loadingEpisodeIds.delete(episodeHintId);
       renderCatalogSidebar();
-      hideJobProgress();
+      syncImportJobsBanner();
       showToast(err.message, true);
     }
   }
@@ -12934,39 +13011,65 @@
   }
 
   async function pollJob(jobId, opts = {}) {
-    state.activeJobId = jobId;
+    if (!jobId || state.activeImportJobs.has(jobId)) return;
     const jobOrigin = (opts && opts.originSource) || state.sidebarSource;
+    const jobEntry = {
+      jobId,
+      epId: (opts && opts.epId) || "",
+      originSource: jobOrigin,
+      title: (opts && opts.title) || "",
+      message: "处理中...",
+      progress: 0.04,
+      autoPlay: Boolean(opts && opts.autoPlay),
+    };
+    state.activeImportJobs.set(jobId, jobEntry);
+    syncImportJobsBanner();
+
+    const finishCleanup = (epId) => {
+      state.activeImportJobs.delete(jobId);
+      if (epId) state.loadingEpisodeIds.delete(epId);
+      if (jobEntry.epId && jobEntry.epId !== epId) state.loadingEpisodeIds.delete(jobEntry.epId);
+      if (state.activeImportJobs.size > 0) {
+        syncImportJobsBanner();
+      } else {
+        setTimeout(() => {
+          if (state.activeImportJobs.size === 0) hideJobProgress();
+        }, 600);
+      }
+    };
+
     const poll = async () => {
-      if (state.activeJobId !== jobId) return;
+      if (!state.activeImportJobs.has(jobId)) return;
       try {
         const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const job = await resp.json();
-        showJobProgress(job.message || "处理中...", job.progress || 0);
+        jobEntry.message = job.message || "处理中...";
+        jobEntry.progress = Number(job.progress || 0);
+        if (job.episode_id && !jobEntry.epId) {
+          jobEntry.epId = job.episode_id;
+          state.loadingEpisodeIds.add(job.episode_id);
+        }
+        syncImportJobsBanner();
 
         if (job.status === "done") {
-          state.activeJobId = null;
-          state.loadingEpisodeId = null;
-          setTimeout(hideJobProgress, 600);
-          const found = state.catalog.find((x) => x.id === job.episode_id);
-          const foundPod = state.podcastItems.find((x) => x.id === job.episode_id);
-          const foundArt = state.articleItems.find((x) => x.id === job.episode_id);
-          if (foundPod) {
-            foundPod.cached = true;
-          }
-          if (foundArt) {
-            foundArt.cached = true;
-          }
-          if (state.activeArticle && state.activeArticle.id === job.episode_id) {
+          const epId = job.episode_id || jobEntry.epId;
+          finishCleanup(epId);
+
+          const found = state.catalog.find((x) => x.id === epId);
+          const foundPod = state.podcastItems.find((x) => x.id === epId);
+          const foundArt = state.articleItems.find((x) => x.id === epId);
+          if (foundPod) foundPod.cached = true;
+          if (foundArt) foundArt.cached = true;
+          if (state.activeArticle && state.activeArticle.id === epId) {
             state.activeArticle.cached = true;
             state.activeArticle.has_audio = true;
             syncReaderSynthesizeButton();
           }
-          if (found) {
-            found.cached = true;
-          }
+          if (found) found.cached = true;
+
           const localItems = await loadLocalCachedEpisodes(false);
-          const newItem = localItems.find((x) => x.id === job.episode_id);
+          const newItem = localItems.find((x) => x.id === epId);
           if (!found && newItem && !state.catalog.some((x) => x.id === newItem.id)) {
             state.catalog.unshift(newItem);
           } else if (!found && !foundPod && !foundArt && !newItem) {
@@ -12974,36 +13077,41 @@
           }
           renderCatalogSidebar();
 
-          // If the user switched to another category while this job was loading,
-          // do NOT hijack their current view or start playback — remember it for that category instead.
+          const displayTitle = ((newItem && newItem.title) || (found && found.title) || (foundPod && foundPod.title) || (foundArt && foundArt.title) || jobEntry.title || epId || "").slice(0, 26);
+          const srcLabel = SOURCE_LABELS[jobOrigin] || "原大类";
+
+          // If user switched to another category while loading, keep running silently and notify without hijacking.
           if (jobOrigin && state.sidebarSource !== jobOrigin) {
             if (jobOrigin !== "article" && jobOrigin !== "book") {
-              recordCategoryContent(jobOrigin, { kind: "audio", id: job.episode_id });
+              recordCategoryContent(jobOrigin, { kind: "audio", id: epId });
               saveSettings();
             }
-            showToast("下载与韵律解析完成（切回原大类即可查看）");
+            showToast(`「${displayTitle}」已就绪，切回${srcLabel}即可查看`);
+            return;
+          }
+
+          // If user initiated article TTS while on the article tab, and moved to a DIFFERENT article, notify instead of hijacking
+          if (jobOrigin === "article" && state.activeArticle && state.activeArticle.id !== epId) {
+            showToast(`「${displayTitle}」语音合成完成，切回该文章即可播放`);
             return;
           }
 
           showToast("下载与韵律解析完成！");
-          await loadEpisode(job.episode_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource: jobOrigin });
+          await loadEpisode(epId, { autoPlay: jobEntry.autoPlay, originSource: jobOrigin });
           return;
         }
         if (job.status === "error") {
-          state.activeJobId = null;
-          state.loadingEpisodeId = null;
+          finishCleanup(job.episode_id || jobEntry.epId);
           syncReaderSynthesizeButton();
           renderCatalogSidebar();
-          hideJobProgress();
           showToast(job.error || "处理失败", true);
           return;
         }
         setTimeout(poll, 350);
       } catch (err) {
-        state.activeJobId = null;
-        state.loadingEpisodeId = null;
+        finishCleanup(jobEntry.epId);
+        syncReaderSynthesizeButton();
         renderCatalogSidebar();
-        hideJobProgress();
         showToast("查询进度失败: " + err.message, true);
       }
     };
@@ -14663,8 +14771,8 @@
         await loadEpisode(art.id, { autoPlay: true });
         return;
       }
-      if (state.loadingEpisodeId && state.loadingEpisodeId !== art.id) {
-        showToast("正在合成或解析另一篇音频，请稍候片刻");
+      if (state.loadingEpisodeIds.has(art.id)) {
+        showToast("该文章正在后台语音合成中…");
         return;
       }
       await startImportArticle(art, { autoPlay: true });
