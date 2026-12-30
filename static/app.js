@@ -383,8 +383,9 @@
     aiTranslateProgress: 0,
     readerShowTranslated: false,
     activeArticle: null, // currently open article item in Reader View
-    lastView: "audio", // "audio" | "article"
+    lastView: "audio", // "audio" | "article" | "book"
     lastArticle: null, // lightweight metadata of last opened article
+    lastContentBySource: {}, // { [sidebarSource]: { kind: "audio"|"article"|"book", id: string, article?: object } }
     readerTheme: "dark", // "dark" (Twilight) | "light"
     readerRightTab: "dict", // "dict" | "notes"
     readerInfoCollapsed: false,
@@ -6537,8 +6538,139 @@
     }
   }
 
+  const articleScrollTopById = new Map();
+
+  function compactArticleSnapshot(item) {
+    if (!item || !item.id) return null;
+    return {
+      id: item.id,
+      source: "article",
+      title: item.title || "",
+      program: item.program || "",
+      program_tag: item.program_tag || "",
+      group: item.group || "",
+      feed_id: item.feed_id || "",
+      date: item.date || "",
+      article_url: item.article_url || item.story_url || "",
+      story_url: item.story_url || item.article_url || "",
+      summary: item.summary || "",
+    };
+  }
+
+  function inferAudioCategorySource(ep) {
+    if (!ep) return "npr";
+    const idStr = String(ep.id || "");
+    if (ep.media_type === "youtube" || ep.youtube_id || idStr.startsWith("yt-")) return "youtube";
+    if (idStr.startsWith("local-")) return "local";
+    if (ep.media_type === "article" || idStr.startsWith("art-")) return "article";
+    if (idStr.startsWith("pod-") || ep.source === "podcast") return "podcast";
+    return "npr";
+  }
+
+  function captureActiveStageContentRecord() {
+    if (state.activeBook && bookReaderStage && !bookReaderStage.classList.contains("hidden")) {
+      return { kind: "book", id: state.activeBook.id };
+    }
+    if (state.activeArticle && articleReaderStage && !articleReaderStage.classList.contains("hidden")) {
+      return {
+        kind: "article",
+        id: state.activeArticle.id,
+        article: compactArticleSnapshot(state.activeArticle),
+      };
+    }
+    if (state.episode && prosodyStage && !prosodyStage.classList.contains("hidden")) {
+      return { kind: "audio", id: state.episode.id };
+    }
+    return null;
+  }
+
+  function recordCategoryContent(source, record) {
+    if (!source || !record || !record.kind || !record.id) return;
+    if (!state.lastContentBySource || typeof state.lastContentBySource !== "object") {
+      state.lastContentBySource = {};
+    }
+    state.lastContentBySource[source] = record;
+  }
+
+  function restoreCategoryContent(source) {
+    const rec = state.lastContentBySource && state.lastContentBySource[source];
+
+    if (source === "book") {
+      const targetId = (rec && rec.kind === "book" && rec.id) || state.selectedBookId;
+      if (state.books.length) {
+        const resolvedId = (targetId && state.books.some((b) => b.id === targetId))
+          ? targetId
+          : state.books[0].id;
+        if (resolvedId && (!state.activeBook || state.activeBook.id !== resolvedId || (bookReaderStage && bookReaderStage.classList.contains("hidden")))) {
+          selectAndOpenBook(resolvedId, true);
+        }
+      }
+      return;
+    }
+
+    if (rec && rec.kind === "book" && rec.id && state.books.some((b) => b.id === rec.id)) {
+      if (!state.activeBook || state.activeBook.id !== rec.id || (bookReaderStage && bookReaderStage.classList.contains("hidden"))) {
+        selectAndOpenBook(rec.id, true);
+      }
+      return;
+    }
+
+    if (rec && rec.kind === "article" && rec.id) {
+      const alreadyVisible = Boolean(
+        state.activeArticle &&
+        state.activeArticle.id === rec.id &&
+        articleReaderStage &&
+        !articleReaderStage.classList.contains("hidden")
+      );
+      if (alreadyVisible) return;
+      const fromList =
+        (state.articleItems || []).find((x) => x.id === rec.id) ||
+        (state.favorites || []).find((x) => x.id === rec.id) ||
+        (state.history || []).find((x) => x.id === rec.id);
+      const artItem = fromList || rec.article;
+      if (artItem && artItem.id) {
+        openArticleReader(artItem, { skipHistory: true });
+      }
+      return;
+    }
+
+    if (source === "article" && state.lastArticle && state.lastArticle.id) {
+      const alreadyVisible = Boolean(
+        state.activeArticle &&
+        state.activeArticle.id === state.lastArticle.id &&
+        articleReaderStage &&
+        !articleReaderStage.classList.contains("hidden")
+      );
+      if (!alreadyVisible) {
+        openArticleReader(state.lastArticle, { skipHistory: true });
+      }
+      return;
+    }
+
+    if (rec && rec.kind === "audio" && rec.id) {
+      if (state.episode && state.episode.id === rec.id) {
+        const alreadyVisible = Boolean(prosodyStage && !prosodyStage.classList.contains("hidden"));
+        if (alreadyVisible) return;
+        if (resumeCurrentEpisodeView({ autoPlay: false })) {
+          return;
+        }
+      }
+      const hasLocal = (state.localEpisodes || []).some((e) => e.id === rec.id && e.ready !== false);
+      if (hasLocal) {
+        loadEpisode(rec.id, { skipHistory: true, autoPlay: false });
+      }
+    }
+  }
+
   function setSidebarSource(source, persist = true, refreshOnSelect = false) {
     if (!["npr", "podcast", "article", "youtube", "local", "favorites", "history", "book"].includes(source)) source = "npr";
+    const prevSource = state.sidebarSource;
+    if (refreshOnSelect && prevSource && prevSource !== source) {
+      const activeRec = captureActiveStageContentRecord();
+      if (activeRec) {
+        recordCategoryContent(prevSource, activeRec);
+      }
+    }
     state.sidebarSource = source;
     if (sidebarSourceTabs) {
       sidebarSourceTabs.querySelectorAll(".source-tab").forEach((btn) => {
@@ -6611,10 +6743,10 @@
         loadBooksList(refreshOnSelect, refreshOnSelect);
       } else {
         renderBookSelector();
-        if (state.selectedBookId && (!state.activeBook || state.activeBook.id !== state.selectedBookId || (bookReaderStage && bookReaderStage.classList.contains("hidden")))) {
-          selectAndOpenBook(state.selectedBookId, false);
-        }
       }
+    }
+    if (refreshOnSelect) {
+      restoreCategoryContent(source);
     }
     renderCatalogSidebar();
     if (persist) saveSettings();
@@ -6820,6 +6952,9 @@
   }
 
   function hideArticleReader() {
+    if (state.activeArticle && state.activeArticle.id && articleReaderScroll && articleReaderStage && !articleReaderStage.classList.contains("hidden")) {
+      articleScrollTopById.set(state.activeArticle.id, articleReaderScroll.scrollTop || 0);
+    }
     state.activeArticle = null;
     closeReaderLookup();
     if (typeof closeReaderAnnotBar === "function") closeReaderAnnotBar();
@@ -7039,7 +7174,7 @@
       renderBookSelector();
       renderCatalogSidebar();
       if (autoOpenSelected && state.selectedBookId && state.sidebarSource === "book") {
-        await selectAndOpenBook(state.selectedBookId, false);
+        await selectAndOpenBook(state.selectedBookId, true);
       }
       return state.books;
     } catch (err) {
@@ -9111,8 +9246,10 @@
     items.forEach((el) => el.classList.toggle("is-active", el === activeEl));
   }
 
+  let bookOpenReqSeq = 0;
   async function selectAndOpenBook(bookId, persistSettingsFlag = true) {
     if (!bookId) return;
+    const reqId = ++bookOpenReqSeq;
     // Flush exact line position of the currently open book BEFORE switching to another book
     if (state.activeBook && state.activeBook.id !== bookId && bookReaderStage && !bookReaderStage.classList.contains("hidden")) {
       saveBookProgressNow(false);
@@ -9141,12 +9278,14 @@
       const resp = await fetch(`/api/books/${encodeURIComponent(bookId)}`);
       const detail = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(detail.error || `HTTP ${resp.status}`);
+      if (reqId !== bookOpenReqSeq || state.sidebarSource !== "book") return;
 
       state.activeBook = detail;
       state.bookShowTranslated = false;
       state.bookChapterData = null;
       state.bookJumpHistory = [];
       state.lastView = "book";
+      recordCategoryContent("book", { kind: "book", id: detail.id });
 
       hideArticleReader();
       closeBookLookup();
@@ -11085,6 +11224,12 @@
     const targetT = savedT > 0 ? savedT : (Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0);
 
     state.lastView = "audio";
+    const audioRec = { kind: "audio", id: epId };
+    if (["npr", "podcast", "youtube", "local", "favorites", "history", "article"].includes(state.sidebarSource)) {
+      recordCategoryContent(state.sidebarSource, audioRec);
+    }
+    const naturalSrc = inferAudioCategorySource(ep);
+    if (naturalSrc !== "article") recordCategoryContent(naturalSrc, audioRec);
     hideArticleReader();
     hideBookReader();
     emptyState.classList.add("hidden");
@@ -11185,17 +11330,13 @@
     state.activeArticle = { ...item };
     state.readerShowTranslated = false;
     state.lastView = "article";
-    state.lastArticle = {
-      id: item.id,
-      source: "article",
-      title: item.title || "",
-      program: item.program || "",
-      group: item.group || "",
-      date: item.date || "",
-      article_url: item.article_url || item.story_url || "",
-      story_url: item.story_url || item.article_url || "",
-      summary: item.summary || "",
-    };
+    const artSnap = compactArticleSnapshot(item);
+    state.lastArticle = artSnap;
+    const artRec = { kind: "article", id: item.id, article: artSnap };
+    recordCategoryContent("article", artRec);
+    if (state.sidebarSource === "favorites" || state.sidebarSource === "history") {
+      recordCategoryContent(state.sidebarSource, artRec);
+    }
     if (!opts || !opts.skipHistory) {
       recordBrowseHistory({ ...item, source: "article", kind: "article", media_type: "article" });
     }
@@ -11267,7 +11408,7 @@
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-      if (reqId !== readerReqSeq) return;
+      if (reqId !== readerReqSeq || !state.activeArticle || state.activeArticle.id !== item.id) return;
 
       const merged = {
         ...item,
@@ -11337,6 +11478,13 @@
         renderReaderArticleBody(false);
         if (prosodyAnchor) {
           alignReaderToProsodyAnchor(prosodyAnchor);
+        } else if (articleReaderScroll && articleScrollTopById.has(merged.id)) {
+          const savedScroll = articleScrollTopById.get(merged.id) || 0;
+          requestAnimationFrame(() => {
+            if (state.activeArticle && state.activeArticle.id === merged.id && articleReaderScroll) {
+              articleReaderScroll.scrollTop = savedScroll;
+            }
+          });
         }
       }
       loadArticleAnnotations(merged.id);
@@ -11355,7 +11503,7 @@
       }
       syncReaderSynthesizeButton();
     } catch (err) {
-      if (reqId !== readerReqSeq) return;
+      if (reqId !== readerReqSeq || !state.activeArticle || state.activeArticle.id !== item.id) return;
       if (readerBodyHtml) {
         readerBodyHtml.innerHTML = `<div class="reader-loading">原文提取失败：${escapeHtml(err.message || "网络异常")}，可点击右上角「原网页 ↗」查看。</div>`;
       }
@@ -12471,6 +12619,12 @@
 
       // Update UI visibility & meta first so stage geometry includes/excludes video panel
       state.lastView = "audio";
+      const loadedRec = { kind: "audio", id: epId };
+      if (["npr", "podcast", "youtube", "local", "favorites", "history", "article"].includes(state.sidebarSource)) {
+        recordCategoryContent(state.sidebarSource, loadedRec);
+      }
+      const natSrc = inferAudioCategorySource({ ...data, id: epId });
+      if (natSrc !== "article") recordCategoryContent(natSrc, loadedRec);
       if (!opts || !opts.skipHistory) {
         recordBrowseHistory({
           id: epId,
@@ -13170,6 +13324,7 @@
       readerRightCollapsed: state.readerRightCollapsed,
       lastView: ["book", "article", "audio"].includes(state.lastView) ? state.lastView : "audio",
       lastArticle: state.lastArticle || null,
+      lastContentBySource: state.lastContentBySource || {},
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
       updatedAt: Date.now(),
     };
@@ -13351,6 +13506,10 @@
 
     if (cfg.lastArticle && typeof cfg.lastArticle === "object" && cfg.lastArticle.id) {
       state.lastArticle = { ...cfg.lastArticle };
+    }
+
+    if (cfg.lastContentBySource && typeof cfg.lastContentBySource === "object") {
+      state.lastContentBySource = { ...cfg.lastContentBySource };
     }
 
     if (typeof cfg.lastEpisodeId === "string" && cfg.lastEpisodeId) {
