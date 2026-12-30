@@ -6747,7 +6747,14 @@
       bookReaderStage.classList.toggle("theme-light", state.readerTheme !== "dark");
     }
     if (bookThemeBtn) {
-      bookThemeBtn.textContent = state.readerTheme === "dark" ? "☀ 浅色" : "☾ Twilight";
+      const isDark = state.readerTheme === "dark";
+      const sunIcon = bookThemeBtn.querySelector(".icon-sun");
+      const moonIcon = bookThemeBtn.querySelector(".icon-moon");
+      if (sunIcon) sunIcon.classList.toggle("hidden", !isDark);
+      if (moonIcon) moonIcon.classList.toggle("hidden", isDark);
+      const tip = isDark ? "切换浅色模式" : "切换 Twilight 暗色模式";
+      bookThemeBtn.dataset.tip = tip;
+      bookThemeBtn.setAttribute("aria-label", tip);
     }
     if (typeof scheduleRefreshVisibleBookImages === "function") {
       scheduleRefreshVisibleBookImages(10);
@@ -6864,8 +6871,13 @@
       bookReaderStage.classList.toggle("is-fullscreen", active);
     }
     if (bookFullscreenBtn) {
-      bookFullscreenBtn.textContent = active ? "✕ 退出全屏" : "⛶ 全屏";
-      bookFullscreenBtn.title = active ? "退出全屏阅读 (Esc)" : "全屏阅读";
+      const enterIcon = bookFullscreenBtn.querySelector(".icon-fs-enter");
+      const exitIcon = bookFullscreenBtn.querySelector(".icon-fs-exit");
+      if (enterIcon) enterIcon.classList.toggle("hidden", active);
+      if (exitIcon) exitIcon.classList.toggle("hidden", !active);
+      const tip = active ? "退出全屏 (Esc)" : "全屏阅读";
+      bookFullscreenBtn.dataset.tip = tip;
+      bookFullscreenBtn.setAttribute("aria-label", tip);
     }
     requestAnimationFrame(() => {
       applyBookZoom();
@@ -7515,9 +7527,15 @@
       bookPageInput.value = String(cur);
       bookPageInput.max = String(total);
     }
-    if (bookTotalLabel) bookTotalLabel.textContent = isEpub ? `/ ${total} 章` : `/ ${total} 页`;
-    if (bookPrevBtn) bookPrevBtn.disabled = cur <= 1;
-    if (bookNextBtn) bookNextBtn.disabled = cur >= total;
+    if (bookTotalLabel) bookTotalLabel.textContent = `/ ${total}`;
+    if (bookPrevBtn) {
+      bookPrevBtn.disabled = cur <= 1;
+      bookPrevBtn.dataset.tip = isEpub ? "上一章" : "上一页";
+    }
+    if (bookNextBtn) {
+      bookNextBtn.disabled = cur >= total;
+      bookNextBtn.dataset.tip = isEpub ? "下一章" : "下一页";
+    }
     if (bookZoomGroup) bookZoomGroup.classList.toggle("hidden", isEpub);
     if (bookSearchToggleBtn) {
       const canSearchPdf = isInPlacePdfBook(bk);
@@ -7704,7 +7722,9 @@
       return;
     }
     const prev = hist[hist.length - 1];
-    bookJumpBackBtn.textContent = `← 返回第 ${prev.page} 页`;
+    const tip = `返回第 ${prev.page} 页`;
+    bookJumpBackBtn.dataset.tip = tip;
+    bookJumpBackBtn.setAttribute("aria-label", tip);
     bookJumpBackBtn.classList.remove("hidden");
   }
 

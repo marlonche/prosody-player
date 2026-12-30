@@ -258,23 +258,89 @@
                 <span id="bookFormatBadge" class="book-fmt-badge">PDF</span>
                 <span id="bookToolbarTitle" class="reader-toolbar-title"></span>
               </div>
-              <div class="reader-toolbar-right">
-                <button id="bookJumpBackBtn" type="button" class="reader-icon-btn book-jump-back-btn hidden" title="返回跳转前的位置">← 返回</button>
-                <button id="bookSearchToggleBtn" type="button" class="reader-icon-btn book-search-toggle hidden" title="全文搜索 PDF 正文 (Cmd/Ctrl+F)">🔍 搜索</button>
+              <div class="reader-toolbar-right book-minimal-toolbar">
+                <button id="bookJumpBackBtn" type="button" class="reader-icon-btn book-icon-only book-jump-back-btn hidden" data-tip="返回跳转前位置" aria-label="返回跳转前位置">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="9 14 4 9 9 4"/>
+                    <path d="M20 20v-7a4 4 0 0 0-4-4H4"/>
+                  </svg>
+                </button>
+                <button id="bookSearchToggleBtn" type="button" class="reader-icon-btn book-icon-only book-search-toggle hidden" data-tip="全文搜索 (Cmd/Ctrl+F)" aria-label="全文搜索">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="11" cy="11" r="7"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                </button>
+                <span class="book-toolbar-sep" aria-hidden="true"></span>
                 <div id="bookNavGroup" class="book-toolbar-group">
-                  <button id="bookPrevBtn" type="button" class="reader-icon-btn" title="上一页 / 上一章">‹</button>
+                  <button id="bookPrevBtn" type="button" class="reader-icon-btn book-icon-only" data-tip="上一页" aria-label="上一页">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="15 18 9 12 15 6"/>
+                    </svg>
+                  </button>
                   <input id="bookPageInput" type="number" min="1" class="book-page-input" title="输入页码后按回车跳转" />
                   <span id="bookTotalLabel" class="book-total-label">/ 1</span>
-                  <button id="bookNextBtn" type="button" class="reader-icon-btn" title="下一页 / 下一章">›</button>
+                  <button id="bookNextBtn" type="button" class="reader-icon-btn book-icon-only" data-tip="下一页" aria-label="下一页">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="9 18 15 12 9 6"/>
+                    </svg>
+                  </button>
                 </div>
+                <span class="book-toolbar-sep" aria-hidden="true"></span>
                 <div id="bookZoomGroup" class="book-toolbar-group">
-                  <button id="bookZoomOutBtn" type="button" class="reader-icon-btn" title="缩小">−</button>
-                  <button id="bookZoomResetBtn" type="button" class="reader-icon-btn book-zoom-val" title="重置为 100%">100%</button>
-                  <button id="bookZoomInBtn" type="button" class="reader-icon-btn" title="放大">+</button>
-                  <button id="bookFitWidthBtn" type="button" class="reader-icon-btn book-fit-btn" title="页面自适应窗口宽度">适应宽度</button>
+                  <button id="bookZoomOutBtn" type="button" class="reader-icon-btn book-icon-only" data-tip="缩小" aria-label="缩小">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                      <line x1="5" y1="12" x2="19" y2="12"/>
+                    </svg>
+                  </button>
+                  <button id="bookZoomResetBtn" type="button" class="reader-icon-btn book-zoom-val" data-tip="重置为 100%" aria-label="重置缩放">100%</button>
+                  <button id="bookZoomInBtn" type="button" class="reader-icon-btn book-icon-only" data-tip="放大" aria-label="放大">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                      <line x1="12" y1="5" x2="12" y2="19"/>
+                      <line x1="5" y1="12" x2="19" y2="12"/>
+                    </svg>
+                  </button>
+                  <button id="bookFitWidthBtn" type="button" class="reader-icon-btn book-icon-only book-fit-btn" data-tip="适应窗口宽度" aria-label="适应窗口宽度">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="3" y1="5" x2="3" y2="19"/>
+                      <line x1="21" y1="5" x2="21" y2="19"/>
+                      <polyline points="9 8 5 12 9 16"/>
+                      <polyline points="15 8 19 12 15 16"/>
+                      <line x1="5" y1="12" x2="19" y2="12"/>
+                    </svg>
+                  </button>
                 </div>
-                <button id="bookThemeBtn" type="button" class="reader-icon-btn" title="切换暗色 / 浅色风格">☀ 浅色</button>
-                <button id="bookFullscreenBtn" type="button" class="reader-icon-btn" title="全屏阅读">⛶ 全屏</button>
+                <span class="book-toolbar-sep" aria-hidden="true"></span>
+                <button id="bookThemeBtn" type="button" class="reader-icon-btn book-icon-only" data-tip="切换浅色模式" aria-label="切换浅色或暗色模式">
+                  <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="4"/>
+                    <line x1="12" y1="2" x2="12" y2="5"/>
+                    <line x1="12" y1="19" x2="12" y2="22"/>
+                    <line x1="4.93" y1="4.93" x2="7.05" y2="7.05"/>
+                    <line x1="16.95" y1="16.95" x2="19.07" y2="19.07"/>
+                    <line x1="2" y1="12" x2="5" y2="12"/>
+                    <line x1="19" y1="12" x2="22" y2="12"/>
+                    <line x1="4.93" y1="19.07" x2="7.05" y2="16.95"/>
+                    <line x1="16.95" y1="7.05" x2="19.07" y2="4.93"/>
+                  </svg>
+                  <svg class="icon-moon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+                  </svg>
+                </button>
+                <button id="bookFullscreenBtn" type="button" class="reader-icon-btn book-icon-only tip-right" data-tip="全屏阅读" aria-label="全屏阅读">
+                  <svg class="icon-fs-enter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="15 3 21 3 21 9"/>
+                    <polyline points="9 21 3 21 3 15"/>
+                    <line x1="21" y1="3" x2="14" y2="10"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                  </svg>
+                  <svg class="icon-fs-exit hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="4 14 10 14 10 20"/>
+                    <polyline points="20 10 14 10 14 4"/>
+                    <line x1="14" y1="10" x2="21" y2="3"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                  </svg>
+                </button>
               </div>
             </div>
 
@@ -370,9 +436,9 @@
                 <button id="bookSearchCloseBtn" type="button" class="book-search-nav-btn" title="关闭搜索 (Esc)">✕</button>
               </div>
               <div class="book-search-options">
-                <button id="bookSearchCaseBtn" type="button" class="book-search-opt-btn" aria-pressed="false" title="区分大小写（默认不区分）">Aa 区分大小写</button>
-                <button id="bookSearchWordBtn" type="button" class="book-search-opt-btn" aria-pressed="false" title="全字匹配（默认关闭）">\b 全字匹配</button>
-                <button id="bookSearchWildcardBtn" type="button" class="book-search-opt-btn" aria-pressed="false" title="支持通配符：* 匹配任意字符，? 匹配单个字符（默认关闭）">*? 通配符</button>
+                <button id="bookSearchCaseBtn" type="button" class="book-search-opt-btn tip-left" aria-pressed="false" data-tip="区分大小写">Aa</button>
+                <button id="bookSearchWordBtn" type="button" class="book-search-opt-btn" aria-pressed="false" data-tip="全字匹配">\b</button>
+                <button id="bookSearchWildcardBtn" type="button" class="book-search-opt-btn" aria-pressed="false" data-tip="通配符 (* / ?)">*?</button>
               </div>
               <div id="bookSearchResults" class="book-search-results hidden"></div>
             </div>
