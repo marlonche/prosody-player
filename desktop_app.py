@@ -473,6 +473,7 @@ def main() -> int:
             "--no-default-browser-check",
             "--disable-extensions",
             "--disable-component-update",
+            "--disable-features=Translate,TranslateUI",
             "--window-size=1440,920",
         ]
         if _is_macos():
