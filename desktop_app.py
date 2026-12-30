@@ -210,21 +210,69 @@ def _stop_stale_port_listener(port: int) -> None:
         pass
 
 
+def find_macos_app_bundle() -> str | None:
+    """Locate a Chromium .app bundle on macOS to launch via LaunchServices (`open -n -W -a`)."""
+    candidates = [
+        "/Applications/Google Chrome.app",
+        "/Applications/Microsoft Edge.app",
+        "/Applications/Brave Browser.app",
+        "/Applications/Chromium.app",
+        "/Applications/Vivaldi.app",
+        str(Path.home() / "Applications/Google Chrome.app"),
+        str(Path.home() / "Applications/Microsoft Edge.app"),
+    ]
+    for c in candidates:
+        if Path(c).is_dir():
+            return c
+    return None
+
+
+def _find_macos_profile_browser_pids(profile_dir: Path) -> list[int]:
+    """Return main browser PID(s) launched with our isolated --user-data-dir (never touches user's normal Chrome)."""
+    marker = f"--user-data-dir={profile_dir}"
+    pids: list[int] = []
+    try:
+        r = subprocess.run(
+            ["ps", "-axo", "pid=,command="],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        for line in (r.stdout or "").splitlines():
+            if marker not in line:
+                continue
+            if ".app/Contents/MacOS/" not in line:
+                continue
+            if " Helper" in line or "--type=" in line:
+                continue
+            parts = line.strip().split(None, 1)
+            if parts and parts[0].isdigit():
+                pids.append(int(parts[0]))
+    except Exception:
+        pass
+    return pids
+
+
+def _stop_macos_profile_browser(profile_dir: Path) -> None:
+    """Gracefully quit our isolated Chrome/Edge app instance when the window is closed."""
+    pids = _find_macos_profile_browser_pids(profile_dir)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+    deadline = time.time() + 3.0
+    while pids and time.time() < deadline:
+        pids = [p for p in pids if _is_pid_alive(p)]
+        if not pids:
+            return
+        time.sleep(0.08)
+
+
 def find_app_browser() -> str | None:
     """Locate a Chromium-based browser supporting --app standalone window mode."""
     if _is_macos():
-        candidates = [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
-            str(Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-            str(Path.home() / "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
-        ]
-        for c in candidates:
-            if Path(c).is_file():
-                return c
+        return find_macos_app_bundle()
     elif _is_windows():
         pf = os.environ.get("ProgramFiles", r"C:\Program Files")
         pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
@@ -256,15 +304,18 @@ def find_app_browser() -> str | None:
 
 
 def _focus_existing_window(browser_pid: int | None) -> None:
-    if _is_macos() and browser_pid:
-        try:
-            script = (
-                f'tell application "System Events" to set frontmost of '
-                f'(first process whose unix id is {int(browser_pid)}) to true'
-            )
-            subprocess.run(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
-        except Exception:
-            pass
+    if _is_macos():
+        pids = _find_macos_profile_browser_pids(PROFILE_DIR)
+        target_pid = pids[0] if pids else browser_pid
+        if target_pid:
+            try:
+                script = (
+                    f'tell application "System Events" to set frontmost of '
+                    f'(first process whose unix id is {int(target_pid)}) to true'
+                )
+                subprocess.run(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+            except Exception:
+                pass
 
 
 def _resolve_vc_engine(cli_vc: str | None) -> str:
@@ -366,6 +417,8 @@ def main() -> int:
     browser_proc: subprocess.Popen | None = None
 
     def _cleanup(*_a):
+        if _is_macos():
+            _stop_macos_profile_browser(PROFILE_DIR)
         _terminate_proc(browser_proc, wait_sec=2.5)
         _terminate_proc(server_proc, wait_sec=2.5)
         try:
@@ -413,17 +466,23 @@ def main() -> int:
 
         # 4. Launch standalone Chromium app window with isolated persistent profile
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-        browser_cmd = [
-            browser_bin,
+        chrome_args = [
             f"--app={app_url}",
             f"--user-data-dir={PROFILE_DIR}",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-extensions",
+            "--disable-component-update",
             "--window-size=1440,920",
         ]
-        if not _is_macos() and not _is_windows():
-            browser_cmd.append("--class=ProsodyStage")
+        if _is_macos():
+            # Launch via macOS LaunchServices (`open -n -W -a`) so Chrome runs under Google's own
+            # app identity rather than inheriting Prosody Stage's TCC responsible process.
+            browser_cmd = ["/usr/bin/open", "-n", "-W", "-a", browser_bin, "--args", *chrome_args]
+        else:
+            browser_cmd = [browser_bin, *chrome_args]
+            if not _is_windows():
+                browser_cmd.append("--class=ProsodyStage")
 
         browser_proc = subprocess.Popen(
             browser_cmd,
