@@ -2452,10 +2452,25 @@ async def handle_search_book(request: web.Request) -> web.Response:
     book_id = (request.match_info.get("book_id") or "").strip()
     query = (request.query.get("q") or "").strip()
     variant = (request.query.get("variant") or "orig").strip().lower()
+    case_sensitive = (request.query.get("case") or "0").strip().lower() in ("1", "true", "yes")
+    whole_word = (request.query.get("whole") or "0").strip().lower() in ("1", "true", "yes")
+    wildcard = (request.query.get("wildcard") or "0").strip().lower() in ("1", "true", "yes")
     if not query:
-        return web.json_response({"book_id": book_id, "query": "", "total_hits": 0, "total_pages": 0, "truncated": False, "hits": []})
+        return web.json_response({
+            "book_id": book_id,
+            "query": "",
+            "case_sensitive": case_sensitive,
+            "whole_word": whole_word,
+            "wildcard": wildcard,
+            "total_hits": 0,
+            "total_pages": 0,
+            "truncated": False,
+            "hits": [],
+        })
     try:
-        res = await asyncio.to_thread(search_book_pdf, book_id, query, DATA_DIR, variant)
+        res = await asyncio.to_thread(
+            search_book_pdf, book_id, query, DATA_DIR, variant, case_sensitive, whole_word, wildcard
+        )
     except FileNotFoundError as exc:
         return web.json_response({"error": str(exc)}, status=404)
     except ValueError as exc:

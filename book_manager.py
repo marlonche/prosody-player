@@ -2502,29 +2502,114 @@ def _resolve_pdf_file_for_variant(book: dict, data_dir: Path, variant: str = "or
     return fp
 
 
-def _make_snippet(page_text: str, query: str, occ_idx: int = 0, radius: int = 44) -> str:
-    clean = re.sub(r"\s+", " ", page_text or "").strip()
-    if not clean:
+def _build_pdf_search_regex(
+    query: str,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+    wildcard: bool = False,
+) -> re.Pattern:
+    """Compile a regex for PDF full-text search supporting case, whole-word, and */? wildcards."""
+    q = re.sub(r"\s+", " ", (query or "").strip())
+    if not q:
+        raise ValueError("搜索关键词不能为空")
+
+    has_space = " " in q
+    if wildcard:
+        # Tokenize literal spans, spaces, `*`, and `?`
+        parts: list[str] = []
+        n = len(q)
+        for i, ch in enumerate(q):
+            if ch == "*":
+                is_at_end = i == n - 1
+                is_at_start = i == 0
+                if whole_word and not has_space:
+                    parts.append(r"[A-Za-z0-9_\-]*")
+                elif is_at_end or is_at_start:
+                    # Leading/trailing `*` expands to the rest of the word (e.g. `agent*` -> `agentic`)
+                    parts.append(r"[A-Za-z0-9_\u4e00-\u9fff\-]*")
+                else:
+                    # Mid-pattern `*` can span characters/words non-greedily within a line/paragraph
+                    parts.append(r"[^\n]{0,60}?")
+            elif ch == "?":
+                parts.append(r"[A-Za-z0-9_\-]" if (whole_word and not has_space) else r"[^\n]")
+            elif ch == " ":
+                parts.append(r"\s+")
+            else:
+                parts.append(re.escape(ch))
+        expr = "".join(parts)
+    else:
+        expr = re.escape(q).replace(r"\ ", r"\s+")
+
+    if whole_word:
+        first_ch = q[0]
+        last_ch = q[-1]
+        if first_ch.isalnum() or first_ch in ("_", "*", "?"):
+            expr = r"(?<![A-Za-z0-9_])" + expr
+        if last_ch.isalnum() or last_ch in ("_", "*", "?"):
+            expr = expr + r"(?![A-Za-z0-9_])"
+
+    flags = 0 if case_sensitive else re.IGNORECASE
+    return re.compile(expr, flags)
+
+
+def _make_snippet_at(text: str, start: int, end: int, radius: int = 44) -> str:
+    if not text:
         return ""
-    low = clean.lower()
-    ql = query.lower()
-    pos = -1
-    start_from = 0
-    for _ in range(occ_idx + 1):
-        p = low.find(ql, start_from)
-        if p < 0:
-            break
-        pos = p
-        start_from = p + max(1, len(ql))
-    if pos < 0:
-        pos = low.find(ql)
-    if pos < 0:
-        return clean[: radius * 2]
-    s0 = max(0, pos - radius)
-    s1 = min(len(clean), pos + len(ql) + radius)
+    s0 = max(0, start - radius)
+    s1 = min(len(text), end + radius)
     prefix = "…" if s0 > 0 else ""
-    suffix = "…" if s1 < len(clean) else ""
-    return f"{prefix}{clean[s0:s1].strip()}{suffix}"
+    suffix = "…" if s1 < len(text) else ""
+    return f"{prefix}{text[s0:s1].strip()}{suffix}"
+
+
+def _extract_page_block_char_streams(page) -> list[tuple[str, list[tuple[int, tuple[float, float, float, float]] | None]]]:
+    """Extract normalized text and per-character (line_id, bbox) stream for each text block on a PDF page."""
+    raw = page.get_text("rawdict", sort=True)
+    streams: list[tuple[str, list[tuple[int, tuple[float, float, float, float]] | None]]] = []
+    line_seq = 0
+
+    for blk in raw.get("blocks") or []:
+        if blk.get("type") != 0:
+            continue
+        chars_out: list[str] = []
+        boxes_out: list[tuple[int, tuple[float, float, float, float]] | None] = []
+
+        for ln in blk.get("lines") or []:
+            line_chars: list[str] = []
+            line_boxes: list[tuple[int, tuple[float, float, float, float]] | None] = []
+            for sp in ln.get("spans") or []:
+                for ch_obj in sp.get("chars") or []:
+                    c = str(ch_obj.get("c") or "")
+                    if not c:
+                        continue
+                    bb = ch_obj.get("bbox")
+                    box = (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])) if bb and len(bb) == 4 else None
+                    if c.isspace():
+                        if line_chars and line_chars[-1] != " ":
+                            line_chars.append(" ")
+                            line_boxes.append((line_seq, box) if box else None)
+                    else:
+                        line_chars.append(c)
+                        line_boxes.append((line_seq, box) if box else None)
+            # Trim leading/trailing spaces on this line
+            while line_chars and line_chars[0] == " ":
+                line_chars.pop(0)
+                line_boxes.pop(0)
+            while line_chars and line_chars[-1] == " ":
+                line_chars.pop()
+                line_boxes.pop()
+            if not line_chars:
+                continue
+            if chars_out:
+                chars_out.append(" ")
+                boxes_out.append(None)
+            chars_out.extend(line_chars)
+            boxes_out.extend(line_boxes)
+            line_seq += 1
+
+        if chars_out:
+            streams.append(("".join(chars_out), boxes_out))
+    return streams
 
 
 def search_book_pdf(
@@ -2532,14 +2617,34 @@ def search_book_pdf(
     query: str,
     data_dir: Path,
     variant: str = "orig",
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+    wildcard: bool = False,
     max_hits: int = 240,
 ) -> dict:
-    """Full-text search across all pages of a PDF book using native PyMuPDF search_for."""
+    """Full-text search across all pages of a PDF book with case-sensitivity, whole-word, and */? wildcards."""
     import fitz
 
     q = re.sub(r"\s+", " ", (query or "").strip())
     if not q:
-        return {"book_id": book_id, "query": "", "total_hits": 0, "total_pages": 0, "truncated": False, "hits": []}
+        return {
+            "book_id": book_id,
+            "query": "",
+            "case_sensitive": bool(case_sensitive),
+            "whole_word": bool(whole_word),
+            "wildcard": bool(wildcard),
+            "total_hits": 0,
+            "total_pages": 0,
+            "truncated": False,
+            "hits": [],
+        }
+
+    pattern = _build_pdf_search_regex(
+        q,
+        case_sensitive=bool(case_sensitive),
+        whole_word=bool(whole_word),
+        wildcard=bool(wildcard),
+    )
 
     books = _read_registry(data_dir)
     book = next((b for b in books if b.get("id") == book_id), None)
@@ -2555,30 +2660,69 @@ def search_book_pdf(
     try:
         for p_idx in range(doc.page_count):
             page = doc[p_idx]
-            rects = page.search_for(q, quads=False)
-            if not rects:
+            # Fast Stage-1 pre-filter on plain page text
+            plain = re.sub(r"\s+", " ", page.get_text("text") or "")
+            if not plain or not pattern.search(plain):
                 continue
-            matched_pages += 1
+
             pw = max(1.0, float(page.rect.width))
             ph = max(1.0, float(page.rect.height))
-            page_txt = page.get_text("text") or ""
+            streams = _extract_page_block_char_streams(page)
+            page_had_hit = False
 
-            # Sort rects top-to-bottom, left-to-right
-            rects.sort(key=lambda r: (round(float(r.y0), 1), float(r.x0)))
-            for occ_i, r in enumerate(rects):
-                if len(hits) >= max_hits:
-                    truncated = True
+            for blk_text, blk_boxes in streams:
+                for m in pattern.finditer(blk_text):
+                    if m.start() == m.end():
+                        continue
+                    # Group character bboxes by line_id so multi-line matches produce crisp per-line rects
+                    by_line: dict[int, list[float]] = {}
+                    for ci in range(m.start(), m.end()):
+                        item = blk_boxes[ci]
+                        if item is None:
+                            continue
+                        lid, (x0, y0, x1, y1) = item
+                        if x1 <= x0 or y1 <= y0:
+                            continue
+                        acc = by_line.get(lid)
+                        if acc is None:
+                            by_line[lid] = [x0, y0, x1, y1]
+                        else:
+                            if x0 < acc[0]: acc[0] = x0
+                            if y0 < acc[1]: acc[1] = y0
+                            if x1 > acc[2]: acc[2] = x1
+                            if y1 > acc[3]: acc[3] = y1
+
+                    if not by_line:
+                        continue
+
+                    norm_rects: list[list[float]] = []
+                    for lid in sorted(by_line.keys()):
+                        x0, y0, x1, y1 = by_line[lid]
+                        norm_rects.append([
+                            round(max(0.0, min(1.0, x0 / pw)), 5),
+                            round(max(0.0, min(1.0, y0 / ph)), 5),
+                            round(max(0.0, min(1.0, x1 / pw)), 5),
+                            round(max(0.0, min(1.0, y1 / ph)), 5),
+                        ])
+
+                    if len(hits) >= max_hits:
+                        truncated = True
+                        break
+
+                    page_had_hit = True
+                    hits.append({
+                        "index": len(hits),
+                        "page": p_idx + 1,
+                        "rect": norm_rects[0],
+                        "rects": norm_rects,
+                        "match_text": m.group(0),
+                        "snippet": _make_snippet_at(blk_text, m.start(), m.end()),
+                    })
+                if truncated:
                     break
-                x0 = max(0.0, min(1.0, float(r.x0) / pw))
-                y0 = max(0.0, min(1.0, float(r.y0) / ph))
-                x1 = max(0.0, min(1.0, float(r.x1) / pw))
-                y1 = max(0.0, min(1.0, float(r.y1) / ph))
-                hits.append({
-                    "index": len(hits),
-                    "page": p_idx + 1,
-                    "rect": [round(x0, 5), round(y0, 5), round(x1, 5), round(y1, 5)],
-                    "snippet": _make_snippet(page_txt, q, occ_i),
-                })
+
+            if page_had_hit:
+                matched_pages += 1
             if truncated:
                 break
     finally:
@@ -2587,6 +2731,9 @@ def search_book_pdf(
     return {
         "book_id": book_id,
         "query": q,
+        "case_sensitive": bool(case_sensitive),
+        "whole_word": bool(whole_word),
+        "wildcard": bool(wildcard),
         "total_hits": len(hits),
         "total_pages": matched_pages,
         "truncated": truncated,

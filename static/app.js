@@ -166,6 +166,9 @@
   const bookSearchPrevBtn = $("bookSearchPrevBtn");
   const bookSearchNextBtn = $("bookSearchNextBtn");
   const bookSearchCloseBtn = $("bookSearchCloseBtn");
+  const bookSearchCaseBtn = $("bookSearchCaseBtn");
+  const bookSearchWordBtn = $("bookSearchWordBtn");
+  const bookSearchWildcardBtn = $("bookSearchWildcardBtn");
   const bookSearchResults = $("bookSearchResults");
   const bookLinkPopover = $("bookLinkPopover");
   const bookLinkPopTitle = $("bookLinkPopTitle");
@@ -317,7 +320,10 @@
     bookAiTranslateLoadingKey: "",
     bookAiTranslateProgress: 0,
     bookSearchQuery: "",
-    bookSearchHits: [], // [{ index, page, rect: [x0,y0,x1,y1], snippet }]
+    bookSearchCase: false,
+    bookSearchWholeWord: false,
+    bookSearchWildcard: false,
+    bookSearchHits: [], // [{ index, page, rect: [x0,y0,x1,y1], rects: [...], match_text, snippet }]
     bookSearchActiveIdx: -1,
     bookSearchLoading: false,
     bookJumpHistory: [], // [{ page, page_offset_ratio }]
@@ -7732,15 +7738,18 @@
     if (!pageHits.length) return;
     const frag = document.createDocumentFragment();
     pageHits.forEach((h) => {
-      const [x0, y0, x1, y1] = h.rect || [0, 0, 0, 0];
-      if (x1 <= x0 || y1 <= y0) return;
-      const box = document.createElement("div");
-      box.className = `book-search-hit${h.index === state.bookSearchActiveIdx ? " is-active" : ""}`;
-      box.style.left = `${(x0 * 100).toFixed(3)}%`;
-      box.style.top = `${(y0 * 100).toFixed(3)}%`;
-      box.style.width = `${Math.max(0.4, (x1 - x0) * 100).toFixed(3)}%`;
-      box.style.height = `${Math.max(0.6, (y1 - y0) * 100).toFixed(3)}%`;
-      frag.appendChild(box);
+      const rectList = Array.isArray(h.rects) && h.rects.length ? h.rects : (h.rect ? [h.rect] : []);
+      rectList.forEach((r) => {
+        const [x0, y0, x1, y1] = r || [0, 0, 0, 0];
+        if (x1 <= x0 || y1 <= y0) return;
+        const box = document.createElement("div");
+        box.className = `book-search-hit${h.index === state.bookSearchActiveIdx ? " is-active" : ""}`;
+        box.style.left = `${(x0 * 100).toFixed(3)}%`;
+        box.style.top = `${(y0 * 100).toFixed(3)}%`;
+        box.style.width = `${Math.max(0.4, (x1 - x0) * 100).toFixed(3)}%`;
+        box.style.height = `${Math.max(0.6, (y1 - y0) * 100).toFixed(3)}%`;
+        frag.appendChild(box);
+      });
     });
     layer.appendChild(frag);
   }
@@ -7752,15 +7761,36 @@
     });
   }
 
-  function highlightSearchSnippetHtml(snippet, query) {
+  function highlightSearchSnippetHtml(snippet, matchTerm) {
     const safeSnip = escapeHtml(snippet || "");
-    const q = (query || "").trim();
-    if (!q) return safeSnip;
-    const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const term = escapeHtml((matchTerm || "").trim());
+    if (!term) return safeSnip;
+    const escapedTerm = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const flags = state.bookSearchCase ? "g" : "gi";
     try {
-      return safeSnip.replace(new RegExp(`(${escapedQ})`, "gi"), "<mark>$1</mark>");
+      return safeSnip.replace(new RegExp(`(${escapedTerm})`, flags), "<mark>$1</mark>");
     } catch (_) {
       return safeSnip;
+    }
+  }
+
+  function syncBookSearchOptionButtons() {
+    if (bookSearchCaseBtn) {
+      bookSearchCaseBtn.classList.toggle("is-active", state.bookSearchCase);
+      bookSearchCaseBtn.setAttribute("aria-pressed", String(state.bookSearchCase));
+    }
+    if (bookSearchWordBtn) {
+      bookSearchWordBtn.classList.toggle("is-active", state.bookSearchWholeWord);
+      bookSearchWordBtn.setAttribute("aria-pressed", String(state.bookSearchWholeWord));
+    }
+    if (bookSearchWildcardBtn) {
+      bookSearchWildcardBtn.classList.toggle("is-active", state.bookSearchWildcard);
+      bookSearchWildcardBtn.setAttribute("aria-pressed", String(state.bookSearchWildcard));
+    }
+    if (bookSearchInput) {
+      bookSearchInput.placeholder = state.bookSearchWildcard
+        ? "支持 *（任意字符）和 ?（单字符），如 agent*…"
+        : "搜索 PDF 正文关键词…";
     }
   }
 
@@ -7805,7 +7835,7 @@
       btn.dataset.hitIdx = String(i);
       btn.innerHTML = `
         <span class="book-search-pg">P.${h.page}</span>
-        <span class="book-search-snip">${highlightSearchSnippetHtml(h.snippet, state.bookSearchQuery)}</span>
+        <span class="book-search-snip">${highlightSearchSnippetHtml(h.snippet, h.match_text || state.bookSearchQuery)}</span>
       `;
       frag.appendChild(btn);
     });
@@ -7851,9 +7881,14 @@
 
     try {
       const variant = state.bookShowTranslated && bk.translated_export_ready ? "zh" : "orig";
-      const resp = await fetch(
-        `/api/books/${encodeURIComponent(bk.id)}/search?q=${encodeURIComponent(q)}&variant=${variant}`
-      );
+      const qs = new URLSearchParams({
+        q,
+        variant,
+        case: state.bookSearchCase ? "1" : "0",
+        whole: state.bookSearchWholeWord ? "1" : "0",
+        wildcard: state.bookSearchWildcard ? "1" : "0",
+      });
+      const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/search?${qs.toString()}`);
       const data = await resp.json().catch(() => ({}));
       if (seq !== bookSearchReqSeq) return;
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
@@ -12624,6 +12659,21 @@
   }
   if (bookSearchCloseBtn) {
     bookSearchCloseBtn.addEventListener("click", () => closeBookSearch(true));
+  }
+  const toggleBookSearchOption = (prop) => {
+    state[prop] = !state[prop];
+    syncBookSearchOptionButtons();
+    const curQ = (bookSearchInput && bookSearchInput.value.trim()) || state.bookSearchQuery;
+    if (curQ) runBookPdfSearch(curQ);
+  };
+  if (bookSearchCaseBtn) {
+    bookSearchCaseBtn.addEventListener("click", () => toggleBookSearchOption("bookSearchCase"));
+  }
+  if (bookSearchWordBtn) {
+    bookSearchWordBtn.addEventListener("click", () => toggleBookSearchOption("bookSearchWholeWord"));
+  }
+  if (bookSearchWildcardBtn) {
+    bookSearchWildcardBtn.addEventListener("click", () => toggleBookSearchOption("bookSearchWildcard"));
   }
   if (bookSearchResults) {
     bookSearchResults.addEventListener("click", (e) => {

@@ -2637,6 +2637,43 @@ html, body {
   opacity: 0.4;
   cursor: default;
 }
+.book-search-options {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--reader-border);
+  background: var(--reader-quote-bg);
+  flex-wrap: wrap;
+}
+.book-search-opt-btn {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: 1px solid var(--reader-border);
+  background: transparent;
+  color: var(--reader-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+  white-space: nowrap;
+}
+.book-search-opt-btn:hover {
+  color: var(--reader-bold);
+  border-color: var(--reader-link);
+}
+.book-search-opt-btn.is-active {
+  background: rgba(226, 196, 126, 0.2);
+  border-color: var(--reader-link);
+  color: var(--reader-bold);
+}
+.article-reader-stage.theme-light .book-search-opt-btn.is-active {
+  background: rgba(11, 87, 208, 0.12);
+  border-color: #0b57d0;
+  color: #0b57d0;
+}
 .book-search-results {
   overflow-y: auto;
   max-height: 360px;
