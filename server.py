@@ -2874,6 +2874,43 @@ async def handle_export_translated_book(request: web.Request) -> web.StreamRespo
     )
 
 
+async def handle_desktop_ws(request: web.Request) -> web.WebSocketResponse:
+    """Keep-alive WebSocket used by desktop_app.py to shut down cleanly when the app window closes."""
+    ws = web.WebSocketResponse(heartbeat=15.0)
+    await ws.prepare(request)
+
+    app = request.app
+    clients = app["desktop_ws_clients"]
+    clients.add(ws)
+    app["desktop_ws_seen"] = True
+
+    pending = app.get("desktop_shutdown_handle")
+    if pending is not None:
+        pending.cancel()
+        app["desktop_shutdown_handle"] = None
+
+    try:
+        async for msg in ws:
+            if msg.type == web.WSMsgType.TEXT and msg.data == "ping":
+                await ws.send_str("pong")
+    finally:
+        clients.discard(ws)
+        if os.environ.get("PROSODY_DESKTOP_APP") == "1" and not clients and app.get("desktop_ws_seen"):
+            grace = float(os.environ.get("PROSODY_DESKTOP_GRACE") or "2.5")
+            loop = asyncio.get_running_loop()
+
+            def _trigger_shutdown():
+                app["desktop_shutdown_handle"] = None
+                if not app["desktop_ws_clients"]:
+                    ev = app.get("desktop_shutdown_event")
+                    if ev is not None:
+                        ev.set()
+
+            app["desktop_shutdown_handle"] = loop.call_later(grace, _trigger_shutdown)
+
+    return ws
+
+
 @web.middleware
 async def no_cache_ui_middleware(request: web.Request, handler):
     resp = await handler(request)
@@ -2889,9 +2926,15 @@ def create_app() -> web.Application:
         client_max_size=512 * 1024 * 1024,
         middlewares=[no_cache_ui_middleware],
     )
+    app["desktop_ws_clients"] = set()
+    app["desktop_ws_seen"] = False
+    app["desktop_shutdown_handle"] = None
+    app["desktop_shutdown_event"] = None
+
     app.router.add_get("/", handle_index)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     app.router.add_get("/api/health", handle_health)
+    app.router.add_get("/api/desktop/ws", handle_desktop_ws)
     app.router.add_get("/api/capabilities", handle_capabilities)
     app.router.add_get("/api/settings", handle_get_settings)
     app.router.add_put("/api/settings", handle_put_settings)
@@ -2968,8 +3011,45 @@ def create_app() -> web.Application:
     return app
 
 
+async def _run_server(host: str, port: int) -> None:
+    app = create_app()
+    shutdown_event = asyncio.Event()
+    app["desktop_shutdown_event"] = shutdown_event
+
+    loop = asyncio.get_running_loop()
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                loop.add_signal_handler(sig, shutdown_event.set)
+            except (NotImplementedError, RuntimeError):
+                pass
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host=host, port=port)
+    await site.start()
+    print(f"Prosody Player running at http://{host}:{port}", flush=True)
+    try:
+        await shutdown_event.wait()
+    finally:
+        pending = app.get("desktop_shutdown_handle")
+        if pending is not None:
+            pending.cancel()
+        for ws in list(app["desktop_ws_clients"]):
+            try:
+                await ws.close()
+            except Exception:
+                pass
+        await runner.cleanup()
+
+
 if __name__ == "__main__":
+    import signal
+
     port = int((os.environ.get("PORT") or "8765").strip())
     host = (os.environ.get("HOST") or "127.0.0.1").strip() or "127.0.0.1"
-    print(f"Prosody Player running at http://{host}:{port}")
-    web.run_app(create_app(), host=host, port=port, print=None)
+    try:
+        asyncio.run(_run_server(host, port))
+    except KeyboardInterrupt:
+        pass

@@ -15568,8 +15568,42 @@
     new ResizeObserver(scheduleRefit).observe(stageCanvasWrap);
   }
 
+  // Desktop App lifecycle bridge: keep WebSocket open while window is alive so closing the window stops server.py
+  let desktopAppWs = null;
+  let desktopAppUnloading = false;
+  (function initDesktopAppBridge() {
+    let isDesktop = false;
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      if (qs.get("desktop_app") === "1") {
+        isDesktop = true;
+        sessionStorage.setItem("prosody_desktop_app", "1");
+      } else if (sessionStorage.getItem("prosody_desktop_app") === "1") {
+        isDesktop = true;
+      }
+    } catch (_) { }
+    if (!isDesktop) return;
+
+    const connectWs = () => {
+      if (desktopAppUnloading) return;
+      try {
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(`${proto}//${window.location.host}/api/desktop/ws`);
+        desktopAppWs = ws;
+        ws.addEventListener("close", () => {
+          if (desktopAppWs === ws) desktopAppWs = null;
+          if (!desktopAppUnloading) {
+            setTimeout(connectWs, 600);
+          }
+        });
+      } catch (_) { }
+    };
+    connectWs();
+  })();
+
   // Persist current episode & book line position on tab close / Cmd+R refresh
   const flushCurrentProgressOnLeave = () => {
+    desktopAppUnloading = true;
     if (state.episode && state.episode.id) {
       const t = state.isReplayingPractice ? practice.replay.savedMediaTime : getMediaTime();
       saveEpisodeProgress(state.episode.id, t, true, true);
@@ -15577,6 +15611,9 @@
     }
     if (state.activeBook && bookReaderStage && !bookReaderStage.classList.contains("hidden")) {
       saveBookProgressNow(true);
+    }
+    if (desktopAppWs && desktopAppWs.readyState === WebSocket.OPEN) {
+      try { desktopAppWs.close(1000, "window closed"); } catch (_) { }
     }
   };
   window.addEventListener("pagehide", flushCurrentProgressOnLeave);
