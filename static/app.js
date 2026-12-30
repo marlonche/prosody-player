@@ -6995,6 +6995,7 @@
     let s = escapeHtml(str || "");
     s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
     return s;
   }
 
@@ -7022,11 +7023,22 @@
           out.push('<ul class="rl-ai-explain-list">');
           inList = true;
         }
-        out.push(`<li>${formatAiExplainInline(bm[1])}</li>`);
+        const itemBody = bm[1];
+        const subM = itemBody.match(/^\*\*([^*]{1,24}?)\*\*\s*([：:])\s*(.*)$/);
+        if (subM) {
+          out.push(`<li><span class="rl-ai-sublabel">${escapeHtml(subM[1] + subM[2])}</span> ${formatAiExplainInline(subM[3])}</li>`);
+        } else {
+          out.push(`<li>${formatAiExplainInline(itemBody)}</li>`);
+        }
       } else {
         closeList();
         const heading = line.replace(/^#{1,4}\s+/, "");
-        out.push(`<p>${formatAiExplainInline(heading)}</p>`);
+        const subH = heading.match(/^\*\*([^*]{1,24}?)\*\*\s*([：:])\s*(.*)$/);
+        if (subH) {
+          out.push(`<p><span class="rl-ai-sublabel">${escapeHtml(subH[1] + subH[2])}</span> ${formatAiExplainInline(subH[3])}</p>`);
+        } else {
+          out.push(`<p>${formatAiExplainInline(heading)}</p>`);
+        }
       }
     });
     closeList();
@@ -7050,7 +7062,7 @@
     return `
       <div class="rl-section rl-ai-explain-section">
         <div class="rl-section-label rl-label-row">
-          <span>✨ AI 语境精讲</span>
+          <span>✦ AI 语境精讲</span>
           <span class="rl-ai-explain-head-right">
             <span class="rl-ai-model rl-ai-explain-model">${escapeHtml(modelLabel)}</span>
             <button type="button" class="rl-ai-regen-btn" title="用当前本地模型重新解析">↻</button>
@@ -9804,7 +9816,7 @@
       parts.push(`
         <div class="rl-section">
           <div class="rl-section-label rl-label-row">
-            <span>✨ AI 翻译</span>
+            <span>✦ AI 翻译</span>
             ${aiTransModel ? `<span class="rl-ai-model">${escapeHtml(aiTransModel)}</span>` : ""}
           </div>
           <div class="rl-trans-box is-ai">${escapeHtml(aiTransText)}</div>
@@ -10265,7 +10277,7 @@
       parts.push(`
         <div class="rl-section">
           <div class="rl-section-label rl-label-row">
-            <span>✨ AI 翻译</span>
+            <span>✦ AI 翻译</span>
             ${aiTransModel ? `<span class="rl-ai-model">${escapeHtml(aiTransModel)}</span>` : ""}
           </div>
           <div class="rl-trans-box is-ai">${escapeHtml(aiTransText)}</div>
