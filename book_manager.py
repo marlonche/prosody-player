@@ -200,6 +200,25 @@ def _write_registry(data_dir: Path, books: list[dict]) -> None:
         tmp.replace(p)
 
 
+def _is_path_in_data_dir(fp: Path, data_dir: Path) -> bool:
+    try:
+        fp.resolve().relative_to(data_dir.resolve())
+        return True
+    except Exception:
+        return False
+
+
+def _strip_ps_annots_in_memory(page) -> None:
+    """Remove ProsodyStage-tagged annotations from an in-memory page before web PNG rendering (never saved)."""
+    try:
+        for annot in list(page.annots() or []):
+            subj = str((annot.info or {}).get("subject") or "")
+            if subj.startswith("ps-ann:"):
+                page.delete_annot(annot)
+    except Exception:
+        pass
+
+
 def _resolve_book_file(book: dict, data_dir: Path) -> Path:
     fp = Path(book.get("file_path") or "")
     if not fp.is_absolute():
@@ -615,6 +634,7 @@ def _render_pdf_page_png(
         if page_num < 1 or page_num > doc.page_count:
             raise ValueError(f"页码超出范围（1–{doc.page_count}）")
         page = doc[page_num - 1]
+        _strip_ps_annots_in_memory(page)
         rect = page.rect
         # Exact 1:1 physical Retina pixel rendering so browser performs ZERO bilinear resampling!
         scale = max(1.0, min(6.0, float(req_w) / max(1.0, float(rect.width))))
@@ -2091,6 +2111,7 @@ def get_book_detail(book_id: str, data_dir: Path) -> dict:
     merged["translated_export_ready"] = copy_info["ready"]
     merged["translated_export_ext"] = copy_info["ext"]
     merged["translated_units"] = copy_info["translated_units"]
+    merged["modified_rel_path"] = copy_info.get("in_data_rel") or ""
     return merged
 
 
@@ -2253,6 +2274,20 @@ def update_book_progress(book_id: str, pos: dict, data_dir: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 VALID_ANNOTATION_COLORS = ("yellow", "green", "blue", "pink", "purple")
+_PDF_HIGHLIGHT_RGB = {
+    "yellow": (1.0, 0.90, 0.35),
+    "green": (0.52, 0.88, 0.52),
+    "blue": (0.48, 0.78, 1.0),
+    "pink": (1.0, 0.60, 0.72),
+    "purple": (0.78, 0.62, 1.0),
+}
+_EPUB_HIGHLIGHT_HEX = {
+    "yellow": "#fff3a3",
+    "green": "#c8f5c8",
+    "blue": "#c5e4ff",
+    "pink": "#ffd0dc",
+    "purple": "#e5d1ff",
+}
 _ANNOT_LOCK = threading.Lock()
 
 
@@ -2299,6 +2334,217 @@ def list_book_annotations(book_id: str, data_dir: Path) -> list[dict]:
     with _ANNOT_LOCK:
         items = _read_annotations_unlocked(data_dir, book_id)
     return _sort_annotations(items)
+
+
+def _apply_ps_annotations_to_pdf_page(page, page_items: list[dict]) -> None:
+    """Replace ProsodyStage-tagged PDF /Highlight annotations on `page` with `page_items`."""
+    import fitz
+
+    # Remove only our previous annotations; preserve all pre-existing third-party PDF annotations
+    for annot in list(page.annots() or []):
+        subj = str((annot.info or {}).get("subject") or "")
+        if subj.startswith("ps-ann:"):
+            try:
+                page.delete_annot(annot)
+            except Exception:
+                pass
+
+    if not page_items:
+        return
+
+    rect = page.rect
+    pw = max(1.0, float(rect.width))
+    ph = max(1.0, float(rect.height))
+
+    for ann in page_items:
+        raw_rects = ann.get("rects") or []
+        fitz_rects = []
+        for r in raw_rects:
+            if isinstance(r, (list, tuple)) and len(r) == 4:
+                x0 = rect.x0 + max(0.0, min(1.0, float(r[0]))) * pw
+                y0 = rect.y0 + max(0.0, min(1.0, float(r[1]))) * ph
+                x1 = rect.x0 + max(0.0, min(1.0, float(r[2]))) * pw
+                y1 = rect.y0 + max(0.0, min(1.0, float(r[3]))) * ph
+                if x1 > x0 + 0.5 and y1 > y0 + 0.5:
+                    fitz_rects.append(fitz.Rect(x0, y0, x1, y1))
+        if not fitz_rects:
+            continue
+        try:
+            hl = page.add_highlight_annot(fitz_rects)
+            rgb = _PDF_HIGHLIGHT_RGB.get(str(ann.get("color") or "yellow").lower(), _PDF_HIGHLIGHT_RGB["yellow"])
+            hl.set_colors(stroke=rgb)
+            hl.set_opacity(0.45)
+            hl.set_info(
+                title="ProsodyStage",
+                subject=f"ps-ann:{ann.get('id')}",
+                content=str(ann.get("note") or ""),
+            )
+            hl.update()
+        except Exception:
+            pass
+
+
+def _sync_pdf_annotations_to_copy(book: dict, data_dir: Path, target_pages: set[int]) -> None:
+    """Immediately persist PDF highlight & note annotations into the working PDF in `data/`."""
+    import fitz
+
+    if not target_pages:
+        return
+    book_id = book.get("id") or ""
+    info = get_translated_copy_info(book, data_dir)
+    if not info.get("supported") or get_book_content_source(book) != "pdf":
+        return
+    target_pdf: Path | None = info.get("copy_path")
+    if target_pdf is None:
+        return
+    orig_fp = _resolve_content_file(book, data_dir)
+    if not orig_fp.is_file():
+        return
+
+    all_items = _read_annotations_unlocked(data_dir, book_id)
+    by_page: dict[int, list[dict]] = {}
+    for it in all_items:
+        if it.get("kind") == "page":
+            pg = int(it.get("page") or 0)
+            if pg >= 1:
+                by_page.setdefault(pg, []).append(it)
+
+    with _get_render_lock(f"{book_id}:translated_copy"):
+        target_pdf.parent.mkdir(parents=True, exist_ok=True)
+        if not target_pdf.is_file():
+            shutil.copy2(orig_fp, target_pdf)
+
+        doc = fitz.open(str(target_pdf))
+        try:
+            changed = False
+            for pg in sorted(target_pages):
+                if 1 <= pg <= doc.page_count:
+                    page = doc[pg - 1]
+                    _apply_ps_annotations_to_pdf_page(page, by_page.get(pg, []))
+                    changed = True
+            if changed:
+                if doc.can_save_incrementally():
+                    doc.saveIncr()
+                else:
+                    tmp_pdf = target_pdf.with_name(f".tmp_{target_pdf.name}")
+                    doc.save(str(tmp_pdf), garbage=2, deflate=True)
+                    tmp_pdf.replace(target_pdf)
+        finally:
+            doc.close()
+
+
+def _sync_epub_annotations_to_copy(book: dict, data_dir: Path, chapter_indices: set[int]) -> None:
+    """Immediately persist EPUB chapter highlights & notes into the working EPUB in `data/`."""
+    if not chapter_indices:
+        return
+    book_id = book.get("id") or ""
+    info = get_translated_copy_info(book, data_dir)
+    if not info.get("supported") or get_book_content_source(book) != "epub":
+        return
+    target_epub: Path | None = info.get("copy_path")
+    if target_epub is None:
+        return
+    orig_epub = _resolve_content_file(book, data_dir)
+    if not orig_epub.is_file():
+        return
+
+    detail = get_book_detail(book_id, data_dir)
+    chapters = detail.get("chapters") or []
+    all_items = _read_annotations_unlocked(data_dir, book_id)
+
+    with _get_render_lock(f"{book_id}:translated_copy"):
+        target_epub.parent.mkdir(parents=True, exist_ok=True)
+        if not target_epub.is_file():
+            shutil.copy2(orig_epub, target_epub)
+
+        updated_map: dict[str, bytes] = {}
+        with zipfile.ZipFile(str(target_epub), "r") as zf:
+            names = set(zf.namelist())
+            for ch_idx in sorted(chapter_indices):
+                if ch_idx < 0 or ch_idx >= len(chapters):
+                    continue
+                zpath = (chapters[ch_idx].get("href") or "").strip()
+                if not zpath or zpath not in names:
+                    continue
+                raw = zf.read(zpath)
+                soup = BeautifulSoup(raw, "html.parser")
+                for old_note in soup.find_all("span", attrs={"data-ps-note": True}):
+                    old_note.decompose()
+                for old_mark in soup.find_all("mark", attrs={"data-ps-ann": True}):
+                    old_mark.unwrap()
+
+                ch_anns = [a for a in all_items if a.get("kind") == "chapter" and int(a.get("chapter_idx") or -1) == ch_idx]
+                body = soup.body or soup
+                blocks = body.find_all(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre", "figcaption"])
+                for ann in ch_anns:
+                    b_idx = int(ann.get("block_idx") or 0)
+                    txt = str(ann.get("text") or "").strip()
+                    if not txt or b_idx < 0 or b_idx >= len(blocks):
+                        continue
+                    blk = blocks[b_idx]
+                    bg = _EPUB_HIGHLIGHT_HEX.get(str(ann.get("color") or "yellow").lower(), "#fff3a3")
+                    note_txt = str(ann.get("note") or "").strip()
+                    replaced = False
+                    for tnode in list(blk.find_all(string=True)):
+                        s = str(tnode)
+                        pos = s.find(txt)
+                        if pos < 0:
+                            continue
+                        before = s[:pos]
+                        after = s[pos + len(txt) :]
+                        mark = soup.new_tag("mark")
+                        mark["data-ps-ann"] = str(ann.get("id") or "")
+                        mark["style"] = f"background:{bg};padding:0 2px;border-radius:3px;"
+                        if note_txt:
+                            mark["title"] = note_txt
+                        mark.string = txt
+                        nodes_to_insert = []
+                        if before:
+                            nodes_to_insert.append(before)
+                        nodes_to_insert.append(mark)
+                        if note_txt:
+                            nspan = soup.new_tag("span")
+                            nspan["data-ps-note"] = str(ann.get("id") or "")
+                            nspan["style"] = "font-size:0.84em;color:#555;margin-left:3px;"
+                            nspan.string = f" [笔记: {note_txt}]"
+                            nodes_to_insert.append(nspan)
+                        if after:
+                            nodes_to_insert.append(after)
+                        tnode.replace_with(*nodes_to_insert)
+                        replaced = True
+                        break
+                    if not replaced and note_txt:
+                        nspan = soup.new_tag("span")
+                        nspan["data-ps-note"] = str(ann.get("id") or "")
+                        nspan["style"] = f"font-size:0.84em;background:{bg};padding:1px 4px;border-radius:3px;margin-left:4px;"
+                        nspan.string = f"[笔记: {note_txt}]"
+                        blk.append(nspan)
+
+                updated_map[zpath] = str(soup).encode("utf-8")
+
+        if updated_map:
+            tmp_epub = target_epub.with_name(f".tmp_{target_epub.name}")
+            with zipfile.ZipFile(str(target_epub), "r") as zin, zipfile.ZipFile(str(tmp_epub), "w") as zout:
+                for zi in zin.infolist():
+                    data_bytes = updated_map.get(zi.filename)
+                    if data_bytes is None:
+                        data_bytes = zin.read(zi.filename)
+                    if zi.filename == "mimetype":
+                        zout.writestr(zi, data_bytes, compress_type=zipfile.ZIP_STORED)
+                    else:
+                        zout.writestr(zi, data_bytes, compress_type=zipfile.ZIP_DEFLATED)
+            tmp_epub.replace(target_epub)
+
+
+def _sync_book_annotations_to_working_file(book: dict, data_dir: Path, pages: set[int] | None = None, chapters: set[int] | None = None) -> None:
+    cs = get_book_content_source(book)
+    try:
+        if cs == "pdf" and pages:
+            _sync_pdf_annotations_to_copy(book, data_dir, pages)
+        elif cs == "epub" and chapters:
+            _sync_epub_annotations_to_copy(book, data_dir, chapters)
+    except Exception:
+        pass
 
 
 def create_book_annotation(book_id: str, payload: dict, data_dir: Path) -> dict:
@@ -2368,12 +2614,18 @@ def create_book_annotation(book_id: str, payload: dict, data_dir: Path) -> dict:
         items = _sort_annotations(items)
         _write_annotations_unlocked(data_dir, book_id, items)
 
+    if item.get("kind") == "page":
+        _sync_book_annotations_to_working_file(book, data_dir, pages={int(item["page"])})
+    else:
+        _sync_book_annotations_to_working_file(book, data_dir, chapters={int(item["chapter_idx"])})
+
     return item
 
 
 def update_book_annotation(book_id: str, ann_id: str, payload: dict, data_dir: Path) -> dict:
     books = _read_registry(data_dir)
-    if not any(b.get("id") == book_id for b in books):
+    book = next((b for b in books if b.get("id") == book_id), None)
+    if book is None:
         raise FileNotFoundError("未找到该书籍")
 
     with _ANNOT_LOCK:
@@ -2390,20 +2642,38 @@ def update_book_annotation(book_id: str, ann_id: str, payload: dict, data_dir: P
             target["note"] = n[:8000]
         target["updated_at"] = time.time()
         _write_annotations_unlocked(data_dir, book_id, items)
-        return dict(target)
+        saved = dict(target)
+
+    if saved.get("kind") == "page":
+        _sync_book_annotations_to_working_file(book, data_dir, pages={int(saved["page"])})
+    else:
+        _sync_book_annotations_to_working_file(book, data_dir, chapters={int(saved["chapter_idx"])})
+    return saved
 
 
 def delete_book_annotation(book_id: str, ann_id: str, data_dir: Path) -> bool:
     books = _read_registry(data_dir)
-    if not any(b.get("id") == book_id for b in books):
+    book = next((b for b in books if b.get("id") == book_id), None)
+    if book is None:
         raise FileNotFoundError("未找到该书籍")
 
+    removed: dict | None = None
     with _ANNOT_LOCK:
         items = _read_annotations_unlocked(data_dir, book_id)
-        new_items = [it for it in items if it.get("id") != ann_id]
-        if len(new_items) == len(items):
+        new_items = []
+        for it in items:
+            if it.get("id") == ann_id:
+                removed = dict(it)
+            else:
+                new_items.append(it)
+        if removed is None:
             return False
         _write_annotations_unlocked(data_dir, book_id, new_items)
+
+    if removed.get("kind") == "page":
+        _sync_book_annotations_to_working_file(book, data_dir, pages={int(removed["page"])})
+    else:
+        _sync_book_annotations_to_working_file(book, data_dir, chapters={int(removed["chapter_idx"])})
     return True
 
 
@@ -2467,38 +2737,72 @@ def _record_translated_unit(data_dir: Path, book_id: str, unit_key: str, model: 
 
 
 def get_translated_copy_info(book: dict, data_dir: Path) -> dict:
-    """Return translated copy metadata & readiness for a book (DjVu is excluded by design)."""
+    """Return unified modified working book metadata & readiness (translations + highlights + notes).
+
+    Storage rule:
+    - If the original book already resides inside `data/`, modify it directly in-place.
+    - If the original book resides outside `data/`, copy it into `data/_books/<book_id>/` on first modification.
+    - DjVu is excluded from binary writeback by design.
+    """
     cs = get_book_content_source(book)
     fmt = str(book.get("format") or "").lower()
     if cs == "djvu" or fmt == "djvu":
-        return {"supported": False, "copy_path": None, "ext": "", "ready": False, "translated_units": []}
+        return {
+            "supported": False,
+            "copy_path": None,
+            "in_data_rel": "",
+            "is_direct_in_data": False,
+            "ext": "",
+            "ready": False,
+            "has_translations": False,
+            "has_annotations": False,
+            "translated_units": [],
+        }
 
     book_id = book.get("id") or ""
     bdir = _book_dir(data_dir, book_id)
+    orig_fp = _resolve_content_file(book, data_dir)
+
     if cs == "pdf":
-        copy_path, ext = bdir / "translated.pdf", ".pdf"
+        default_copy, ext = bdir / "translated.pdf", ".pdf"
     elif cs == "epub":
-        copy_path, ext = bdir / "translated.epub", ".epub"
+        default_copy, ext = bdir / "translated.epub", ".epub"
     elif fmt == "fb2":
-        copy_path, ext = bdir / "translated.fb2", ".fb2"
+        default_copy, ext = bdir / "translated.fb2", ".fb2"
     else:
-        # Classic MOBI6 / AZW / PRC (mobi7 HTML chapters) -> portable EPUB copy
-        copy_path, ext = bdir / "translated.epub", ".epub"
+        default_copy, ext = bdir / "translated.epub", ".epub"
+
+    is_direct_in_data = bool(
+        orig_fp.is_file()
+        and _is_path_in_data_dir(orig_fp, data_dir)
+        and (orig_fp.suffix.lower() == ext or (fmt == "fb2" and orig_fp.name.lower().endswith(".fb2")))
+    )
+    copy_path = orig_fp if is_direct_in_data else default_copy
 
     man = _read_translated_manifest(data_dir, book_id)
     units = sorted((man.get("units") or {}).keys())
-    ready = bool(copy_path.is_file() and copy_path.stat().st_size > 0 and units)
+    has_translations = bool(units)
+    has_annotations = bool(_read_annotations_unlocked(data_dir, book_id))
+    ready = bool(copy_path.is_file() and copy_path.stat().st_size > 0 and (has_translations or has_annotations))
+    try:
+        in_data_rel = str(copy_path.resolve().relative_to(data_dir.resolve()))
+    except Exception:
+        in_data_rel = copy_path.name
     return {
         "supported": True,
         "copy_path": copy_path,
+        "in_data_rel": in_data_rel,
+        "is_direct_in_data": is_direct_in_data,
         "ext": ext,
         "ready": ready,
+        "has_translations": has_translations,
+        "has_annotations": has_annotations,
         "translated_units": units,
     }
 
 
 def get_book_translated_export_file(book_id: str, data_dir: Path) -> tuple[Path, str]:
-    """Return (copy_path, suggested_download_filename) for exporting the translated book copy."""
+    """Return (copy_path, suggested_download_filename) for exporting the modified book (translations/highlights/notes)."""
     books = _read_registry(data_dir)
     book = next((b for b in books if b.get("id") == book_id), None)
     if book is None:
@@ -2508,10 +2812,16 @@ def get_book_translated_export_file(book_id: str, data_dir: Path) -> tuple[Path,
         raise ValueError("DjVu 书籍暂不支持导出修改后的副本")
     copy_path: Path | None = info["copy_path"]
     if not info["ready"] or copy_path is None or not copy_path.is_file():
-        raise FileNotFoundError("尚未生成译文副本，请先对任意页面或章节执行 AI 翻译")
+        raise FileNotFoundError("尚未对该书做过翻译或高亮笔记修改")
     raw_title = (book.get("title") or book_id).strip()
     safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", raw_title).strip(" ._") or book_id
-    dl_name = f"{safe_title}_中文{info['ext']}"
+    if info["has_translations"] and info["has_annotations"]:
+        suffix = "_中文标注"
+    elif info["has_translations"]:
+        suffix = "_中文"
+    else:
+        suffix = "_标注"
+    dl_name = f"{safe_title}{suffix}{info['ext']}"
     return copy_path, dl_name
 
 
@@ -3083,6 +3393,7 @@ def render_pdf_preview_png(
         if page_num < 1 or page_num > doc.page_count:
             raise ValueError(f"页码超出范围（1–{doc.page_count}）")
         page = doc[page_num - 1]
+        _strip_ps_annots_in_memory(page)
         rect = page.rect
         pw = max(1.0, float(rect.width))
         ph = max(1.0, float(rect.height))
@@ -3935,14 +4246,22 @@ def _write_pdf_translated_pages_batch(
         font_face_css = ("\n".join(css_faces) + "\n") if css_faces else ""
 
         with _get_render_lock(f"{book_id}:translated_copy"):
+            is_same_file = orig_pdf.resolve() == translated_pdf.resolve()
             translated_pdf.parent.mkdir(parents=True, exist_ok=True)
-            if not translated_pdf.is_file():
+            if not is_same_file and not translated_pdf.is_file():
                 shutil.copy2(orig_pdf, translated_pdf)
 
             doc = fitz.open(str(translated_pdf))
             orig_doc = None
+            all_anns = _read_annotations_unlocked(data_dir, book_id)
+            anns_by_page: dict[int, list[dict]] = {}
+            for a in all_anns:
+                if a.get("kind") == "page":
+                    pg_k = int(a.get("page") or 0)
+                    if pg_k >= 1:
+                        anns_by_page.setdefault(pg_k, []).append(a)
             try:
-                if any(was_prev for _, _, _, was_prev in page_entries):
+                if not is_same_file and any(was_prev for _, _, _, was_prev in page_entries):
                     orig_doc = fitz.open(str(orig_pdf))
 
                 for page_num, blocks, translated_map, was_previously_translated in page_entries:
@@ -3950,7 +4269,7 @@ def _write_pdf_translated_pages_batch(
                     if pg_idx < 0 or pg_idx >= len(doc):
                         raise ValueError(f"页码超出范围：{page_num}")
 
-                    if was_previously_translated and orig_doc is not None:
+                    if not is_same_file and was_previously_translated and orig_doc is not None:
                         doc.delete_page(pg_idx)
                         doc.insert_pdf(orig_doc, from_page=pg_idx, to_page=pg_idx, start_at=pg_idx)
 
@@ -4010,10 +4329,10 @@ def _write_pdf_translated_pages_batch(
                                 fallback_css = f"* {{ font-family: serif; font-size: {fs:.2f}pt; line-height: {lh:.2f}; color: #111111; margin: 0; padding: 0; }}"
                                 page.insert_htmlbox(trect, f"<p>{html_lib.escape(zh)}</p>", css=fallback_css)
 
-                # NOTE: Never call doc.subset_fonts() on the full PDF — MuPDF's subsetter can corrupt
-                # legacy Type1/CFF fonts (such as LaTeX running headers) in original PDFs!
-                # Our inserted Latin & Songti SC fonts are already pre-subsetted cleanly via fontTools,
-                # and garbage=4 deduplicates identical font streams across all blocks.
+                    # Re-apply any ProsodyStage highlights/notes on this page so translation never erases them
+                    if anns_by_page.get(page_num):
+                        _apply_ps_annotations_to_pdf_page(page, anns_by_page[page_num])
+
                 tmp_pdf = translated_pdf.with_name(f".tmp_{translated_pdf.name}")
                 doc.save(str(tmp_pdf), garbage=4, deflate=True, use_objstms=1)
                 tmp_pdf.replace(translated_pdf)
@@ -4037,6 +4356,18 @@ def _write_pdf_translated_pages_batch(
                             zh_txt.unlink()
                         except Exception:
                             pass
+                    if is_same_file:
+                        for stale in pages_dir.glob(f"p{page_num}_*"):
+                            try:
+                                stale.unlink()
+                            except Exception:
+                                pass
+                        orig_txt = pages_dir / f"p{page_num}.json"
+                        if orig_txt.exists():
+                            try:
+                                orig_txt.unlink()
+                            except Exception:
+                                pass
 
 
 def _write_pdf_translated_page(
@@ -4069,7 +4400,7 @@ def _write_epub_translated_chapters_batch(
         return
     with _get_render_lock(f"{book_id}:translated_copy"):
         translated_epub.parent.mkdir(parents=True, exist_ok=True)
-        if not translated_epub.is_file():
+        if orig_epub.resolve() != translated_epub.resolve() and not translated_epub.is_file():
             shutil.copy2(orig_epub, translated_epub)
 
         updated_map: dict[str, bytes] = {}

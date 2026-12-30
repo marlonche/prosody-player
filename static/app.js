@@ -190,6 +190,7 @@
   const bookAnnotCloseBtn = $("bookAnnotCloseBtn");
   const bookNotesPanel = $("bookNotesPanel");
   const bookNotesTitle = $("bookNotesTitle");
+  const bookNotesExportBookBtn = $("bookNotesExportBookBtn");
   const bookNotesExportBtn = $("bookNotesExportBtn");
   const bookNotesCloseBtn = $("bookNotesCloseBtn");
   const bookNotesFilterRow = $("bookNotesFilterRow");
@@ -7040,18 +7041,32 @@
   }
 
   function updateBookExportButton() {
-    if (!bookExportZhBtn) return;
     const bk = state.activeBook;
-    if (!bk || !bk.translated_export_ready || !bk.translated_export_ext) {
+    const ready = Boolean(bk && bk.translated_export_ready && bk.translated_export_ext);
+    if (bookNotesExportBookBtn) {
+      bookNotesExportBookBtn.classList.toggle("hidden", !ready);
+      if (ready && bk.modified_rel_path) {
+        bookNotesExportBookBtn.dataset.tip = `导出修改后书籍（data/${bk.modified_rel_path}）`;
+      }
+    }
+    if (!bookExportZhBtn) return;
+    if (!ready) {
       bookExportZhBtn.classList.add("hidden");
       return;
     }
     const extLabel = String(bk.translated_export_ext || "").replace(/^\./, "").toUpperCase();
-    const cnt = Array.isArray(bk.translated_units) ? bk.translated_units.length : 0;
+    const trCnt = Array.isArray(bk.translated_units) ? bk.translated_units.length : 0;
+    const annCnt = (state.bookAnnotations || []).length;
     const unitWord = isChapterBook(bk) ? "章" : "页";
-    bookExportZhBtn.textContent = cnt > 0
-      ? `⬇ 导出译文副本 (${extLabel} · 已译 ${cnt}${unitWord})`
-      : `⬇ 导出译文副本 (${extLabel})`;
+    const tags = [];
+    if (trCnt > 0) tags.push(`已译 ${trCnt}${unitWord}`);
+    if (annCnt > 0) tags.push(`${annCnt} 标注`);
+    bookExportZhBtn.textContent = tags.length
+      ? `⬇ 导出修改后书籍 (${extLabel} · ${tags.join(" / ")})`
+      : `⬇ 导出修改后书籍 (${extLabel})`;
+    if (bk.modified_rel_path) {
+      bookExportZhBtn.title = `已即时保存至 data/${bk.modified_rel_path}，点击导出下载`;
+    }
     bookExportZhBtn.classList.remove("hidden");
   }
 
@@ -8143,6 +8158,9 @@
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       if (data.item) {
         state.bookAnnotations = [...(state.bookAnnotations || []), data.item];
+        if (typeof data.export_ready === "boolean") bk.translated_export_ready = data.export_ready;
+        if (data.modified_rel_path) bk.modified_rel_path = data.modified_rel_path;
+        updateBookExportButton();
         refreshAllBookAnnotationsUi();
         try {
           const s = window.getSelection();
@@ -8169,6 +8187,9 @@
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       if (data.item) {
         state.bookAnnotations = (state.bookAnnotations || []).map((a) => (a.id === annId ? data.item : a));
+        if (typeof data.export_ready === "boolean") bk.translated_export_ready = data.export_ready;
+        if (data.modified_rel_path) bk.modified_rel_path = data.modified_rel_path;
+        updateBookExportButton();
         refreshAllBookAnnotationsUi();
         return data.item;
       }
@@ -8185,12 +8206,15 @@
       const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/annotations/${encodeURIComponent(annId)}`, {
         method: "DELETE",
       });
+      const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        const data = await resp.json().catch(() => ({}));
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
       state.bookAnnotations = (state.bookAnnotations || []).filter((a) => a.id !== annId);
+      if (typeof data.export_ready === "boolean") bk.translated_export_ready = data.export_ready;
+      if (data.modified_rel_path) bk.modified_rel_path = data.modified_rel_path;
       closeBookAnnotEditor();
+      updateBookExportButton();
       refreshAllBookAnnotationsUi();
       showToast("已删除标注");
     } catch (err) {
@@ -13516,6 +13540,18 @@
   }
   if (bookNotesExportBtn) {
     bookNotesExportBtn.addEventListener("click", exportBookNotesMarkdown);
+  }
+  if (bookNotesExportBookBtn) {
+    bookNotesExportBookBtn.addEventListener("click", () => {
+      const bk = state.activeBook;
+      if (!bk || !bk.translated_export_ready) return;
+      const a = document.createElement("a");
+      a.href = `/api/books/${encodeURIComponent(bk.id)}/export-translated`;
+      a.download = "";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    });
   }
   if (bookNotesFilterRow) {
     bookNotesFilterRow.addEventListener("click", (e) => {

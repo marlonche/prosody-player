@@ -418,7 +418,7 @@
                       <button id="bookAiTranslateRegenBtn" type="button" class="reader-ai-split-regen hidden" title="用当前模型重新翻译">↻</button>
                     </div>
                   </div>
-                  <button id="bookExportZhBtn" type="button" class="book-export-zh-btn hidden" title="导出已替换译文的书籍副本（不改动原书）">⬇ 导出译文副本</button>
+                  <button id="bookExportZhBtn" type="button" class="book-export-zh-btn hidden" title="导出已保存修改（翻译/高亮/笔记）的书籍文件">⬇ 导出修改后书籍</button>
                   <div id="bookAiBody" class="reader-ai-body hidden"></div>
                 </div>
               </div>
@@ -512,6 +512,7 @@
               <div class="book-notes-head">
                 <span id="bookNotesTitle" class="book-notes-title">高亮与笔记</span>
                 <div class="book-notes-head-actions">
+                  <button id="bookNotesExportBookBtn" type="button" class="book-link-pop-btn hidden" data-tip="导出含高亮/笔记的书籍文件" aria-label="导出修改后书籍">📕</button>
                   <button id="bookNotesExportBtn" type="button" class="book-link-pop-btn" data-tip="导出 Markdown 笔记" aria-label="导出 Markdown">⬇</button>
                   <button id="bookNotesCloseBtn" type="button" class="book-link-pop-btn" title="关闭 (Esc)">✕</button>
                 </div>

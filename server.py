@@ -2547,13 +2547,19 @@ async def handle_create_book_annotation(request: web.Request) -> web.Response:
         return web.json_response({"error": "Invalid JSON body"}, status=400)
     try:
         item = await asyncio.to_thread(create_book_annotation, book_id, payload, DATA_DIR)
+        detail = await asyncio.to_thread(get_book_detail, book_id, DATA_DIR)
+        copy_info = await asyncio.to_thread(get_translated_copy_info, detail, DATA_DIR)
     except FileNotFoundError as exc:
         return web.json_response({"error": str(exc)}, status=404)
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except Exception as exc:
         return web.json_response({"error": f"保存标注失败：{exc}"}, status=500)
-    return web.json_response({"item": item})
+    return web.json_response({
+        "item": item,
+        "export_ready": bool(copy_info.get("ready")),
+        "modified_rel_path": copy_info.get("in_data_rel") or "",
+    })
 
 
 async def handle_update_book_annotation(request: web.Request) -> web.Response:
@@ -2565,11 +2571,17 @@ async def handle_update_book_annotation(request: web.Request) -> web.Response:
         return web.json_response({"error": "Invalid JSON body"}, status=400)
     try:
         item = await asyncio.to_thread(update_book_annotation, book_id, ann_id, payload, DATA_DIR)
+        detail = await asyncio.to_thread(get_book_detail, book_id, DATA_DIR)
+        copy_info = await asyncio.to_thread(get_translated_copy_info, detail, DATA_DIR)
     except FileNotFoundError as exc:
         return web.json_response({"error": str(exc)}, status=404)
     except Exception as exc:
         return web.json_response({"error": f"更新标注失败：{exc}"}, status=500)
-    return web.json_response({"item": item})
+    return web.json_response({
+        "item": item,
+        "export_ready": bool(copy_info.get("ready")),
+        "modified_rel_path": copy_info.get("in_data_rel") or "",
+    })
 
 
 async def handle_delete_book_annotation(request: web.Request) -> web.Response:
@@ -2577,11 +2589,17 @@ async def handle_delete_book_annotation(request: web.Request) -> web.Response:
     ann_id = (request.match_info.get("ann_id") or "").strip()
     try:
         ok = await asyncio.to_thread(delete_book_annotation, book_id, ann_id, DATA_DIR)
+        detail = await asyncio.to_thread(get_book_detail, book_id, DATA_DIR)
+        copy_info = await asyncio.to_thread(get_translated_copy_info, detail, DATA_DIR)
     except FileNotFoundError as exc:
         return web.json_response({"error": str(exc)}, status=404)
     if not ok:
         return web.json_response({"error": "未找到该标注"}, status=404)
-    return web.json_response({"deleted": ann_id})
+    return web.json_response({
+        "deleted": ann_id,
+        "export_ready": bool(copy_info.get("ready")),
+        "modified_rel_path": copy_info.get("in_data_rel") or "",
+    })
 
 
 async def handle_get_book_chapter(request: web.Request) -> web.Response:
