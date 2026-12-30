@@ -9247,9 +9247,11 @@
   }
 
   let bookOpenReqSeq = 0;
+  let episodeLoadReqSeq = 0;
   async function selectAndOpenBook(bookId, persistSettingsFlag = true) {
     if (!bookId) return;
     const reqId = ++bookOpenReqSeq;
+    episodeLoadReqSeq++;
     // Flush exact line position of the currently open book BEFORE switching to another book
     if (state.activeBook && state.activeBook.id !== bookId && bookReaderStage && !bookReaderStage.classList.contains("hidden")) {
       saveBookProgressNow(false);
@@ -11299,6 +11301,7 @@
   async function openArticleReader(item, opts = {}) {
     if (!item || !item.id || !articleReaderStage) return;
     const reqId = ++readerReqSeq;
+    episodeLoadReqSeq++;
 
     // Capture current prosody playback line BEFORE pausing, when switching from Prosody Playback of the same article
     const comingFromProsody = Boolean(
@@ -12454,6 +12457,7 @@
 
   async function startImportArticle(item, opts = {}) {
     if (!item || !item.id) return;
+    const originSource = state.sidebarSource;
     state.loadingEpisodeId = item.id;
     syncReaderSynthesizeButton();
     renderCatalogSidebar();
@@ -12486,13 +12490,13 @@
         hideJobProgress();
         item.cached = true;
         renderCatalogSidebar();
-        await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+        await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
         return;
       }
       state.loadingEpisodeId = data.episode_id;
       syncReaderSynthesizeButton();
       renderCatalogSidebar();
-      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
     } catch (err) {
       state.loadingEpisodeId = null;
       syncReaderSynthesizeButton();
@@ -12507,6 +12511,7 @@
       showToast("该播客节目缺少可下载的音频链接", true);
       return;
     }
+    const originSource = state.sidebarSource;
     state.loadingEpisodeId = item.id;
     renderCatalogSidebar();
     showJobProgress(
@@ -12541,12 +12546,12 @@
         hideJobProgress();
         item.cached = true;
         renderCatalogSidebar();
-        await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+        await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
         return;
       }
       state.loadingEpisodeId = data.episode_id;
       renderCatalogSidebar();
-      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
     } catch (err) {
       state.loadingEpisodeId = null;
       renderCatalogSidebar();
@@ -12556,6 +12561,12 @@
   }
 
   async function loadEpisode(epId, opts = {}) {
+    const reqId = ++episodeLoadReqSeq;
+    const originSource = (opts && opts.originSource) || state.sidebarSource;
+    const isStillValid = () => (
+      reqId === episodeLoadReqSeq &&
+      (!originSource || state.sidebarSource === originSource)
+    );
     try {
       // Flush the outgoing episode's exact playback position before switching!
       if (state.episode && state.episode.id && state.episode.id !== epId) {
@@ -12567,9 +12578,13 @@
       const resp = await fetch(`/api/episodes/${encodeURIComponent(epId)}/prosody`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-
-      state.episode = data;
-      state.ytFallbackToAudio = false;
+      if (!isStillValid()) {
+        if (originSource && originSource !== "article" && originSource !== "book") {
+          recordCategoryContent(originSource, { kind: "audio", id: epId });
+          saveSettings();
+        }
+        return;
+      }
 
       // Restore per-episode voice preference without auto-triggering new conversions:
       // if this episode doesn't already have the saved voice synthesized, default to "original".
@@ -12580,6 +12595,28 @@
       );
       const targetVid = (activeLocalConv && activeLocalConv.voiceId) || (wantMyVoice ? savedEpVoice.voiceId : state.selectedVoiceId);
       const myVoiceSt = await refreshMyVoiceStatus(epId, targetVid);
+      if (!isStillValid()) {
+        if (originSource && originSource !== "article" && originSource !== "book") {
+          recordCategoryContent(originSource, { kind: "audio", id: epId });
+          saveSettings();
+        }
+        return;
+      }
+
+      if (state.textMode === "ipa") {
+        await ensureIpaLoaded(epId, false);
+        if (!isStillValid()) {
+          if (originSource && originSource !== "article" && originSource !== "book") {
+            recordCategoryContent(originSource, { kind: "audio", id: epId });
+            saveSettings();
+          }
+          return;
+        }
+      }
+
+      state.episode = data;
+      state.ytFallbackToAudio = false;
+
       if (activeLocalConv || (myVoiceSt && myVoiceSt.active_job_id)) {
         state.voiceMode = "myvoice";
         state.selectedVoiceId = (myVoiceSt && myVoiceSt.active_voice_id) || targetVid;
@@ -12590,10 +12627,6 @@
         state.voiceMode = "original";
       }
       setVoiceModeButtons(state.voiceMode);
-
-      if (state.textMode === "ipa") {
-        await ensureIpaLoaded(epId, false);
-      }
       // Default both BGM buttons OFF on episode load:
       //  - has_vocals=true  -> "含背景音" OFF (playVocalsOnly = true)
       //  - has_vocals=false -> "单字去 BGM" OFF (cleanWordBgm = false)
@@ -12809,6 +12842,7 @@
   async function startImportYouTube(url, removeBgm = false) {
     url = (url || "").trim();
     if (!url) return;
+    const originSource = state.sidebarSource;
 
     showJobProgress(
       removeBgm
@@ -12831,13 +12865,13 @@
       if (data.cached) {
         hideJobProgress();
         showToast("该 YouTube 视频已在本地缓存，立即加载");
-        await loadEpisode(data.episode_id);
+        await loadEpisode(data.episode_id, { originSource });
         return;
       }
 
       state.loadingEpisodeId = data.episode_id;
       renderCatalogSidebar();
-      pollJob(data.job_id);
+      pollJob(data.job_id, { originSource });
     } catch (err) {
       state.loadingEpisodeId = null;
       renderCatalogSidebar();
@@ -12849,6 +12883,7 @@
   async function startImportUrl(url, episodeHintId = null, opts = {}) {
     url = (url || "").trim();
     if (!url) return;
+    const originSource = state.sidebarSource;
 
     state.loadingEpisodeId = episodeHintId;
     renderCatalogSidebar();
@@ -12871,13 +12906,13 @@
         const found = state.catalog.find((x) => x.id === data.episode_id);
         if (found) found.cached = true;
         renderCatalogSidebar();
-        await loadEpisode(data.episode_id);
+        await loadEpisode(data.episode_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
         return;
       }
 
       state.loadingEpisodeId = data.episode_id;
       renderCatalogSidebar();
-      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+      pollJob(data.job_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource });
     } catch (err) {
       state.loadingEpisodeId = null;
       renderCatalogSidebar();
@@ -12900,6 +12935,7 @@
 
   async function pollJob(jobId, opts = {}) {
     state.activeJobId = jobId;
+    const jobOrigin = (opts && opts.originSource) || state.sidebarSource;
     const poll = async () => {
       if (state.activeJobId !== jobId) return;
       try {
@@ -12912,7 +12948,6 @@
           state.activeJobId = null;
           state.loadingEpisodeId = null;
           setTimeout(hideJobProgress, 600);
-          showToast("下载与韵律解析完成！");
           const found = state.catalog.find((x) => x.id === job.episode_id);
           const foundPod = state.podcastItems.find((x) => x.id === job.episode_id);
           const foundArt = state.articleItems.find((x) => x.id === job.episode_id);
@@ -12938,7 +12973,20 @@
             await refreshCatalog(false);
           }
           renderCatalogSidebar();
-          await loadEpisode(job.episode_id, { autoPlay: Boolean(opts && opts.autoPlay) });
+
+          // If the user switched to another category while this job was loading,
+          // do NOT hijack their current view or start playback — remember it for that category instead.
+          if (jobOrigin && state.sidebarSource !== jobOrigin) {
+            if (jobOrigin !== "article" && jobOrigin !== "book") {
+              recordCategoryContent(jobOrigin, { kind: "audio", id: job.episode_id });
+              saveSettings();
+            }
+            showToast("下载与韵律解析完成（切回原大类即可查看）");
+            return;
+          }
+
+          showToast("下载与韵律解析完成！");
+          await loadEpisode(job.episode_id, { autoPlay: Boolean(opts && opts.autoPlay), originSource: jobOrigin });
           return;
         }
         if (job.status === "error") {
@@ -15076,7 +15124,7 @@
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       uploadForm.reset();
-      pollJob(data.job_id);
+      pollJob(data.job_id, { originSource: state.sidebarSource });
     } catch (err) {
       hideJobProgress();
       showToast("上传失败: " + err.message, true);
