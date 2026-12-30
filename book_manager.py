@@ -2249,6 +2249,165 @@ def update_book_progress(book_id: str, pos: dict, data_dir: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Book Highlights & Notes Persistence (`data/_books/<book_id>/annotations.json`)
+# ---------------------------------------------------------------------------
+
+VALID_ANNOTATION_COLORS = ("yellow", "green", "blue", "pink", "purple")
+_ANNOT_LOCK = threading.Lock()
+
+
+def _annotations_path(data_dir: Path, book_id: str) -> Path:
+    return _book_dir(data_dir, book_id) / "annotations.json"
+
+
+def _read_annotations_unlocked(data_dir: Path, book_id: str) -> list[dict]:
+    p = _annotations_path(data_dir, book_id)
+    if not p.exists():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        items = raw.get("items", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        return [it for it in items if isinstance(it, dict) and it.get("id")]
+    except Exception:
+        return []
+
+
+def _write_annotations_unlocked(data_dir: Path, book_id: str, items: list[dict]) -> None:
+    p = _annotations_path(data_dir, book_id)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"items": items}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+
+
+def _sort_annotations(items: list[dict]) -> list[dict]:
+    def key_fn(it: dict):
+        if it.get("kind") == "chapter":
+            return (1, int(it.get("chapter_idx") or 0), int(it.get("block_idx") or 0), int(it.get("start_offset") or 0), float(it.get("created_at") or 0))
+        rects = it.get("rects") or []
+        y0 = float(rects[0][1]) if rects and len(rects[0]) >= 2 else 0.0
+        x0 = float(rects[0][0]) if rects and len(rects[0]) >= 1 else 0.0
+        return (0, int(it.get("page") or 1), round(y0, 4), round(x0, 4), float(it.get("created_at") or 0))
+
+    return sorted(items, key=key_fn)
+
+
+def list_book_annotations(book_id: str, data_dir: Path) -> list[dict]:
+    books = _read_registry(data_dir)
+    if not any(b.get("id") == book_id for b in books):
+        raise FileNotFoundError("未找到该书籍")
+    with _ANNOT_LOCK:
+        items = _read_annotations_unlocked(data_dir, book_id)
+    return _sort_annotations(items)
+
+
+def create_book_annotation(book_id: str, payload: dict, data_dir: Path) -> dict:
+    books = _read_registry(data_dir)
+    book = next((b for b in books if b.get("id") == book_id), None)
+    if book is None:
+        raise FileNotFoundError("未找到该书籍")
+
+    text = re.sub(r"\s+", " ", str(payload.get("text") or "")).strip()
+    if not text:
+        raise ValueError("高亮文本不能为空")
+    if len(text) > 2000:
+        text = text[:2000].rstrip()
+
+    color = str(payload.get("color") or "yellow").strip().lower()
+    if color not in VALID_ANNOTATION_COLORS:
+        color = "yellow"
+
+    note = str(payload.get("note") or "").strip()
+    if len(note) > 8000:
+        note = note[:8000].rstrip()
+
+    kind = str(payload.get("kind") or ("chapter" if get_book_render_mode(book) == "chapter" else "page")).strip().lower()
+    if kind not in ("page", "chapter"):
+        kind = "page"
+
+    now = time.time()
+    ann_id = f"ann-{int(now * 1000)}-{hashlib.sha1(f'{book_id}|{now}|{text[:40]}'.encode('utf-8')).hexdigest()[:6]}"
+    item: dict = {
+        "id": ann_id,
+        "kind": kind,
+        "text": text,
+        "color": color,
+        "note": note,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    if kind == "page":
+        page = max(1, int(payload.get("page") or 1))
+        raw_rects = payload.get("rects") or []
+        clean_rects: list[list[float]] = []
+        if isinstance(raw_rects, list):
+            for r in raw_rects[:60]:
+                if isinstance(r, (list, tuple)) and len(r) == 4:
+                    x0 = round(max(0.0, min(1.0, float(r[0]))), 5)
+                    y0 = round(max(0.0, min(1.0, float(r[1]))), 5)
+                    x1 = round(max(0.0, min(1.0, float(r[2]))), 5)
+                    y1 = round(max(0.0, min(1.0, float(r[3]))), 5)
+                    if x1 > x0 and y1 > y0:
+                        clean_rects.append([x0, y0, x1, y1])
+        if not clean_rects:
+            raise ValueError("缺少有效的高亮区域坐标")
+        item["page"] = page
+        item["rects"] = clean_rects
+    else:
+        item["chapter_idx"] = max(0, int(payload.get("chapter_idx") or 0))
+        item["chapter_title"] = str(payload.get("chapter_title") or "").strip()[:160]
+        item["block_idx"] = max(0, int(payload.get("block_idx") or 0))
+        item["end_block_idx"] = max(item["block_idx"], int(payload.get("end_block_idx") if payload.get("end_block_idx") is not None else item["block_idx"]))
+        item["start_offset"] = max(0, int(payload.get("start_offset") or 0))
+        item["end_offset"] = max(0, int(payload.get("end_offset") or 0))
+
+    with _ANNOT_LOCK:
+        items = _read_annotations_unlocked(data_dir, book_id)
+        items.append(item)
+        items = _sort_annotations(items)
+        _write_annotations_unlocked(data_dir, book_id, items)
+
+    return item
+
+
+def update_book_annotation(book_id: str, ann_id: str, payload: dict, data_dir: Path) -> dict:
+    books = _read_registry(data_dir)
+    if not any(b.get("id") == book_id for b in books):
+        raise FileNotFoundError("未找到该书籍")
+
+    with _ANNOT_LOCK:
+        items = _read_annotations_unlocked(data_dir, book_id)
+        target = next((it for it in items if it.get("id") == ann_id), None)
+        if target is None:
+            raise FileNotFoundError("未找到该标注")
+        if "color" in payload and payload["color"] is not None:
+            c = str(payload["color"]).strip().lower()
+            if c in VALID_ANNOTATION_COLORS:
+                target["color"] = c
+        if "note" in payload and payload["note"] is not None:
+            n = str(payload["note"]).strip()
+            target["note"] = n[:8000]
+        target["updated_at"] = time.time()
+        _write_annotations_unlocked(data_dir, book_id, items)
+        return dict(target)
+
+
+def delete_book_annotation(book_id: str, ann_id: str, data_dir: Path) -> bool:
+    books = _read_registry(data_dir)
+    if not any(b.get("id") == book_id for b in books):
+        raise FileNotFoundError("未找到该书籍")
+
+    with _ANNOT_LOCK:
+        items = _read_annotations_unlocked(data_dir, book_id)
+        new_items = [it for it in items if it.get("id") != ann_id]
+        if len(new_items) == len(items):
+            return False
+        _write_annotations_unlocked(data_dir, book_id, new_items)
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Page / Chapter Content Serving & Caching
 # ---------------------------------------------------------------------------
 

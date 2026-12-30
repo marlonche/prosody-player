@@ -120,6 +120,8 @@
   const bookToolbarTitle = $("bookToolbarTitle");
   const bookJumpBackBtn = $("bookJumpBackBtn");
   const bookSearchToggleBtn = $("bookSearchToggleBtn");
+  const bookNotesToggleBtn = $("bookNotesToggleBtn");
+  const bookNotesBadge = $("bookNotesBadge");
   const bookPrevBtn = $("bookPrevBtn");
   const bookPageInput = $("bookPageInput");
   const bookTotalLabel = $("bookTotalLabel");
@@ -178,6 +180,20 @@
   const bookLinkPopCloseBtn = $("bookLinkPopCloseBtn");
   const bookLinkPopStatus = $("bookLinkPopStatus");
   const bookLinkPopImg = $("bookLinkPopImg");
+  const bookAnnotBar = $("bookAnnotBar");
+  const bookAnnotAddNoteBtn = $("bookAnnotAddNoteBtn");
+  const bookAnnotEditor = $("bookAnnotEditor");
+  const bookAnnotQuote = $("bookAnnotQuote");
+  const bookAnnotTextarea = $("bookAnnotTextarea");
+  const bookAnnotSaveBtn = $("bookAnnotSaveBtn");
+  const bookAnnotDeleteBtn = $("bookAnnotDeleteBtn");
+  const bookAnnotCloseBtn = $("bookAnnotCloseBtn");
+  const bookNotesPanel = $("bookNotesPanel");
+  const bookNotesTitle = $("bookNotesTitle");
+  const bookNotesExportBtn = $("bookNotesExportBtn");
+  const bookNotesCloseBtn = $("bookNotesCloseBtn");
+  const bookNotesFilterRow = $("bookNotesFilterRow");
+  const bookNotesList = $("bookNotesList");
   const bookLookupContent = $("bookLookupContent");
 
   const emptyState = $("emptyState");
@@ -328,6 +344,9 @@
     bookSearchLoading: false,
     bookJumpHistory: [], // [{ page, page_offset_ratio }]
     bookLinkPreview: null, // { bookId, page, y, label, variant }
+    bookAnnotations: [],
+    bookNotesFilter: "all", // "all" | "note" | "yellow" | "green" | "blue" | "pink" | "purple"
+    bookLastHighlightColor: "yellow",
     podcastFeeds: [],
     podcastPresets: [],
     podcastItems: [],
@@ -6804,6 +6823,9 @@
     closeBookLookup();
     closeBookSearch(true);
     closeBookLinkPopover();
+    closeBookAnnotBar();
+    closeBookAnnotEditor();
+    closeBookNotesPanel();
     if (state.bookFullscreen) {
       setBookFullscreen(false);
     }
@@ -7187,7 +7209,10 @@
       const titleDisp = showZh ? (tr.title_zh || ch.title || "") : (ch.title || "");
       if (bookEpubHeadline) bookEpubHeadline.textContent = titleDisp;
       if (bookEpubPaper) bookEpubPaper.classList.toggle("is-zh-view", showZh);
-      if (bookEpubBodyHtml) bookEpubBodyHtml.innerHTML = showZh ? tr.body_html_zh : (ch.body_html || "");
+      if (bookEpubBodyHtml) {
+        bookEpubBodyHtml.innerHTML = showZh ? tr.body_html_zh : (ch.body_html || "");
+        if (!showZh) renderBookChapterAnnotations();
+      }
     } else if (isInPlacePdfBook(bk)) {
       // PDF in-place translation keeps original figures/charts/layout right inside bookPagesStack!
       if (bookPagesStack) bookPagesStack.classList.remove("hidden");
@@ -7705,6 +7730,614 @@
     slot.dataset.textLoaded = "1";
     renderBookPageLinksLayer(slot, pageData);
     renderBookPageSearchLayer(slot);
+    renderBookPageAnnotationsLayer(slot);
+  }
+
+  // ------------------------------------------------------------------------
+  // Book Highlights & Notes (PDF/DjVu Page Layer + EPUB/Chapter Marks)
+  // ------------------------------------------------------------------------
+  let pendingAnnotSelection = null;
+  let editingAnnotCtx = null; // { mode: "create"|"edit", ann, pending, color, anchorRect }
+  let bookAnnotPulseId = "";
+  let bookAnnotPulseTimer = null;
+
+  function closeBookAnnotBar() {
+    pendingAnnotSelection = null;
+    if (bookAnnotBar) bookAnnotBar.classList.add("hidden");
+  }
+
+  function closeBookAnnotEditor() {
+    editingAnnotCtx = null;
+    if (bookAnnotEditor) bookAnnotEditor.classList.add("hidden");
+  }
+
+  function closeBookNotesPanel() {
+    if (bookNotesPanel) bookNotesPanel.classList.add("hidden");
+    if (bookNotesToggleBtn) bookNotesToggleBtn.classList.remove("is-active");
+  }
+
+  function syncBookNotesBadge() {
+    const count = (state.bookAnnotations || []).length;
+    if (bookNotesBadge) {
+      bookNotesBadge.textContent = count > 99 ? "99+" : String(count);
+      bookNotesBadge.classList.toggle("hidden", count === 0);
+    }
+    if (bookNotesTitle) {
+      bookNotesTitle.textContent = count ? `高亮与笔记 (${count})` : "高亮与笔记";
+    }
+  }
+
+  function positionBookFloatingBox(boxEl, anchorRect, estW, estH, preferAbove = true) {
+    if (!boxEl || !bookReaderStage || !anchorRect) return;
+    const sr = bookReaderStage.getBoundingClientRect();
+    const w = Math.min(estW, Math.max(200, sr.width - 28));
+    const centerX = (anchorRect.left + anchorRect.right) * 0.5 - sr.left;
+    const left = clamp(centerX - w * 0.5, 14, Math.max(14, sr.width - w - 14));
+
+    const relTop = anchorRect.top - sr.top;
+    const relBot = anchorRect.bottom - sr.top;
+    let top;
+    if (preferAbove && relTop >= estH + 54) {
+      top = relTop - estH - 8;
+    } else if (sr.height - relBot >= estH + 14) {
+      top = relBot + 8;
+    } else {
+      top = clamp(relTop - estH - 8, 50, Math.max(50, sr.height - estH - 12));
+    }
+    boxEl.style.left = `${Math.round(left)}px`;
+    boxEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function mergeNormalizedRects(rects) {
+    if (!rects.length) return [];
+    const sorted = rects
+      .filter((r) => r[2] > r[0] + 0.001 && r[3] > r[1] + 0.002)
+      .sort((a, b) => (Math.abs(a[1] - b[1]) < 0.008 ? a[0] - b[0] : a[1] - b[1]));
+    const out = [];
+    for (const r of sorted) {
+      const prev = out[out.length - 1];
+      if (
+        prev &&
+        Math.abs(prev[1] - r[1]) < 0.01 &&
+        Math.abs(prev[3] - r[3]) < 0.01 &&
+        r[0] <= prev[2] + 0.018
+      ) {
+        prev[0] = Math.min(prev[0], r[0]);
+        prev[1] = Math.min(prev[1], r[1]);
+        prev[2] = Math.max(prev[2], r[2]);
+        prev[3] = Math.max(prev[3], r[3]);
+      } else {
+        out.push([...r]);
+      }
+    }
+    return out.map((r) => r.map((v) => Number(v.toFixed(5))));
+  }
+
+  function getEpubBlockElements() {
+    if (!bookEpubBodyHtml) return [];
+    return Array.from(bookEpubBodyHtml.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, figcaption"));
+  }
+
+  function getCharOffsetInElement(containerEl, node, offset) {
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(containerEl);
+      r.setEnd(node, offset);
+      return r.toString().length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function captureBookSelectionForAnnotation(sel) {
+    const bk = state.activeBook;
+    if (!bk || !sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    const range = sel.getRangeAt(0);
+    const anchorRect = range.getBoundingClientRect();
+    if (!anchorRect || (anchorRect.width < 2 && anchorRect.height < 2)) return null;
+
+    // 1. Chapter-based book (EPUB / FB2 / MOBI / AZW)
+    if (isChapterBook(bk)) {
+      if (state.bookShowTranslated || !bookEpubBodyHtml) return null;
+      if (!bookEpubBodyHtml.contains(range.startContainer) || !bookEpubBodyHtml.contains(range.endContainer)) {
+        return null;
+      }
+      const blocks = getEpubBlockElements();
+      const findBlockIdx = (n) => {
+        let cur = n.nodeType === 1 ? n : n.parentElement;
+        while (cur && cur !== bookEpubBodyHtml) {
+          const idx = blocks.indexOf(cur);
+          if (idx >= 0) return idx;
+          cur = cur.parentElement;
+        }
+        return -1;
+      };
+      const startIdx = findBlockIdx(range.startContainer);
+      const endIdx = findBlockIdx(range.endContainer);
+      if (startIdx < 0 || endIdx < 0) return null;
+      const b0 = Math.min(startIdx, endIdx);
+      const b1 = Math.max(startIdx, endIdx);
+      const startOff = getCharOffsetInElement(blocks[b0], range.startContainer, range.startOffset);
+      const endOff = getCharOffsetInElement(blocks[b1], range.endContainer, range.endOffset);
+      return {
+        kind: "chapter",
+        chapter_idx: state.bookCurrentChapter,
+        chapter_title: (state.bookChapterData && state.bookChapterData.title) || `第 ${state.bookCurrentChapter + 1} 章`,
+        block_idx: b0,
+        end_block_idx: b1,
+        start_offset: Math.max(0, startOff),
+        end_offset: Math.max(0, endOff),
+        text,
+        anchorRect,
+      };
+    }
+
+    // 2. Page-based book (PDF / DjVu)
+    const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    const slot = startEl && startEl.closest ? startEl.closest(".book-page-slot") : null;
+    if (!slot) return null;
+    const page = parseInt(slot.dataset.page || "0", 10);
+    if (!page) return null;
+    const sr = slot.getBoundingClientRect();
+    if (!sr || sr.width < 10 || sr.height < 10) return null;
+
+    const rawRects = Array.from(range.getClientRects())
+      .filter((r) => r.width >= 2 && r.height >= 4)
+      .map((r) => [
+        clamp((r.left - sr.left) / sr.width, 0, 1),
+        clamp((r.top - sr.top) / sr.height, 0, 1),
+        clamp((r.right - sr.left) / sr.width, 0, 1),
+        clamp((r.bottom - sr.top) / sr.height, 0, 1),
+      ]);
+    const merged = mergeNormalizedRects(rawRects);
+    if (!merged.length) return null;
+
+    return {
+      kind: "page",
+      page,
+      rects: merged,
+      text,
+      anchorRect,
+    };
+  }
+
+  function showBookAnnotBarForSelection(sel) {
+    if (!bookAnnotBar) return;
+    const captured = captureBookSelectionForAnnotation(sel);
+    if (!captured) {
+      closeBookAnnotBar();
+      return;
+    }
+    pendingAnnotSelection = captured;
+    bookAnnotBar.classList.remove("hidden");
+    positionBookFloatingBox(bookAnnotBar, captured.anchorRect, 206, 36, true);
+  }
+
+  function renderBookPageAnnotationsLayer(slot) {
+    if (!slot) return;
+    const layer = slot.querySelector(".book-annot-layer");
+    const pinLayer = slot.querySelector(".book-annot-pin-layer");
+    if (!layer) return;
+    const pg = parseInt(slot.dataset.page || "0", 10);
+    const items = (state.bookAnnotations || []).filter((a) => a.kind === "page" && a.page === pg);
+    layer.innerHTML = "";
+    if (pinLayer) pinLayer.innerHTML = "";
+    if (!items.length) return;
+
+    const frag = document.createDocumentFragment();
+    const pinFrag = document.createDocumentFragment();
+
+    items.forEach((ann) => {
+      const color = ann.color || "yellow";
+      const isPulse = ann.id === bookAnnotPulseId;
+      const rects = Array.isArray(ann.rects) ? ann.rects : [];
+      rects.forEach((r) => {
+        const [x0, y0, x1, y1] = r || [0, 0, 0, 0];
+        if (x1 <= x0 || y1 <= y0) return;
+        const box = document.createElement("div");
+        box.className = `book-annot-box hl-${color}${isPulse ? " is-pulse" : ""}`;
+        box.style.left = `${(x0 * 100).toFixed(3)}%`;
+        box.style.top = `${(y0 * 100).toFixed(3)}%`;
+        box.style.width = `${Math.max(0.4, (x1 - x0) * 100).toFixed(3)}%`;
+        box.style.height = `${Math.max(0.6, (y1 - y0) * 100).toFixed(3)}%`;
+        frag.appendChild(box);
+      });
+
+      if (pinLayer && ann.note && rects.length) {
+        const firstR = rects[0];
+        const pin = document.createElement("button");
+        pin.type = "button";
+        pin.className = `book-annot-note-pin hl-${color}`;
+        pin.style.left = `${Math.min(97.5, firstR[2] * 100).toFixed(3)}%`;
+        pin.style.top = `${(firstR[1] * 100).toFixed(3)}%`;
+        pin.textContent = "✎";
+        pin.title = ann.note.length > 120 ? ann.note.slice(0, 120) + "…" : ann.note;
+        pin.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openBookAnnotEditorForExisting(ann, pin.getBoundingClientRect());
+        });
+        pinFrag.appendChild(pin);
+      }
+    });
+
+    layer.appendChild(frag);
+    if (pinLayer) pinLayer.appendChild(pinFrag);
+  }
+
+  function refreshAllBookPageAnnotations() {
+    if (!bookPagesStack) return;
+    bookPagesStack.querySelectorAll(".book-page-slot").forEach((slot) => {
+      renderBookPageAnnotationsLayer(slot);
+    });
+  }
+
+  function wrapBlockCharRange(blockEl, startOff, endOff, ann) {
+    if (!blockEl || endOff <= startOff) return false;
+    const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, null);
+    const segments = [];
+    let pos = 0;
+    let node;
+    while ((node = walker.nextNode())) {
+      const len = node.nodeValue ? node.nodeValue.length : 0;
+      const nStart = pos;
+      const nEnd = pos + len;
+      pos = nEnd;
+      if (nEnd <= startOff || nStart >= endOff) continue;
+      // Avoid double-wrapping inside an existing mark with same ann id
+      if (node.parentElement && node.parentElement.closest && node.parentElement.closest(`mark.book-epub-hl[data-ann-id="${ann.id}"]`)) {
+        continue;
+      }
+      segments.push({
+        node,
+        s: Math.max(0, startOff - nStart),
+        e: Math.min(len, endOff - nStart),
+      });
+    }
+    if (!segments.length) return false;
+    // Wrap from end to start so DOM splits don't invalidate earlier nodes
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const { node: tn, s, e } = segments[i];
+      if (e <= s) continue;
+      try {
+        const r = document.createRange();
+        r.setStart(tn, s);
+        r.setEnd(tn, e);
+        const mark = document.createElement("mark");
+        mark.className = `book-epub-hl hl-${ann.color || "yellow"}${ann.note ? " has-note" : ""}${ann.id === bookAnnotPulseId ? " is-pulse" : ""}`;
+        mark.dataset.annId = ann.id;
+        if (ann.note) mark.title = ann.note;
+        r.surroundContents(mark);
+      } catch (_) { }
+    }
+    return true;
+  }
+
+  function renderBookChapterAnnotations() {
+    const bk = state.activeBook;
+    if (!bk || !isChapterBook(bk) || !bookEpubBodyHtml || state.bookShowTranslated) return;
+    // Unwrap any previously injected highlight marks cleanly before re-applying
+    bookEpubBodyHtml.querySelectorAll("mark.book-epub-hl").forEach((m) => {
+      const parent = m.parentNode;
+      if (!parent) return;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    });
+
+    const items = (state.bookAnnotations || []).filter(
+      (a) => a.kind === "chapter" && Number(a.chapter_idx) === state.bookCurrentChapter
+    );
+    if (!items.length) return;
+    const blocks = getEpubBlockElements();
+
+    items.forEach((ann) => {
+      const b0 = Number(ann.block_idx || 0);
+      const b1 = Number(ann.end_block_idx != null ? ann.end_block_idx : b0);
+      if (b0 < 0 || b0 >= blocks.length) return;
+      if (b0 === b1) {
+        const blk = blocks[b0];
+        let s = Number(ann.start_offset || 0);
+        let e = Number(ann.end_offset || 0);
+        const fullTxt = blk.textContent || "";
+        if (e <= s || e > fullTxt.length) {
+          const found = fullTxt.indexOf(ann.text || "");
+          if (found >= 0) {
+            s = found;
+            e = found + (ann.text || "").length;
+          }
+        }
+        wrapBlockCharRange(blk, s, e, ann);
+      } else {
+        for (let bi = b0; bi <= Math.min(b1, blocks.length - 1); bi++) {
+          const blk = blocks[bi];
+          const len = (blk.textContent || "").length;
+          const s = bi === b0 ? Number(ann.start_offset || 0) : 0;
+          const e = bi === b1 ? Number(ann.end_offset || len) : len;
+          wrapBlockCharRange(blk, s, e, ann);
+        }
+      }
+    });
+  }
+
+  function refreshAllBookAnnotationsUi() {
+    syncBookNotesBadge();
+    const bk = state.activeBook;
+    if (bk && isChapterBook(bk)) {
+      renderBookChapterAnnotations();
+    } else {
+      refreshAllBookPageAnnotations();
+    }
+    renderBookNotesPanel();
+  }
+
+  function syncAnnotEditorColors(color) {
+    if (!bookAnnotEditor) return;
+    bookAnnotEditor.querySelectorAll("[data-ed-color]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.edColor === color);
+    });
+    if (bookAnnotQuote) {
+      bookAnnotQuote.className = `book-annot-quote hl-${color}`;
+    }
+  }
+
+  function openBookAnnotEditorForCreate(pending) {
+    if (!pending || !bookAnnotEditor) return;
+    closeBookAnnotBar();
+    const color = state.bookLastHighlightColor || "yellow";
+    editingAnnotCtx = { mode: "create", ann: null, pending, color, anchorRect: pending.anchorRect };
+    syncAnnotEditorColors(color);
+    if (bookAnnotQuote) bookAnnotQuote.textContent = pending.text || "";
+    if (bookAnnotTextarea) bookAnnotTextarea.value = "";
+    if (bookAnnotDeleteBtn) bookAnnotDeleteBtn.classList.add("hidden");
+    if (bookAnnotSaveBtn) bookAnnotSaveBtn.textContent = "保存高亮与笔记";
+    bookAnnotEditor.classList.remove("hidden");
+    positionBookFloatingBox(bookAnnotEditor, pending.anchorRect, 350, 235, false);
+    if (bookAnnotTextarea) setTimeout(() => bookAnnotTextarea.focus(), 25);
+  }
+
+  function openBookAnnotEditorForExisting(ann, anchorRect) {
+    if (!ann || !bookAnnotEditor) return;
+    closeBookAnnotBar();
+    const color = ann.color || "yellow";
+    editingAnnotCtx = { mode: "edit", ann, pending: null, color, anchorRect };
+    syncAnnotEditorColors(color);
+    if (bookAnnotQuote) bookAnnotQuote.textContent = ann.text || "";
+    if (bookAnnotTextarea) bookAnnotTextarea.value = ann.note || "";
+    if (bookAnnotDeleteBtn) bookAnnotDeleteBtn.classList.remove("hidden");
+    if (bookAnnotSaveBtn) bookAnnotSaveBtn.textContent = "保存笔记";
+    bookAnnotEditor.classList.remove("hidden");
+    positionBookFloatingBox(bookAnnotEditor, anchorRect, 350, 235, false);
+    if (bookAnnotTextarea) setTimeout(() => bookAnnotTextarea.focus(), 25);
+  }
+
+  async function createBookAnnotationQuick(pending, color, noteText = "") {
+    const bk = state.activeBook;
+    if (!bk || !pending) return null;
+    state.bookLastHighlightColor = color || "yellow";
+    const body = {
+      kind: pending.kind,
+      text: pending.text,
+      color: state.bookLastHighlightColor,
+      note: (noteText || "").trim(),
+    };
+    if (pending.kind === "page") {
+      body.page = pending.page;
+      body.rects = pending.rects;
+    } else {
+      body.chapter_idx = pending.chapter_idx;
+      body.chapter_title = pending.chapter_title || "";
+      body.block_idx = pending.block_idx;
+      body.end_block_idx = pending.end_block_idx;
+      body.start_offset = pending.start_offset;
+      body.end_offset = pending.end_offset;
+    }
+    try {
+      const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/annotations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (data.item) {
+        state.bookAnnotations = [...(state.bookAnnotations || []), data.item];
+        refreshAllBookAnnotationsUi();
+        try {
+          const s = window.getSelection();
+          if (s) s.removeAllRanges();
+        } catch (_) { }
+        return data.item;
+      }
+    } catch (err) {
+      showToast("保存高亮失败: " + (err.message || err), true);
+    }
+    return null;
+  }
+
+  async function updateExistingBookAnnotation(annId, patch) {
+    const bk = state.activeBook;
+    if (!bk || !annId) return null;
+    try {
+      const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/annotations/${encodeURIComponent(annId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (data.item) {
+        state.bookAnnotations = (state.bookAnnotations || []).map((a) => (a.id === annId ? data.item : a));
+        refreshAllBookAnnotationsUi();
+        return data.item;
+      }
+    } catch (err) {
+      showToast("更新标注失败: " + (err.message || err), true);
+    }
+    return null;
+  }
+
+  async function deleteExistingBookAnnotation(annId) {
+    const bk = state.activeBook;
+    if (!bk || !annId) return;
+    try {
+      const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/annotations/${encodeURIComponent(annId)}`, {
+        method: "DELETE",
+      });
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      state.bookAnnotations = (state.bookAnnotations || []).filter((a) => a.id !== annId);
+      closeBookAnnotEditor();
+      refreshAllBookAnnotationsUi();
+      showToast("已删除标注");
+    } catch (err) {
+      showToast("删除标注失败: " + (err.message || err), true);
+    }
+  }
+
+  async function loadBookAnnotations(bookId) {
+    state.bookAnnotations = [];
+    syncBookNotesBadge();
+    if (!bookId) return;
+    try {
+      const resp = await fetch(`/api/books/${encodeURIComponent(bookId)}/annotations`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!state.activeBook || state.activeBook.id !== bookId) return;
+      state.bookAnnotations = Array.isArray(data.items) ? data.items : [];
+      refreshAllBookAnnotationsUi();
+    } catch (_) { }
+  }
+
+  function pulseBookAnnotation(annId) {
+    bookAnnotPulseId = annId;
+    refreshAllBookAnnotationsUi();
+    clearTimeout(bookAnnotPulseTimer);
+    bookAnnotPulseTimer = setTimeout(() => {
+      bookAnnotPulseId = "";
+      refreshAllBookAnnotationsUi();
+    }, 1800);
+  }
+
+  async function jumpToBookAnnotation(ann) {
+    const bk = state.activeBook;
+    if (!bk || !ann) return;
+    if (ann.kind === "page") {
+      pushBookJumpOrigin();
+      const firstR = Array.isArray(ann.rects) && ann.rects.length ? ann.rects[0] : null;
+      const targetOff = firstR ? clamp(Number(firstR[1] || 0) - 0.22, 0, 0.92) : 0;
+      scrollToBookPage(Number(ann.page || 1), false, targetOff);
+      pulseBookAnnotation(ann.id);
+    } else if (ann.kind === "chapter") {
+      const chIdx = Number(ann.chapter_idx || 0);
+      if (state.bookCurrentChapter !== chIdx) {
+        await openBookEpubChapter(chIdx, "", { block_idx: Number(ann.block_idx || 0), block_offset: 0 });
+      } else {
+        const blocks = getEpubBlockElements();
+        const blk = blocks[Number(ann.block_idx || 0)];
+        if (blk && bookReaderScroll) {
+          const sr = bookReaderScroll.getBoundingClientRect();
+          const tr = blk.getBoundingClientRect();
+          bookReaderScroll.scrollTop = Math.max(0, tr.top - sr.top + bookReaderScroll.scrollTop - 80);
+        }
+      }
+      pulseBookAnnotation(ann.id);
+    }
+  }
+
+  function renderBookNotesPanel() {
+    if (!bookNotesList) return;
+    const f = state.bookNotesFilter || "all";
+    if (bookNotesFilterRow) {
+      bookNotesFilterRow.querySelectorAll("[data-nf]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.nf === f);
+      });
+    }
+    const items = (state.bookAnnotations || []).filter((ann) => {
+      if (f === "note") return Boolean(ann.note && ann.note.trim());
+      if (f !== "all") return ann.color === f;
+      return true;
+    });
+    if (!items.length) {
+      bookNotesList.innerHTML = `<div class="book-search-empty">${(state.bookAnnotations || []).length ? "该筛选条件下暂无标注" : "选中书中任意文字即可添加彩色高亮与笔记"}</div>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    items.forEach((ann) => {
+      const card = document.createElement("div");
+      card.className = `book-note-card hl-${ann.color || "yellow"}`;
+      const locText = ann.kind === "page"
+        ? `P.${ann.page}`
+        : (ann.chapter_title || `第 ${(ann.chapter_idx || 0) + 1} 章`);
+      const quotePreview = (ann.text || "").length > 180 ? ann.text.slice(0, 180) + "…" : (ann.text || "");
+      card.innerHTML = `
+        <div class="book-note-card-top">
+          <span class="book-note-loc">${escapeHtml(locText)}</span>
+          <div class="book-note-card-btns">
+            <button type="button" class="book-note-mini-btn edit">编辑</button>
+            <button type="button" class="book-note-mini-btn del">删除</button>
+          </div>
+        </div>
+        <div class="book-note-quote">${escapeHtml(quotePreview)}</div>
+        ${ann.note ? `<div class="book-note-body">${escapeHtml(ann.note)}</div>` : ""}
+      `;
+      card.addEventListener("click", (e) => {
+        if (e.target.closest(".book-note-mini-btn")) return;
+        jumpToBookAnnotation(ann);
+      });
+      const editBtn = card.querySelector(".book-note-mini-btn.edit");
+      if (editBtn) {
+        editBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openBookAnnotEditorForExisting(ann, card.getBoundingClientRect());
+        });
+      }
+      const delBtn = card.querySelector(".book-note-mini-btn.del");
+      if (delBtn) {
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteExistingBookAnnotation(ann.id);
+        });
+      }
+      frag.appendChild(card);
+    });
+    bookNotesList.innerHTML = "";
+    bookNotesList.appendChild(frag);
+  }
+
+  function exportBookNotesMarkdown() {
+    const bk = state.activeBook;
+    const items = state.bookAnnotations || [];
+    if (!bk || !items.length) {
+      showToast("当前书籍还没有高亮或笔记可导出", true);
+      return;
+    }
+    const colorName = { yellow: "暖黄", green: "翠绿", blue: "天蓝", pink: "珊瑚粉", purple: "淡紫" };
+    const lines = [`# ${bk.title || bk.id} — 阅读高亮与笔记`, ""];
+    items.forEach((ann, idx) => {
+      const loc = ann.kind === "page" ? `第 ${ann.page} 页` : (ann.chapter_title || `第 ${(ann.chapter_idx || 0) + 1} 章`);
+      const cLbl = colorName[ann.color] || ann.color || "暖黄";
+      lines.push(`## ${idx + 1}. ${loc}（${cLbl}）`);
+      lines.push(`> ${ann.text || ""}`);
+      if (ann.note) {
+        lines.push("");
+        lines.push(ann.note);
+      }
+      lines.push("");
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const safeTitle = (bk.title || bk.id).replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60);
+    a.download = `${safeTitle}_notes.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   // ------------------------------------------------------------------------
@@ -8192,6 +8825,8 @@
     slot.dataset.hydrated = "1";
 
     loadBookPageImage(slot, wasHydrated);
+    renderBookPageAnnotationsLayer(slot);
+    renderBookPageSearchLayer(slot);
     const useZh = Boolean(isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pg));
     if (wasHydrated) {
       if (useZh) ensureBookPageTextVariant(slot, true);
@@ -8253,9 +8888,11 @@
       slot.innerHTML = `
         <div class="book-page-placeholder">正在加载第 ${p} 页…</div>
         <img class="book-page-img" alt="Page ${p}" />
+        <div class="book-annot-layer"></div>
         <div class="book-search-layer"></div>
         <div class="book-text-layer"></div>
         <div class="book-link-layer"></div>
+        <div class="book-annot-pin-layer"></div>
         <span class="book-page-num-pill">${p} / ${count}</span>
       `;
       frag.appendChild(slot);
@@ -8471,8 +9108,12 @@
       closeBookLookup();
       closeBookSearch(true);
       closeBookLinkPopover();
+      closeBookAnnotBar();
+      closeBookAnnotEditor();
+      closeBookNotesPanel();
       applyReaderTheme(state.readerTheme);
       syncAiModelSelect();
+      loadBookAnnotations(detail.id);
 
       emptyState.classList.add("hidden");
       prosodyStage.classList.add("hidden");
@@ -8748,7 +9389,11 @@
       if (!sel.anchorNode || !sel.focusNode) return;
       if (!bookReaderScroll.contains(sel.anchorNode) || !bookReaderScroll.contains(sel.focusNode)) return;
       const text = sel.toString();
-      if (!text || !text.trim()) return;
+      if (!text || !text.trim()) {
+        closeBookAnnotBar();
+        return;
+      }
+      showBookAnnotBarForSelection(sel);
       lookupBookSelection(text, sel);
     }, 35);
   }
@@ -12620,6 +13265,18 @@
       return;
     }
     if (e.key === "Escape") {
+      if (bookAnnotEditor && !bookAnnotEditor.classList.contains("hidden")) {
+        closeBookAnnotEditor();
+        return;
+      }
+      if (bookAnnotBar && !bookAnnotBar.classList.contains("hidden")) {
+        closeBookAnnotBar();
+        return;
+      }
+      if (bookNotesPanel && !bookNotesPanel.classList.contains("hidden")) {
+        closeBookNotesPanel();
+        return;
+      }
       if (bookLinkPopover && !bookLinkPopover.classList.contains("hidden")) {
         closeBookLinkPopover();
         return;
@@ -12748,11 +13405,165 @@
     bookLinkPopImg.addEventListener("click", executeBookLinkPreviewJump);
   }
   document.addEventListener("pointerdown", (e) => {
-    if (!bookLinkPopover || bookLinkPopover.classList.contains("hidden")) return;
-    if (bookLinkPopover.contains(e.target)) return;
-    if (e.target.closest && e.target.closest(".book-pdf-link")) return;
-    closeBookLinkPopover();
+    if (bookLinkPopover && !bookLinkPopover.classList.contains("hidden")) {
+      if (!bookLinkPopover.contains(e.target) && !(e.target.closest && e.target.closest(".book-pdf-link"))) {
+        closeBookLinkPopover();
+      }
+    }
+    if (bookAnnotBar && !bookAnnotBar.classList.contains("hidden")) {
+      if (!bookAnnotBar.contains(e.target)) {
+        closeBookAnnotBar();
+      }
+    }
+    if (bookAnnotEditor && !bookAnnotEditor.classList.contains("hidden")) {
+      if (!bookAnnotEditor.contains(e.target) && !(e.target.closest && e.target.closest(".book-annot-note-pin, mark.book-epub-hl, .book-note-mini-btn"))) {
+        closeBookAnnotEditor();
+      }
+    }
   });
+
+  // Book Highlights & Notes Event Bindings
+  if (bookAnnotBar) {
+    bookAnnotBar.addEventListener("mousedown", (e) => e.preventDefault());
+    bookAnnotBar.addEventListener("click", async (e) => {
+      const colorBtn = e.target.closest("[data-hl-color]");
+      if (colorBtn && pendingAnnotSelection) {
+        const snap = pendingAnnotSelection;
+        closeBookAnnotBar();
+        const saved = await createBookAnnotationQuick(snap, colorBtn.dataset.hlColor || "yellow", "");
+        if (saved) showToast("已添加高亮标记");
+        return;
+      }
+    });
+  }
+  if (bookAnnotAddNoteBtn) {
+    bookAnnotAddNoteBtn.addEventListener("click", () => {
+      if (pendingAnnotSelection) {
+        openBookAnnotEditorForCreate(pendingAnnotSelection);
+      }
+    });
+  }
+  if (bookAnnotEditor) {
+    bookAnnotEditor.addEventListener("click", async (e) => {
+      const colorBtn = e.target.closest("[data-ed-color]");
+      if (!colorBtn || !editingAnnotCtx) return;
+      const newColor = colorBtn.dataset.edColor || "yellow";
+      editingAnnotCtx.color = newColor;
+      state.bookLastHighlightColor = newColor;
+      syncAnnotEditorColors(newColor);
+      if (editingAnnotCtx.mode === "edit" && editingAnnotCtx.ann) {
+        const updated = await updateExistingBookAnnotation(editingAnnotCtx.ann.id, { color: newColor });
+        if (updated) editingAnnotCtx.ann = updated;
+      }
+    });
+  }
+  const commitBookAnnotEditor = async () => {
+    if (!editingAnnotCtx) return;
+    const noteVal = (bookAnnotTextarea && bookAnnotTextarea.value || "").trim();
+    const color = editingAnnotCtx.color || "yellow";
+    if (editingAnnotCtx.mode === "create" && editingAnnotCtx.pending) {
+      const snap = editingAnnotCtx.pending;
+      closeBookAnnotEditor();
+      const created = await createBookAnnotationQuick(snap, color, noteVal);
+      if (created) showToast(noteVal ? "已保存高亮与笔记" : "已保存高亮标记");
+    } else if (editingAnnotCtx.mode === "edit" && editingAnnotCtx.ann) {
+      const id = editingAnnotCtx.ann.id;
+      closeBookAnnotEditor();
+      const updated = await updateExistingBookAnnotation(id, { color, note: noteVal });
+      if (updated) showToast("笔记已更新");
+    }
+  };
+  if (bookAnnotSaveBtn) {
+    bookAnnotSaveBtn.addEventListener("click", commitBookAnnotEditor);
+  }
+  if (bookAnnotTextarea) {
+    bookAnnotTextarea.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        commitBookAnnotEditor();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeBookAnnotEditor();
+      }
+    });
+  }
+  if (bookAnnotDeleteBtn) {
+    bookAnnotDeleteBtn.addEventListener("click", () => {
+      if (editingAnnotCtx && editingAnnotCtx.mode === "edit" && editingAnnotCtx.ann) {
+        deleteExistingBookAnnotation(editingAnnotCtx.ann.id);
+      }
+    });
+  }
+  if (bookAnnotCloseBtn) {
+    bookAnnotCloseBtn.addEventListener("click", closeBookAnnotEditor);
+  }
+  if (bookNotesToggleBtn) {
+    bookNotesToggleBtn.addEventListener("click", () => {
+      if (!bookNotesPanel) return;
+      const open = bookNotesPanel.classList.contains("hidden");
+      if (open) {
+        closeBookSearch(false);
+        renderBookNotesPanel();
+        bookNotesPanel.classList.remove("hidden");
+        bookNotesToggleBtn.classList.add("is-active");
+      } else {
+        closeBookNotesPanel();
+      }
+    });
+  }
+  if (bookNotesCloseBtn) {
+    bookNotesCloseBtn.addEventListener("click", closeBookNotesPanel);
+  }
+  if (bookNotesExportBtn) {
+    bookNotesExportBtn.addEventListener("click", exportBookNotesMarkdown);
+  }
+  if (bookNotesFilterRow) {
+    bookNotesFilterRow.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-nf]");
+      if (!btn) return;
+      state.bookNotesFilter = btn.dataset.nf || "all";
+      renderBookNotesPanel();
+    });
+  }
+  // Click existing highlight on PDF/DjVu page (coordinate hit-test so text layer remains selectable!)
+  if (bookPagesStack) {
+    bookPagesStack.addEventListener("click", (e) => {
+      if (e.target.closest && e.target.closest(".book-pdf-link, .book-annot-note-pin")) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+      const slot = e.target.closest && e.target.closest(".book-page-slot");
+      if (!slot) return;
+      const pg = parseInt(slot.dataset.page || "0", 10);
+      if (!pg) return;
+      const sr = slot.getBoundingClientRect();
+      if (!sr || sr.width < 10 || sr.height < 10) return;
+      const nx = (e.clientX - sr.left) / sr.width;
+      const ny = (e.clientY - sr.top) / sr.height;
+      const hit = (state.bookAnnotations || []).find((a) => {
+        if (a.kind !== "page" || a.page !== pg || !Array.isArray(a.rects)) return false;
+        return a.rects.some(([x0, y0, x1, y1]) => nx >= x0 - 0.004 && nx <= x1 + 0.004 && ny >= y0 - 0.004 && ny <= y1 + 0.004);
+      });
+      if (hit) {
+        const fakeRect = { left: e.clientX - 4, right: e.clientX + 4, top: e.clientY - 8, bottom: e.clientY + 8 };
+        openBookAnnotEditorForExisting(hit, fakeRect);
+      }
+    });
+  }
+  // Click existing highlight mark in EPUB / chapter book
+  if (bookEpubBodyHtml) {
+    bookEpubBodyHtml.addEventListener("click", (e) => {
+      const mark = e.target.closest && e.target.closest("mark.book-epub-hl");
+      if (!mark) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+      const annId = mark.dataset.annId;
+      const hit = (state.bookAnnotations || []).find((a) => a.id === annId);
+      if (hit) {
+        e.stopPropagation();
+        openBookAnnotEditorForExisting(hit, mark.getBoundingClientRect());
+      }
+    });
+  }
   if (bookThemeBtn) {
     bookThemeBtn.addEventListener("click", () => {
       applyReaderTheme(state.readerTheme === "dark" ? "light" : "dark");

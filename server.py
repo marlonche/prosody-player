@@ -63,7 +63,9 @@ from podcast_fetcher import (
 from youtube_fetcher import fetch_youtube_episode, parse_youtube_id
 from book_manager import (
     SUPPORTED_BOOK_EXTS,
+    create_book_annotation,
     delete_book,
+    delete_book_annotation,
     detect_book_ext,
     generate_book_ai_summary,
     generate_book_ai_translation,
@@ -74,11 +76,13 @@ from book_manager import (
     get_book_page_text,
     get_book_translated_export_file,
     get_translated_copy_info,
+    list_book_annotations,
     list_books,
     register_book,
     render_pdf_preview_png,
     resolve_pdf_reference,
     search_book_pdf,
+    update_book_annotation,
     update_book_progress,
 )
 
@@ -2526,6 +2530,60 @@ async def handle_book_preview_image(request: web.Request) -> web.Response:
     )
 
 
+async def handle_list_book_annotations(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        items = await asyncio.to_thread(list_book_annotations, book_id, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    return web.json_response({"book_id": book_id, "items": items, "count": len(items)})
+
+
+async def handle_create_book_annotation(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+    try:
+        item = await asyncio.to_thread(create_book_annotation, book_id, payload, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"保存标注失败：{exc}"}, status=500)
+    return web.json_response({"item": item})
+
+
+async def handle_update_book_annotation(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    ann_id = (request.match_info.get("ann_id") or "").strip()
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+    try:
+        item = await asyncio.to_thread(update_book_annotation, book_id, ann_id, payload, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except Exception as exc:
+        return web.json_response({"error": f"更新标注失败：{exc}"}, status=500)
+    return web.json_response({"item": item})
+
+
+async def handle_delete_book_annotation(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    ann_id = (request.match_info.get("ann_id") or "").strip()
+    try:
+        ok = await asyncio.to_thread(delete_book_annotation, book_id, ann_id, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    if not ok:
+        return web.json_response({"error": "未找到该标注"}, status=404)
+    return web.json_response({"deleted": ann_id})
+
+
 async def handle_get_book_chapter(request: web.Request) -> web.Response:
     book_id = (request.match_info.get("book_id") or "").strip()
     try:
@@ -2730,6 +2788,10 @@ def create_app() -> web.Application:
     app.router.add_get("/api/books/{book_id}/search", handle_search_book)
     app.router.add_get("/api/books/{book_id}/resolve-ref", handle_resolve_book_ref)
     app.router.add_get("/api/books/{book_id}/preview", handle_book_preview_image)
+    app.router.add_get("/api/books/{book_id}/annotations", handle_list_book_annotations)
+    app.router.add_post("/api/books/{book_id}/annotations", handle_create_book_annotation)
+    app.router.add_patch("/api/books/{book_id}/annotations/{ann_id}", handle_update_book_annotation)
+    app.router.add_delete("/api/books/{book_id}/annotations/{ann_id}", handle_delete_book_annotation)
     app.router.add_get("/api/books/{book_id}/chapter/{chapter_idx}", handle_get_book_chapter)
     app.router.add_get("/api/books/{book_id}/asset/{asset_path:.+}", handle_get_book_asset)
     app.router.add_post("/api/books/{book_id}/ai/summary", handle_book_ai_summary)

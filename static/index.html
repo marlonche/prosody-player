@@ -271,6 +271,13 @@
                     <line x1="21" y1="21" x2="16.65" y2="16.65"/>
                   </svg>
                 </button>
+                <button id="bookNotesToggleBtn" type="button" class="reader-icon-btn book-icon-only book-notes-toggle" data-tip="高亮与笔记" aria-label="高亮与笔记">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 20h9"/>
+                    <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                  </svg>
+                  <span id="bookNotesBadge" class="book-notes-badge hidden">0</span>
+                </button>
                 <span class="book-toolbar-sep" aria-hidden="true"></span>
                 <div id="bookNavGroup" class="book-toolbar-group">
                   <button id="bookPrevBtn" type="button" class="reader-icon-btn book-icon-only" data-tip="上一页" aria-label="上一页">
@@ -459,6 +466,67 @@
                 <img id="bookLinkPopImg" class="book-link-pop-img hidden" alt="PDF 预览" />
               </div>
             </div>
+
+            <!-- Floating Selection Highlight Action Bar (5 colors + Add Note) -->
+            <div id="bookAnnotBar" class="book-annot-bar hidden" role="toolbar" aria-label="高亮与笔记工具">
+              <button type="button" class="book-color-dot c-yellow" data-hl-color="yellow" title="暖黄高亮"></button>
+              <button type="button" class="book-color-dot c-green" data-hl-color="green" title="翠绿高亮"></button>
+              <button type="button" class="book-color-dot c-blue" data-hl-color="blue" title="天蓝高亮"></button>
+              <button type="button" class="book-color-dot c-pink" data-hl-color="pink" title="珊瑚粉高亮"></button>
+              <button type="button" class="book-color-dot c-purple" data-hl-color="purple" title="淡紫高亮"></button>
+              <span class="book-annot-sep" aria-hidden="true"></span>
+              <button id="bookAnnotAddNoteBtn" type="button" class="book-annot-note-btn" title="高亮并写笔记">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9"/>
+                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                </svg>
+                <span>笔记</span>
+              </button>
+            </div>
+
+            <!-- Floating Annotation Editor Popover (Edit Color / Note / Delete) -->
+            <div id="bookAnnotEditor" class="book-annot-editor hidden" role="dialog" aria-label="编辑高亮与笔记">
+              <div class="book-annot-ed-head">
+                <div class="book-annot-ed-colors">
+                  <button type="button" class="book-color-dot c-yellow" data-ed-color="yellow" title="暖黄"></button>
+                  <button type="button" class="book-color-dot c-green" data-ed-color="green" title="翠绿"></button>
+                  <button type="button" class="book-color-dot c-blue" data-ed-color="blue" title="天蓝"></button>
+                  <button type="button" class="book-color-dot c-pink" data-ed-color="pink" title="珊瑚粉"></button>
+                  <button type="button" class="book-color-dot c-purple" data-ed-color="purple" title="淡紫"></button>
+                </div>
+                <div class="book-annot-ed-tools">
+                  <button id="bookAnnotDeleteBtn" type="button" class="book-annot-ed-del" title="删除标注">删除</button>
+                  <button id="bookAnnotCloseBtn" type="button" class="book-link-pop-btn" title="关闭 (Esc)">✕</button>
+                </div>
+              </div>
+              <div id="bookAnnotQuote" class="book-annot-quote"></div>
+              <textarea id="bookAnnotTextarea" class="book-annot-textarea" rows="3" placeholder="输入笔记（Cmd/Ctrl + Enter 保存）…"></textarea>
+              <div class="book-annot-ed-foot">
+                <span class="book-annot-hint">Cmd/Ctrl + Enter 保存</span>
+                <button id="bookAnnotSaveBtn" type="button" class="book-annot-save-btn">保存笔记</button>
+              </div>
+            </div>
+
+            <!-- Floating Book Highlights & Notes List Panel -->
+            <aside id="bookNotesPanel" class="book-notes-panel hidden" aria-label="本书高亮与笔记列表">
+              <div class="book-notes-head">
+                <span id="bookNotesTitle" class="book-notes-title">高亮与笔记</span>
+                <div class="book-notes-head-actions">
+                  <button id="bookNotesExportBtn" type="button" class="book-link-pop-btn" data-tip="导出 Markdown 笔记" aria-label="导出 Markdown">⬇</button>
+                  <button id="bookNotesCloseBtn" type="button" class="book-link-pop-btn" title="关闭 (Esc)">✕</button>
+                </div>
+              </div>
+              <div id="bookNotesFilterRow" class="book-notes-filters">
+                <button type="button" class="book-notes-filter is-active" data-nf="all">全部</button>
+                <button type="button" class="book-notes-filter" data-nf="note">仅笔记</button>
+                <button type="button" class="book-color-dot c-yellow" data-nf="yellow" title="暖黄"></button>
+                <button type="button" class="book-color-dot c-green" data-nf="green" title="翠绿"></button>
+                <button type="button" class="book-color-dot c-blue" data-nf="blue" title="天蓝"></button>
+                <button type="button" class="book-color-dot c-pink" data-nf="pink" title="珊瑚粉"></button>
+                <button type="button" class="book-color-dot c-purple" data-nf="purple" title="淡紫"></button>
+              </div>
+              <div id="bookNotesList" class="book-notes-list"></div>
+            </aside>
           </section>
 
           <!-- Empty State -->
