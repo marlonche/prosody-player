@@ -9142,7 +9142,6 @@
       state.bookChapterData = null;
       state.bookJumpHistory = [];
       state.lastView = "book";
-      if (persistSettingsFlag) saveSettings();
 
       hideArticleReader();
       closeBookLookup();
@@ -9160,6 +9159,7 @@
       episodeMetaBar.classList.add("hidden");
       if (transportBar) transportBar.classList.add("hidden");
       if (bookReaderStage) bookReaderStage.classList.remove("hidden");
+      if (persistSettingsFlag) saveSettings();
 
       const isEpub = isChapterBook(detail);
       if (bookEpubPaper) bookEpubPaper.classList.toggle("hidden", !isEpub);
@@ -11154,7 +11154,6 @@
       story_url: item.story_url || item.article_url || "",
       summary: item.summary || "",
     };
-    saveSettings();
     if (!opts || !opts.skipHistory) {
       recordBrowseHistory({ ...item, source: "article", kind: "article", media_type: "article" });
     }
@@ -11173,6 +11172,7 @@
     episodeMetaBar.classList.add("hidden");
     if (transportBar) transportBar.classList.add("hidden");
     articleReaderStage.classList.remove("hidden");
+    saveSettings();
 
     // Show immediate header & clean loading state
     const pubLabel = item.program || item.group || "RSS";
@@ -13124,11 +13124,7 @@
       articleTtsVoice: state.articleTtsVoice,
       aiSummaryModel: state.aiSummaryModel,
       readerTheme: state.readerTheme,
-      lastView: (state.activeBook && bookReaderStage && !bookReaderStage.classList.contains("hidden"))
-        ? "book"
-        : ((state.activeArticle && articleReaderStage && !articleReaderStage.classList.contains("hidden"))
-          ? "article"
-          : (state.lastView || "audio")),
+      lastView: ["book", "article", "audio"].includes(state.lastView) ? state.lastView : "audio",
       lastArticle: state.lastArticle || null,
       lastEpisodeId: (state.episode && state.episode.id) || state.lastEpisodeId || "",
       updatedAt: Date.now(),
@@ -13321,39 +13317,6 @@
   practiceAudioSeg.addEventListener("click", (e) => {
     const btn = e.target.closest(".seg-btn");
     if (!btn) return;
-    const mode = btn.dataset.pmode;
-    if (!["record", "mute", "original"].includes(mode) || mode === state.practiceAudioMode) return;
-    state.practiceAudioMode = mode;
-    applyPracticeAudioConfig();
-    saveSettings();
-
-    // Handle live switching while speaking practice is actively running
-    if (state.appMode === "speak" && !isMediaPaused() && !state.isReplayingPractice) {
-      if (mode === "record" && !practice.isRecordingActive) {
-        startPracticeTakeRecorder();
-      } else if (mode !== "record" && practice.isRecordingActive) {
-        stopPracticeTakeRecorder(true);
-      }
-    }
-
-    const msgMap = {
-      record: "已切换为「录制声音」（静音原声并录制你的朗读）",
-      mute: "已切换为「静音」（关闭原声，不录制）",
-      original: "已切换为「原声」（小声播放原音频伴读）",
-    };
-    showToast(msgMap[mode]);
-  });
-
-  replayPracticeBtn.addEventListener("click", () => {
-    if (state.isReplayingPractice) {
-      stopPracticeReplay(true);
-    } else {
-      startPracticeReplay();
-    }
-  });
-
-  resetPracticeBtn.addEventListener("click", () => {
-    resetPracticeSession(false);
   });
 
   if (extractVoiceBtn) {
@@ -15293,14 +15256,23 @@
     refreshPodcastCatalog(false);
     const artPromise = refreshArticleCatalog(false);
 
-    // 5. Restore the right-hand view consistently with the user's last view / active sidebar tab
-    if ((state.lastView === "book" || state.sidebarSource === "book") && Array.isArray(booksList) && booksList.length) {
+    // 5. Restore the right-hand view consistently with the user's last view and keep sidebar tab aligned
+    if (state.lastView === "book" && Array.isArray(booksList) && booksList.length) {
+      if (state.sidebarSource !== "book") setSidebarSource("book", false, false);
       const targetBookId = (state.selectedBookId && booksList.some((b) => b.id === state.selectedBookId))
         ? state.selectedBookId
         : booksList[0].id;
       selectAndOpenBook(targetBookId, false);
     } else if (state.lastView === "article" && state.lastArticle && state.lastArticle.id) {
+      if (!["article", "favorites", "history"].includes(state.sidebarSource)) {
+        setSidebarSource("article", false, false);
+      }
       openArticleReader(state.lastArticle, { skipHistory: true });
+    } else if (state.sidebarSource === "book" && Array.isArray(booksList) && booksList.length) {
+      const targetBookId = (state.selectedBookId && booksList.some((b) => b.id === state.selectedBookId))
+        ? state.selectedBookId
+        : booksList[0].id;
+      selectAndOpenBook(targetBookId, false);
     } else if (state.sidebarSource === "article") {
       // User exited on the 文章 tab before lastArticle was saved: open first matching article instead of an unrelated audio episode
       const artItems = await artPromise;
@@ -15322,6 +15294,14 @@
         : null;
       const target = preferred || localItems[0];
       if (target) {
+        if (state.sidebarSource === "book" || state.sidebarSource === "article") {
+          const mt = target.media_type || "";
+          const idStr = String(target.id || "");
+          const fallbackSrc = (mt === "youtube" || target.youtube_id) ? "youtube"
+            : (idStr.startsWith("local-") ? "local"
+              : (idStr.startsWith("pod-") ? "podcast" : "npr"));
+          setSidebarSource(fallbackSrc, false, false);
+        }
         loadEpisode(target.id, { skipHistory: true });
       }
     }
