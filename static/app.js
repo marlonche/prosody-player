@@ -377,6 +377,7 @@
     articleTtsVoice: "en-US-AndrewMultilingualNeural",
     aiSummaryModel: "gemma4:12b-agent",
     aiSummaryModels: [],
+    aiAvailable: false,
     aiSummaryLoadingIds: new Set(),
     aiTranslateJobs: new Map(), // artId -> { progress, message }
     readerShowTranslated: false,
@@ -6983,9 +6984,296 @@
     return bookMeasureCtx;
   }
 
+  // Contextual Local LLM Explanation (shared by Article Reader & Book Reader)
+  const aiExplainCache = new Map(); // cacheKey -> { text, model }
+  let readerAiExplainAbort = null;
+  let bookAiExplainAbort = null;
+  let lastReaderLookupView = null;
+  let lastBookLookupView = null;
+
+  function formatAiExplainInline(str) {
+    let s = escapeHtml(str || "");
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    return s;
+  }
+
+  function formatAiExplainHtml(mdText, isStreaming = false) {
+    const clean = String(mdText || "").replace(/\r\n/g, "\n").trim();
+    if (!clean) return "";
+    const lines = clean.split("\n");
+    const out = [];
+    let inList = false;
+    const closeList = () => {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+    };
+    lines.forEach((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) {
+        closeList();
+        return;
+      }
+      const bm = line.match(/^(?:[-*•]|\d+[.)])\s+(.*)$/);
+      if (bm) {
+        if (!inList) {
+          out.push('<ul class="rl-ai-explain-list">');
+          inList = true;
+        }
+        out.push(`<li>${formatAiExplainInline(bm[1])}</li>`);
+      } else {
+        closeList();
+        const heading = line.replace(/^#{1,4}\s+/, "");
+        out.push(`<p>${formatAiExplainInline(heading)}</p>`);
+      }
+    });
+    closeList();
+    if (isStreaming) {
+      out.push('<span class="rl-ai-streaming-dot" aria-hidden="true"></span>');
+    }
+    return out.join("");
+  }
+
+  function buildAiExplainSectionHtml(view) {
+    if (!view || !view.aiExplainEnabled) return "";
+    const modelLabel = view.aiExplainModel || state.aiSummaryModel || "";
+    let bodyHtml = "";
+    if (view.aiExplainError) {
+      bodyHtml = `<div class="rl-error">${escapeHtml(view.aiExplainError)}</div>`;
+    } else if (view.aiExplainText) {
+      bodyHtml = `<div class="rl-ai-explain-box">${formatAiExplainHtml(view.aiExplainText, Boolean(view.aiExplainLoading))}</div>`;
+    } else if (view.aiExplainLoading) {
+      bodyHtml = `<div class="rl-muted">正在结合段落语境解析<span class="rl-ai-streaming-dot" aria-hidden="true"></span></div>`;
+    }
+    return `
+      <div class="rl-section rl-ai-explain-section">
+        <div class="rl-section-label rl-label-row">
+          <span>✨ AI 语境精讲</span>
+          <span class="rl-ai-explain-head-right">
+            <span class="rl-ai-model rl-ai-explain-model">${escapeHtml(modelLabel)}</span>
+            <button type="button" class="rl-ai-regen-btn" title="用当前本地模型重新解析">↻</button>
+          </span>
+        </div>
+        <div class="rl-ai-explain-body">${bodyHtml}</div>
+      </div>
+    `;
+  }
+
+  function patchAiExplainInPane(containerEl, view) {
+    if (!containerEl || !view) return;
+    const bodyEl = containerEl.querySelector(".rl-ai-explain-body");
+    if (!bodyEl) return false;
+    const modelEl = containerEl.querySelector(".rl-ai-explain-model");
+    if (modelEl && view.aiExplainModel) {
+      modelEl.textContent = view.aiExplainModel;
+    }
+    if (view.aiExplainError) {
+      bodyEl.innerHTML = `<div class="rl-error">${escapeHtml(view.aiExplainError)}</div>`;
+    } else if (view.aiExplainText) {
+      bodyEl.innerHTML = `<div class="rl-ai-explain-box">${formatAiExplainHtml(view.aiExplainText, Boolean(view.aiExplainLoading))}</div>`;
+    } else if (view.aiExplainLoading) {
+      bodyEl.innerHTML = `<div class="rl-muted">正在结合段落语境解析<span class="rl-ai-streaming-dot" aria-hidden="true"></span></div>`;
+    }
+    return true;
+  }
+
+  function extractParagraphContextFromDom(rootEl, sel, queryText) {
+    if (!rootEl || !sel || sel.rangeCount === 0) return "";
+    const BLOCK_SEL = "p, li, blockquote, h1, h2, h3, h4, figcaption, td, th, dt, dd";
+    const range = sel.getRangeAt(0);
+    const findBlock = (node) => {
+      let cur = node && node.nodeType === 1 ? node : (node && node.parentElement);
+      while (cur && cur !== rootEl) {
+        if (cur.matches && cur.matches(BLOCK_SEL)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    const bStart = findBlock(range.startContainer);
+    const bEnd = findBlock(range.endContainer);
+    let para = "";
+    if (bStart && (!bEnd || bStart === bEnd)) {
+      para = String(bStart.textContent || "").replace(/\s+/g, " ").trim();
+    } else if (bStart && bEnd) {
+      const blocks = Array.from(rootEl.querySelectorAll(BLOCK_SEL));
+      const i0 = blocks.indexOf(bStart);
+      const i1 = blocks.indexOf(bEnd);
+      if (i0 >= 0 && i1 >= 0) {
+        const lo = Math.min(i0, i1);
+        const hi = Math.min(Math.max(i0, i1), lo + 2);
+        para = blocks.slice(lo, hi + 1)
+          .map((b) => String(b.textContent || "").replace(/\s+/g, " ").trim())
+          .filter(Boolean)
+          .join(" ");
+      }
+    }
+    if (para.length > 1400) {
+      const idx = para.toLowerCase().indexOf(String(queryText || "").toLowerCase());
+      const start = idx > 350 ? idx - 350 : 0;
+      para = para.slice(start, start + 1400).trim();
+    }
+    return para;
+  }
+
+  function extractBookSelectionParagraph(sel, queryText) {
+    const bk = state.activeBook;
+    if (!bk || !sel || sel.rangeCount === 0) return "";
+    if (isChapterBook(bk)) {
+      return extractParagraphContextFromDom(bookEpubBodyHtml, sel, queryText);
+    }
+    const range = sel.getRangeAt(0);
+    const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    const slot = startEl && startEl.closest ? startEl.closest(".book-page-slot") : null;
+    if (!slot) return "";
+    const pg = parseInt(slot.dataset.page || "0", 10);
+    if (!pg) return "";
+    const useZh = Boolean(isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pg));
+    const pageData = state.bookPageTextCache.get(useZh ? `${bk.id}:${pg}:zh` : `${bk.id}:${pg}`)
+      || state.bookPageTextCache.get(`${bk.id}:${pg}`);
+    if (!pageData) return "";
+
+    const qNorm = String(queryText || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const plain = String(pageData.plain_text || "");
+    if (plain && qNorm) {
+      const paras = plain.split(/\n{2,}/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
+      const hit = paras.find((p) => p.toLowerCase().includes(qNorm));
+      if (hit) {
+        if (hit.length > 1400) {
+          const idx = hit.toLowerCase().indexOf(qNorm);
+          const start = idx > 350 ? idx - 350 : 0;
+          return hit.slice(start, start + 1400).trim();
+        }
+        return hit;
+      }
+    }
+
+    // Fallback: gather nearby lines around the selection's vertical center
+    const lines = Array.isArray(pageData.lines) ? pageData.lines : [];
+    const sr = slot.getBoundingClientRect();
+    const rr = range.getBoundingClientRect();
+    if (lines.length && sr && sr.height > 10 && rr) {
+      const ny = clamp(((rr.top + rr.bottom) * 0.5 - sr.top) / sr.height, 0, 1);
+      const nearby = lines
+        .filter((ln) => Math.abs(((ln.y0 + ln.y1) * 0.5) - ny) <= 0.085)
+        .map((ln) => String(ln.text || "").trim())
+        .filter(Boolean);
+      if (nearby.length) return nearby.join(" ").slice(0, 1400);
+    }
+    return "";
+  }
+
+  async function streamAiContextExplain(view, opts) {
+    const { containerEl, isStillValid, setAbort, forceRefresh = false } = opts;
+    if (!state.aiAvailable || !view || !view.queryText) return;
+
+    const model = state.aiSummaryModel || (state.aiSummaryModels && state.aiSummaryModels[0]) || "gemma4:12b-agent";
+    const paraKey = String(view.paragraph || "").slice(0, 160).toLowerCase();
+    const cacheKey = `${model}|${view.queryText.toLowerCase()}|${paraKey}`;
+
+    if (!forceRefresh && aiExplainCache.has(cacheKey)) {
+      const cached = aiExplainCache.get(cacheKey);
+      view.aiExplainText = cached.text;
+      view.aiExplainModel = cached.model || model;
+      view.aiExplainLoading = false;
+      view.aiExplainError = "";
+      patchAiExplainInPane(containerEl, view);
+      return;
+    }
+
+    const ctrl = new AbortController();
+    setAbort(ctrl);
+    view.aiExplainModel = model;
+    view.aiExplainText = "";
+    view.aiExplainLoading = true;
+    view.aiExplainError = "";
+    patchAiExplainInPane(containerEl, view);
+
+    try {
+      const resp = await fetch("/api/ai/explain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          text: view.queryText,
+          paragraph: view.paragraph || "",
+          title: view.docTitle || "",
+          model,
+        }),
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${resp.status}`);
+      }
+      if (!resp.body) throw new Error("浏览器不支持流式读取");
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      let lastPatchAt = 0;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!isStillValid()) {
+          try { ctrl.abort(); } catch (_) { }
+          return;
+        }
+        buf += decoder.decode(value, { stream: true });
+        let nlIdx;
+        while ((nlIdx = buf.indexOf("\n")) !== -1) {
+          const line = buf.slice(0, nlIdx).trim();
+          buf = buf.slice(nlIdx + 1);
+          if (!line) continue;
+          let obj = null;
+          try { obj = JSON.parse(line); } catch (_) { continue; }
+          if (obj.model) view.aiExplainModel = obj.model;
+          if (obj.error) {
+            view.aiExplainError = obj.error;
+            view.aiExplainLoading = false;
+            patchAiExplainInPane(containerEl, view);
+            return;
+          }
+          if (obj.delta) {
+            view.aiExplainText += obj.delta;
+            const now = performance.now();
+            if (now - lastPatchAt >= 65) {
+              lastPatchAt = now;
+              patchAiExplainInPane(containerEl, view);
+            }
+          }
+        }
+      }
+
+      if (!isStillValid()) return;
+      view.aiExplainLoading = false;
+      if (view.aiExplainText.trim()) {
+        aiExplainCache.set(cacheKey, { text: view.aiExplainText.trim(), model: view.aiExplainModel || model });
+        if (aiExplainCache.size > 120) {
+          const firstKey = aiExplainCache.keys().next().value;
+          if (firstKey) aiExplainCache.delete(firstKey);
+        }
+      } else if (!view.aiExplainError) {
+        view.aiExplainError = "本地模型未返回解释内容";
+      }
+      patchAiExplainInPane(containerEl, view);
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (!isStillValid()) return;
+      view.aiExplainLoading = false;
+      view.aiExplainError = err && err.message ? err.message : "本地 AI 解析失败";
+      patchAiExplainInPane(containerEl, view);
+    }
+  }
+
   function closeBookLookup() {
     bookLookupSeq++;
     lastBookLookupQuery = "";
+    if (bookAiExplainAbort) {
+      try { bookAiExplainAbort.abort(); } catch (_) { }
+      bookAiExplainAbort = null;
+    }
     stopReaderSpeak();
     if (bookLookupPane) bookLookupPane.classList.add("hidden");
     if (bookLookupContent) bookLookupContent.innerHTML = "";
@@ -9524,6 +9812,10 @@
       `);
     }
 
+    if (view.aiExplainEnabled) {
+      parts.push(buildAiExplainSectionHtml(view));
+    }
+
     bookLookupContent.innerHTML = parts.join("");
     bookLookupPane.classList.remove("hidden");
   }
@@ -9602,9 +9894,16 @@
     const wantDict = isLatin && tokens.length >= 1 && tokens.length <= 4 && dictQuery.length <= 48;
 
     const aiMatch = !isSingleWord ? findBookEpubAiTranslationForSelection(queryText, sel) : null;
-    const cacheKey = `${dictQuery.toLowerCase()}|${queryText}|${aiMatch ? "1" : "0"}`;
+    const paragraph = extractBookSelectionParagraph(sel, queryText);
+    const docTitle = (state.activeBook && state.activeBook.title) || "";
+    const cacheKey = `${dictQuery.toLowerCase()}|${queryText}|${aiMatch ? "1" : "0"}|${paragraph.slice(0, 80)}`;
     if (cacheKey === lastBookLookupQuery && !bookLookupPane.classList.contains("hidden")) return;
     lastBookLookupQuery = cacheKey;
+
+    if (bookAiExplainAbort) {
+      try { bookAiExplainAbort.abort(); } catch (_) { }
+      bookAiExplainAbort = null;
+    }
 
     const seq = ++bookLookupSeq;
     const dictKey = dictQuery.toLowerCase();
@@ -9614,6 +9913,8 @@
     const view = {
       queryText,
       dictQuery,
+      paragraph,
+      docTitle,
       isSingleWord,
       wantDict,
       dictEntry: cachedDict,
@@ -9623,10 +9924,25 @@
       transError: "",
       aiTransText: aiMatch ? aiMatch.text : "",
       aiTransModel: aiMatch ? aiMatch.model : "",
+      aiExplainEnabled: Boolean(state.aiAvailable),
+      aiExplainText: "",
+      aiExplainModel: state.aiSummaryModel || "",
+      aiExplainLoading: Boolean(state.aiAvailable),
+      aiExplainError: "",
     };
+    lastBookLookupView = view;
     renderBookLookupPane(view);
 
     const tasks = [];
+    if (view.aiExplainEnabled) {
+      tasks.push(
+        streamAiContextExplain(view, {
+          containerEl: bookLookupContent,
+          isStillValid: () => seq === bookLookupSeq,
+          setAbort: (c) => { bookAiExplainAbort = c; },
+        })
+      );
+    }
     if (wantDict && !cachedDict) {
       tasks.push(
         fetch(`/api/dict?w=${encodeURIComponent(dictQuery)}`)
@@ -9840,6 +10156,10 @@
 
   function closeReaderLookup() {
     readerLookupSeq++;
+    if (readerAiExplainAbort) {
+      try { readerAiExplainAbort.abort(); } catch (_) { }
+      readerAiExplainAbort = null;
+    }
     stopReaderSpeak();
     // Preserve last dictionary/translation content in Dict tab; only collapse narrow-screen pop-open overlay
     if (readerLookupPane) readerLookupPane.classList.remove("is-pop-open");
@@ -9951,6 +10271,11 @@
           <div class="rl-trans-box is-ai">${escapeHtml(aiTransText)}</div>
         </div>
       `);
+    }
+
+    // 5. Contextual Local LLM Explanation (shown automatically when local Ollama is available)
+    if (view.aiExplainEnabled) {
+      parts.push(buildAiExplainSectionHtml(view));
     }
 
     readerLookupContent.innerHTML = parts.join("");
@@ -10182,8 +10507,10 @@
 
     const aiMatch = !isSingleWord ? findAiTranslationForSelection(queryText, sel) : null;
     const aiTag = aiMatch ? `1:${aiMatch.model}` : "0";
+    const paragraph = extractParagraphContextFromDom(articleReaderPaper, sel, queryText);
+    const docTitle = (state.activeArticle && state.activeArticle.title) || "";
 
-    const cacheKey = `${dictQuery.toLowerCase()}|${queryText}|${aiTag}`;
+    const cacheKey = `${dictQuery.toLowerCase()}|${queryText}|${aiTag}|${paragraph.slice(0, 80)}`;
     if (cacheKey === lastReaderLookupQuery && readerLookupContent && readerLookupContent.querySelector(".rl-query-block")) {
       readerLookupPane.classList.remove("hidden");
       setReaderRightCollapsed(false, false, true);
@@ -10191,6 +10518,11 @@
       return;
     }
     lastReaderLookupQuery = cacheKey;
+
+    if (readerAiExplainAbort) {
+      try { readerAiExplainAbort.abort(); } catch (_) { }
+      readerAiExplainAbort = null;
+    }
 
     const seq = ++readerLookupSeq;
     const dictKey = dictQuery.toLowerCase();
@@ -10200,6 +10532,8 @@
     const view = {
       queryText,
       dictQuery,
+      paragraph,
+      docTitle,
       isSingleWord,
       wantDict,
       dictEntry: cachedDict,
@@ -10209,10 +10543,25 @@
       transError: "",
       aiTransText: aiMatch ? aiMatch.text : "",
       aiTransModel: aiMatch ? aiMatch.model : "",
+      aiExplainEnabled: Boolean(state.aiAvailable),
+      aiExplainText: "",
+      aiExplainModel: state.aiSummaryModel || "",
+      aiExplainLoading: Boolean(state.aiAvailable),
+      aiExplainError: "",
     };
+    lastReaderLookupView = view;
     renderReaderLookupPane(view);
 
     const tasks = [];
+    if (view.aiExplainEnabled) {
+      tasks.push(
+        streamAiContextExplain(view, {
+          containerEl: readerLookupContent,
+          isStillValid: () => seq === readerLookupSeq,
+          setAbort: (c) => { readerAiExplainAbort = c; },
+        })
+      );
+    }
 
     if (wantDict && !cachedDict) {
       tasks.push(
@@ -10746,6 +11095,7 @@
       const resp = await fetch("/api/ai/models");
       if (!resp.ok) return;
       const data = await resp.json();
+      state.aiAvailable = Boolean(data.available && Array.isArray(data.models) && data.models.length);
       if (Array.isArray(data.models) && data.models.length) {
         state.aiSummaryModels = data.models;
         if (!state.aiSummaryModel || !data.models.includes(state.aiSummaryModel)) {
@@ -14583,6 +14933,21 @@
   }
   if (bookLookupContent) {
     bookLookupContent.addEventListener("click", (e) => {
+      const regenBtn = e.target.closest(".rl-ai-regen-btn");
+      if (regenBtn && lastBookLookupView) {
+        if (bookAiExplainAbort) {
+          try { bookAiExplainAbort.abort(); } catch (_) { }
+          bookAiExplainAbort = null;
+        }
+        const seqSnap = bookLookupSeq;
+        streamAiContextExplain(lastBookLookupView, {
+          containerEl: bookLookupContent,
+          isStillValid: () => seqSnap === bookLookupSeq,
+          setAbort: (c) => { bookAiExplainAbort = c; },
+          forceRefresh: true,
+        });
+        return;
+      }
       const btn = e.target.closest(".rl-speak-btn");
       if (!btn) return;
       const text = btn.dataset.speak || "";
@@ -14850,6 +15215,21 @@
 
   if (readerLookupContent) {
     readerLookupContent.addEventListener("click", (e) => {
+      const regenBtn = e.target.closest(".rl-ai-regen-btn");
+      if (regenBtn && lastReaderLookupView) {
+        if (readerAiExplainAbort) {
+          try { readerAiExplainAbort.abort(); } catch (_) { }
+          readerAiExplainAbort = null;
+        }
+        const seqSnap = readerLookupSeq;
+        streamAiContextExplain(lastReaderLookupView, {
+          containerEl: readerLookupContent,
+          isStillValid: () => seqSnap === readerLookupSeq,
+          setAbort: (c) => { readerAiExplainAbort = c; },
+          forceRefresh: true,
+        });
+        return;
+      }
       const btn = e.target.closest(".rl-speak-btn");
       if (!btn) return;
       const text = btn.dataset.speak || "";

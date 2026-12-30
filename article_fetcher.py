@@ -1750,6 +1750,38 @@ def list_ollama_models() -> dict:
     }
 
 
+def build_context_explain_messages(selected: str, paragraph: str = "", title: str = "") -> list[dict]:
+    """Build concise, high-value English-learning prompt messages for contextual LLM explanation."""
+    sel_clean = re.sub(r"\s+", " ", str(selected or "")).strip()[:800]
+    para_clean = re.sub(r"\s+", " ", str(paragraph or "")).strip()[:1600]
+    title_clean = re.sub(r"\s+", " ", str(title or "")).strip()[:180]
+
+    sys_prompt = (
+        "你是一位资深英语精读与双语语言教练。请结合用户提供的所在段落语境，精炼讲解选中的英文词、短语或句子。\n"
+        "要求：\n"
+        "1. 直接输出中文要点（配简短地道英文例句），禁止任何开场白、寒暄或总结废话。\n"
+        "2. 只挑当前语境下真正有学习价值的维度（不必强求凑满每一项，总计约 200–380 字，清晰易扫读）：\n"
+        "   - **语境精解**：结合段落准确说明此处含义、微妙语气（nuance）或句中作用。\n"
+        "   - **常用搭配与用法**：高频固定搭配（collocations）、常见结构及 1–2 个简短地道例句。\n"
+        "   - **地道替换 / 口语表达**：在当前语境下其他自然表达（可区分书面与口语）。\n"
+        "   - **反义表达 / 表达误区**：易混词辨析、中式英语误区或常见反义说法（如有）。\n"
+        "   - **文化 / 专业背景**：习语典故、隐喻来源或专业术语背景（仅当确实存在时补充）。\n"
+        "3. 每条用 `- **小标题**：内容` 的简洁 Markdown 列表格式，不要使用 # 大标题或代码块围栏。"
+    )
+
+    user_parts: list[str] = []
+    if title_clean:
+        user_parts.append(f"【文章/书籍】{title_clean}")
+    if para_clean and para_clean.lower() != sel_clean.lower():
+        user_parts.append(f"【所在段落】\n{para_clean}")
+    user_parts.append(f"【选中内容】\n{sel_clean}")
+
+    return [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": "\n\n".join(user_parts)},
+    ]
+
+
 def _extract_json_object(raw_text: str) -> dict:
     s = (raw_text or "").strip()
     if not s:

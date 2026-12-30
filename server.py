@@ -40,7 +40,9 @@ from article_fetcher import (
     CURATED_ARTICLE_PRESETS,
     DEFAULT_AI_SUMMARY_MODEL,
     DEFAULT_TTS_VOICE,
+    OLLAMA_BASE_URL,
     add_article_feed,
+    build_context_explain_messages,
     cache_article_offline_assets,
     create_article_annotation,
     delete_article_annotation,
@@ -1511,6 +1513,96 @@ async def handle_list_ai_models(request: web.Request) -> web.Response:
     """List installed local Ollama models available for AI article summaries."""
     info = await asyncio.to_thread(list_ollama_models)
     return web.json_response(info)
+
+
+async def handle_ai_explain(request: web.Request) -> web.StreamResponse:
+    """Stream context-aware English learning explanation from local Ollama for selected text + paragraph."""
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+
+    selected = re.sub(r"\s+", " ", str(payload.get("text") or "")).strip()
+    paragraph = re.sub(r"\s+", " ", str(payload.get("paragraph") or "")).strip()
+    title = re.sub(r"\s+", " ", str(payload.get("title") or "")).strip()
+    req_model = str(payload.get("model") or "").strip()
+
+    if not selected:
+        return web.json_response({"error": "选中文本不能为空"}, status=400)
+
+    ollama_info = await asyncio.to_thread(list_ollama_models)
+    if not ollama_info.get("available") or not ollama_info.get("models"):
+        return web.json_response({"error": "未检测到本地 Ollama 模型"}, status=503)
+
+    models = ollama_info["models"]
+    model = req_model if (req_model and req_model in models) else ollama_info.get("default_model") or models[0]
+    messages = build_context_explain_messages(selected, paragraph, title)
+
+    resp = web.StreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "application/x-ndjson; charset=utf-8",
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+    await resp.prepare(request)
+
+    async def _send_obj(obj: dict) -> None:
+        await resp.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    await _send_obj({"model": model})
+
+    chat_url = f"{OLLAMA_BASE_URL}/api/chat"
+    body_base = {
+        "model": model,
+        "messages": messages,
+        "stream": True,
+        "options": {"temperature": 0.35, "num_predict": 700},
+    }
+
+    async def _stream_upstream(upstream_resp) -> None:
+        if upstream_resp.status != 200:
+            err_txt = (await upstream_resp.text())[:240]
+            await _send_obj({"error": f"Ollama 返回 HTTP {upstream_resp.status}: {err_txt}"})
+            return
+        async for raw_line in upstream_resp.content:
+            line = raw_line.decode("utf-8", errors="ignore").strip()
+            if not line:
+                continue
+            try:
+                chunk = json.loads(line)
+            except Exception:
+                continue
+            delta = ((chunk.get("message") or {}).get("content")) or ""
+            if delta:
+                await _send_obj({"delta": delta})
+            if chunk.get("done"):
+                break
+        await _send_obj({"done": True, "model": model})
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=180, sock_read=90)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(chat_url, json={**body_base, "think": False}) as upstream:
+                if upstream.status == 400:
+                    async with session.post(chat_url, json=body_base) as upstream2:
+                        await _stream_upstream(upstream2)
+                else:
+                    await _stream_upstream(upstream)
+    except (asyncio.CancelledError, ConnectionResetError):
+        return resp
+    except Exception as exc:
+        try:
+            await _send_obj({"error": f"本地 AI 解释失败：{exc}"})
+        except Exception:
+            pass
+
+    try:
+        await resp.write_eof()
+    except Exception:
+        pass
+    return resp
 
 
 async def handle_article_ai_summary(request: web.Request) -> web.Response:
@@ -2991,6 +3083,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/books/{book_id}/ai/translate", handle_book_ai_translation)
     app.router.add_get("/api/books/{book_id}/export-translated", handle_export_translated_book)
     app.router.add_get("/api/ai/models", handle_list_ai_models)
+    app.router.add_post("/api/ai/explain", handle_ai_explain)
     app.router.add_get("/api/episodes", handle_list_episodes)
     app.router.add_get("/api/episodes/{ep_id}/prosody", handle_get_prosody)
     app.router.add_get("/api/episodes/{ep_id}/audio", handle_get_audio)

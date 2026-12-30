@@ -2232,20 +2232,93 @@ html, body {
   color: var(--reader-muted);
 }
 .rl-trans-box {
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: 9px 11px;
+  border-radius: 7px;
   background: var(--reader-quote-bg);
-  border-left: 3px solid var(--reader-link);
-  font-size: 14px;
-  line-height: 1.65;
+  border: 1px solid var(--reader-border);
+  font-size: 13.5px;
+  line-height: 1.62;
   color: var(--reader-bold);
   word-break: break-word;
 }
 .rl-trans-box.is-ai {
-  border-left-color: var(--mint);
+  border-color: rgba(110, 200, 145, 0.28);
 }
 .article-reader-stage.theme-light .rl-trans-box.is-ai {
-  border-left-color: #188038;
+  border-color: rgba(24, 128, 56, 0.26);
+}
+.rl-ai-explain-box {
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: var(--reader-quote-bg);
+  border: 1px solid var(--reader-border);
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--reader-ink);
+  word-break: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rl-ai-explain-box p {
+  margin: 0;
+}
+.rl-ai-explain-box strong {
+  color: var(--reader-bold);
+  font-weight: 650;
+}
+.rl-ai-explain-box code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--reader-code-bg);
+  color: var(--reader-code);
+}
+.rl-ai-explain-list {
+  margin: 0;
+  padding-left: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.rl-ai-explain-list li {
+  margin: 0;
+}
+.rl-ai-explain-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.rl-ai-regen-btn {
+  border: none;
+  background: transparent;
+  color: var(--reader-muted);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 0.14s, background 0.14s;
+}
+.rl-ai-regen-btn:hover {
+  color: var(--reader-bold);
+  background: var(--reader-quote-bg);
+}
+.rl-ai-streaming-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--reader-link);
+  margin-left: 4px;
+  vertical-align: middle;
+  animation: rlPulseDot 1.1s ease-in-out infinite;
+}
+@keyframes rlPulseDot {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
 }
 .rl-muted {
   font-size: 12.5px;
