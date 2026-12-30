@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
+import aiohttp
 from aiohttp import web
 
 from dictionary import get_words_ipa_map, lookup_word
