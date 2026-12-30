@@ -1877,6 +1877,48 @@ html, body {
   background: rgba(11, 87, 208, 0.14);
   border-bottom-color: rgba(11, 87, 208, 0.58);
 }
+
+/* Article Reader Built-in Find Bar (Cmd/Ctrl+F) */
+.reader-search-bar {
+  position: absolute;
+  top: 38px;
+  right: 8px;
+  width: min(340px, calc(100% - 16px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--reader-surface);
+  border: 1px solid var(--reader-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  z-index: 25;
+  overflow: hidden;
+  font-family: var(--font-ui);
+}
+.article-reader-stage.theme-dark .reader-search-bar {
+  background: #262e31;
+  border-color: rgba(138, 152, 155, 0.34);
+}
+mark.reader-find-hit {
+  background: rgba(255, 206, 86, 0.34);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+mark.reader-find-hit.is-active {
+  background: rgba(255, 145, 50, 0.62);
+  color: #ffffff;
+  outline: 1.5px solid #ffbe4d;
+}
+.article-reader-stage.theme-light mark.reader-find-hit {
+  background: rgba(255, 212, 59, 0.48);
+}
+.article-reader-stage.theme-light mark.reader-find-hit.is-active {
+  background: #f08c00;
+  color: #ffffff;
+  outline: 1.5px solid #d9480f;
+}
 .reader-ai-body {
   display: flex;
   flex-direction: column;

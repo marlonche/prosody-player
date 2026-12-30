@@ -77,6 +77,16 @@
   const articleReaderScroll = $("articleReaderScroll");
   const articleReaderPaper = $("articleReaderPaper");
   const readerToolbarTitle = $("readerToolbarTitle");
+  const readerSearchToggleBtn = $("readerSearchToggleBtn");
+  const readerSearchBar = $("readerSearchBar");
+  const readerSearchInput = $("readerSearchInput");
+  const readerSearchCount = $("readerSearchCount");
+  const readerSearchPrevBtn = $("readerSearchPrevBtn");
+  const readerSearchNextBtn = $("readerSearchNextBtn");
+  const readerSearchCloseBtn = $("readerSearchCloseBtn");
+  const readerSearchCaseBtn = $("readerSearchCaseBtn");
+  const readerSearchWordBtn = $("readerSearchWordBtn");
+  const readerSearchWildcardBtn = $("readerSearchWildcardBtn");
   const readerVoiceSelect = $("readerVoiceSelect");
   const readerSynthesizeBtn = $("readerSynthesizeBtn");
   const readerThemeBtn = $("readerThemeBtn");
@@ -389,6 +399,9 @@
     readerRightTab: "dict", // "dict" | "notes"
     readerInfoCollapsed: false,
     readerRightCollapsed: false,
+    readerSearchCase: false,
+    readerSearchWholeWord: false,
+    readerSearchWildcard: false,
     readerAnnotations: [],
     readerNotesFilter: "all",
     readerLastHighlightColor: "yellow",
@@ -6957,6 +6970,7 @@
     }
     state.activeArticle = null;
     closeReaderLookup();
+    if (typeof closeReaderSearch === "function") closeReaderSearch(true);
     if (typeof closeReaderAnnotBar === "function") closeReaderAnnotBar();
     if (typeof closeReaderAnnotEditor === "function") closeReaderAnnotEditor();
     if (articleReaderStage) articleReaderStage.classList.add("hidden");
@@ -11072,6 +11086,153 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  // ------------------------------------------------------------------------
+  // Article Reader Built-in Find Bar (Cmd/Ctrl+F, works in native desktop app & browser)
+  // ------------------------------------------------------------------------
+  let readerFindMarks = [];
+  let readerFindActiveIdx = -1;
+  let readerFindTimer = null;
+
+  function syncReaderSearchOptBtns() {
+    if (readerSearchCaseBtn) readerSearchCaseBtn.classList.toggle("is-active", Boolean(state.readerSearchCase));
+    if (readerSearchWordBtn) readerSearchWordBtn.classList.toggle("is-active", Boolean(state.readerSearchWholeWord));
+    if (readerSearchWildcardBtn) readerSearchWildcardBtn.classList.toggle("is-active", Boolean(state.readerSearchWildcard));
+  }
+
+  function clearReaderSearchMarks() {
+    if (articleReaderPaper) {
+      articleReaderPaper.querySelectorAll("mark.reader-find-hit").forEach((m) => {
+        const parent = m.parentNode;
+        if (!parent) return;
+        while (m.firstChild) parent.insertBefore(m.firstChild, m);
+        parent.removeChild(m);
+        parent.normalize();
+      });
+    }
+    readerFindMarks = [];
+    readerFindActiveIdx = -1;
+    if (readerSearchCount) readerSearchCount.textContent = "";
+  }
+
+  function buildReaderSearchRegex(rawQuery) {
+    const q = String(rawQuery || "").trim();
+    if (!q) return null;
+    let pattern;
+    if (state.readerSearchWildcard) {
+      pattern = q.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^\\s]*").replace(/\?/g, ".");
+    } else {
+      pattern = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+    if (state.readerSearchWholeWord) {
+      const leadWord = /^[A-Za-z0-9_]/.test(q);
+      const trailWord = /[A-Za-z0-9_]$/.test(q);
+      if (leadWord) pattern = "\\b" + pattern;
+      if (trailWord) pattern = pattern + "\\b";
+    }
+    try {
+      return new RegExp(pattern, state.readerSearchCase ? "g" : "gi");
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function focusReaderSearchHit(idx) {
+    if (!readerFindMarks.length) {
+      readerFindActiveIdx = -1;
+      if (readerSearchCount) readerSearchCount.textContent = (readerSearchInput && readerSearchInput.value.trim()) ? "0 / 0" : "";
+      return;
+    }
+    const total = readerFindMarks.length;
+    const nextIdx = ((idx % total) + total) % total;
+    if (readerFindActiveIdx >= 0 && readerFindActiveIdx < total) {
+      readerFindMarks[readerFindActiveIdx].classList.remove("is-active");
+    }
+    readerFindActiveIdx = nextIdx;
+    const activeMark = readerFindMarks[nextIdx];
+    activeMark.classList.add("is-active");
+    if (readerSearchCount) readerSearchCount.textContent = `${nextIdx + 1} / ${total}`;
+    scrollReaderToMarkOrElement(activeMark);
+  }
+
+  function executeReaderSearch(rawQuery) {
+    clearReaderSearchMarks();
+    const re = buildReaderSearchRegex(rawQuery);
+    if (!re || !articleReaderPaper) return;
+
+    const roots = [readerHeadline, readerBodyHtml].filter(Boolean);
+    const matches = [];
+    roots.forEach((root) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+      const textNodes = [];
+      let node;
+      while ((node = walker.nextNode())) {
+        if (!node.nodeValue) continue;
+        textNodes.push(node);
+      }
+      textNodes.forEach((tn) => {
+        const text = tn.nodeValue || "";
+        re.lastIndex = 0;
+        const spans = [];
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          if (!m[0]) {
+            re.lastIndex++;
+            continue;
+          }
+          spans.push([m.index, m.index + m[0].length]);
+          if (matches.length + spans.length >= 600) break;
+        }
+        if (!spans.length) return;
+        const frag = document.createDocumentFragment();
+        let cursor = 0;
+        spans.forEach(([s, e]) => {
+          if (s > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, s)));
+          const mk = document.createElement("mark");
+          mk.className = "reader-find-hit";
+          mk.textContent = text.slice(s, e);
+          frag.appendChild(mk);
+          matches.push(mk);
+          cursor = e;
+        });
+        if (cursor < text.length) frag.appendChild(document.createTextNode(text.slice(cursor)));
+        if (tn.parentNode) tn.parentNode.replaceChild(frag, tn);
+      });
+    });
+
+    readerFindMarks = matches;
+    if (matches.length) {
+      focusReaderSearchHit(0);
+    } else if (readerSearchCount) {
+      readerSearchCount.textContent = "0 / 0";
+    }
+  }
+
+  function openReaderSearch() {
+    if (!readerSearchBar) return;
+    syncReaderSearchOptBtns();
+    readerSearchBar.classList.remove("hidden");
+    if (readerSearchToggleBtn) readerSearchToggleBtn.classList.add("is-active");
+    if (readerSearchInput) {
+      const sel = window.getSelection();
+      const selTxt = sel && !sel.isCollapsed ? sel.toString().replace(/\s+/g, " ").trim() : "";
+      if (selTxt && selTxt.length <= 60 && !readerSearchInput.value) {
+        readerSearchInput.value = selTxt;
+      }
+      readerSearchInput.focus();
+      readerSearchInput.select();
+      if (readerSearchInput.value.trim()) {
+        executeReaderSearch(readerSearchInput.value);
+      }
+    }
+  }
+
+  function closeReaderSearch(clearMarks = true) {
+    clearTimeout(readerFindTimer);
+    if (readerSearchBar) readerSearchBar.classList.add("hidden");
+    if (readerSearchToggleBtn) readerSearchToggleBtn.classList.remove("is-active");
+    if (clearMarks) clearReaderSearchMarks();
+  }
+
   function scheduleReaderSelectionLookup() {
     clearTimeout(readerSelDebounceTimer);
     readerSelDebounceTimer = setTimeout(() => {
@@ -11348,6 +11509,9 @@
       readerBodyHtml.innerHTML = showZh ? art.ai_translation.body_html_zh : (art.body_html || "");
       if (!showZh) {
         renderArticleAnnotations();
+      }
+      if (readerSearchBar && !readerSearchBar.classList.contains("hidden") && readerSearchInput && readerSearchInput.value.trim()) {
+        executeReaderSearch(readerSearchInput.value);
       }
     }
 
@@ -11848,6 +12012,7 @@
       recordBrowseHistory({ ...item, source: "article", kind: "article", media_type: "article" });
     }
     closeReaderLookup();
+    closeReaderSearch(true);
     closeReaderAnnotBar();
     closeReaderAnnotEditor();
     state.readerAnnotations = [];
@@ -14562,12 +14727,25 @@
       bookReaderStage &&
       !bookReaderStage.classList.contains("hidden")
     );
+    const inArticleReader = Boolean(
+      articleReaderStage &&
+      !articleReaderStage.classList.contains("hidden")
+    );
+    if (inArticleReader && (e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "F")) {
+      e.preventDefault();
+      openReaderSearch();
+      return;
+    }
     if (inBookPdf && (e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "F")) {
       e.preventDefault();
       openBookSearch();
       return;
     }
     if (e.key === "Escape") {
+      if (readerSearchBar && !readerSearchBar.classList.contains("hidden")) {
+        closeReaderSearch(true);
+        return;
+      }
       if (readerAnnotEditor && !readerAnnotEditor.classList.contains("hidden")) {
         closeReaderAnnotEditor();
         return;
@@ -15135,6 +15313,65 @@
   if (readerAiTranslateRegenBtn) {
     readerAiTranslateRegenBtn.addEventListener("click", () => {
       requestArticleAiTranslation(true);
+    });
+  }
+
+  if (readerSearchToggleBtn) {
+    readerSearchToggleBtn.addEventListener("click", () => {
+      if (readerSearchBar && !readerSearchBar.classList.contains("hidden")) {
+        closeReaderSearch(true);
+      } else {
+        openReaderSearch();
+      }
+    });
+  }
+  if (readerSearchInput) {
+    readerSearchInput.addEventListener("input", () => {
+      clearTimeout(readerFindTimer);
+      readerFindTimer = setTimeout(() => executeReaderSearch(readerSearchInput.value), 120);
+    });
+    readerSearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (!readerFindMarks.length && readerSearchInput.value.trim()) {
+          executeReaderSearch(readerSearchInput.value);
+        } else {
+          focusReaderSearchHit(e.shiftKey ? readerFindActiveIdx - 1 : readerFindActiveIdx + 1);
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeReaderSearch(true);
+      }
+    });
+  }
+  if (readerSearchPrevBtn) {
+    readerSearchPrevBtn.addEventListener("click", () => focusReaderSearchHit(readerFindActiveIdx - 1));
+  }
+  if (readerSearchNextBtn) {
+    readerSearchNextBtn.addEventListener("click", () => focusReaderSearchHit(readerFindActiveIdx + 1));
+  }
+  if (readerSearchCloseBtn) {
+    readerSearchCloseBtn.addEventListener("click", () => closeReaderSearch(true));
+  }
+  if (readerSearchCaseBtn) {
+    readerSearchCaseBtn.addEventListener("click", () => {
+      state.readerSearchCase = !state.readerSearchCase;
+      syncReaderSearchOptBtns();
+      if (readerSearchInput && readerSearchInput.value.trim()) executeReaderSearch(readerSearchInput.value);
+    });
+  }
+  if (readerSearchWordBtn) {
+    readerSearchWordBtn.addEventListener("click", () => {
+      state.readerSearchWholeWord = !state.readerSearchWholeWord;
+      syncReaderSearchOptBtns();
+      if (readerSearchInput && readerSearchInput.value.trim()) executeReaderSearch(readerSearchInput.value);
+    });
+  }
+  if (readerSearchWildcardBtn) {
+    readerSearchWildcardBtn.addEventListener("click", () => {
+      state.readerSearchWildcard = !state.readerSearchWildcard;
+      syncReaderSearchOptBtns();
+      if (readerSearchInput && readerSearchInput.value.trim()) executeReaderSearch(readerSearchInput.value);
     });
   }
 

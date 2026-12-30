@@ -178,6 +178,13 @@
                 <span id="readerToolbarTitle" class="reader-toolbar-title"></span>
               </div>
               <div class="reader-toolbar-right book-minimal-toolbar">
+                <button id="readerSearchToggleBtn" type="button" class="reader-icon-btn book-icon-only" data-tip="查找正文 (⌘F)" aria-label="查找文章正文">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="11" cy="11" r="7"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                </button>
+                <span class="book-toolbar-sep" aria-hidden="true"></span>
                 <select id="readerVoiceSelect" class="reader-voice-select" title="选择朗读合成音色">
                   <option value="en-US-AndrewMultilingualNeural">美 · Andrew</option>
                   <option value="en-US-AvaMultilingualNeural">美 · Ava</option>
@@ -348,6 +355,23 @@
                 <div id="readerNotesList" class="book-notes-list"></div>
               </div>
             </aside>
+
+            <!-- Floating Article Find Bar (Cmd/Ctrl+F) -->
+            <div id="readerSearchBar" class="reader-search-bar hidden" role="search" aria-label="查找文章内容">
+              <div class="book-search-input-row">
+                <input id="readerSearchInput" type="search" class="book-search-input" placeholder="查找文章内容…" autocomplete="off" />
+                <span id="readerSearchCount" class="book-search-count"></span>
+                <button id="readerSearchPrevBtn" type="button" class="book-search-nav-btn" title="上一处 (Shift+Enter)">↑</button>
+                <button id="readerSearchNextBtn" type="button" class="book-search-nav-btn" title="下一处 (Enter)">↓</button>
+                <button id="readerSearchCloseBtn" type="button" class="book-search-nav-btn" title="关闭 (Esc)">✕</button>
+              </div>
+              <div class="book-search-opts-row">
+                <button id="readerSearchCaseBtn" type="button" class="book-search-opt-btn" title="区分大小写">Aa</button>
+                <button id="readerSearchWordBtn" type="button" class="book-search-opt-btn" title="全字匹配">\b</button>
+                <button id="readerSearchWildcardBtn" type="button" class="book-search-opt-btn" title="启用通配符（* 匹配任意多字符，? 匹配单字符）">*?</button>
+                <span class="book-search-opts-hint">Enter 下一处 · Esc 关闭</span>
+              </div>
+            </div>
 
             <!-- Floating Article Selection Highlight Bar (5 colors + Add Note) -->
             <div id="readerAnnotBar" class="book-annot-bar hidden" role="toolbar" aria-label="高亮与笔记工具">
