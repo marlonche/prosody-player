@@ -7050,7 +7050,14 @@
 
   function buildAiExplainSectionHtml(view) {
     if (!view || !view.aiExplainEnabled) return "";
-    const modelLabel = view.aiExplainModel || state.aiSummaryModel || "";
+    const models = Array.isArray(state.aiSummaryModels) && state.aiSummaryModels.length
+      ? state.aiSummaryModels
+      : [state.aiSummaryModel || "gemma4:12b-agent"];
+    const activeModel = view.aiExplainModel || state.aiSummaryModel || models[0] || "";
+    const list = activeModel && !models.includes(activeModel) ? [activeModel, ...models] : models;
+    const optsHtml = list
+      .map((m) => `<option value="${escapeHtml(m)}"${m === activeModel ? " selected" : ""}>${escapeHtml(m)}</option>`)
+      .join("");
     let bodyHtml = "";
     if (view.aiExplainError) {
       bodyHtml = `<div class="rl-error">${escapeHtml(view.aiExplainError)}</div>`;
@@ -7064,7 +7071,7 @@
         <div class="rl-section-label rl-label-row">
           <span>✦ AI 语境精讲</span>
           <span class="rl-ai-explain-head-right">
-            <span class="rl-ai-model rl-ai-explain-model">${escapeHtml(modelLabel)}</span>
+            <select class="rl-ai-model-select rl-ai-explain-model" title="切换本地 Ollama 模型" aria-label="切换本地 Ollama 模型">${optsHtml}</select>
             <button type="button" class="rl-ai-regen-btn" title="用当前本地模型重新解析">↻</button>
           </span>
         </div>
@@ -7079,7 +7086,17 @@
     if (!bodyEl) return false;
     const modelEl = containerEl.querySelector(".rl-ai-explain-model");
     if (modelEl && view.aiExplainModel) {
-      modelEl.textContent = view.aiExplainModel;
+      if (modelEl.tagName === "SELECT") {
+        if (!Array.from(modelEl.options).some((o) => o.value === view.aiExplainModel)) {
+          const opt = document.createElement("option");
+          opt.value = view.aiExplainModel;
+          opt.textContent = view.aiExplainModel;
+          modelEl.insertBefore(opt, modelEl.firstChild);
+        }
+        modelEl.value = view.aiExplainModel;
+      } else {
+        modelEl.textContent = view.aiExplainModel;
+      }
     }
     if (view.aiExplainError) {
       bodyEl.innerHTML = `<div class="rl-error">${escapeHtml(view.aiExplainError)}</div>`;
@@ -11100,6 +11117,14 @@
       bookAiModelSelect.innerHTML = optsHtml;
       bookAiModelSelect.value = cur;
     }
+    [readerLookupContent, bookLookupContent].forEach((pane) => {
+      if (!pane) return;
+      const sel = pane.querySelector(".rl-ai-model-select");
+      if (sel) {
+        sel.innerHTML = optsHtml;
+        sel.value = cur;
+      }
+    });
   }
 
   async function fetchAiModels() {
@@ -14944,6 +14969,26 @@
     bookLookupCloseBtn.addEventListener("click", closeBookLookup);
   }
   if (bookLookupContent) {
+    bookLookupContent.addEventListener("change", (e) => {
+      const sel = e.target.closest(".rl-ai-model-select");
+      if (!sel || !sel.value) return;
+      state.aiSummaryModel = sel.value;
+      syncAiModelSelect();
+      saveSettings();
+      if (lastBookLookupView) {
+        if (bookAiExplainAbort) {
+          try { bookAiExplainAbort.abort(); } catch (_) { }
+          bookAiExplainAbort = null;
+        }
+        const seqSnap = bookLookupSeq;
+        streamAiContextExplain(lastBookLookupView, {
+          containerEl: bookLookupContent,
+          isStillValid: () => seqSnap === bookLookupSeq,
+          setAbort: (c) => { bookAiExplainAbort = c; },
+          forceRefresh: false,
+        });
+      }
+    });
     bookLookupContent.addEventListener("click", (e) => {
       const regenBtn = e.target.closest(".rl-ai-regen-btn");
       if (regenBtn && lastBookLookupView) {
@@ -15226,6 +15271,26 @@
   }
 
   if (readerLookupContent) {
+    readerLookupContent.addEventListener("change", (e) => {
+      const sel = e.target.closest(".rl-ai-model-select");
+      if (!sel || !sel.value) return;
+      state.aiSummaryModel = sel.value;
+      syncAiModelSelect();
+      saveSettings();
+      if (lastReaderLookupView) {
+        if (readerAiExplainAbort) {
+          try { readerAiExplainAbort.abort(); } catch (_) { }
+          readerAiExplainAbort = null;
+        }
+        const seqSnap = readerLookupSeq;
+        streamAiContextExplain(lastReaderLookupView, {
+          containerEl: readerLookupContent,
+          isStillValid: () => seqSnap === readerLookupSeq,
+          setAbort: (c) => { readerAiExplainAbort = c; },
+          forceRefresh: false,
+        });
+      }
+    });
     readerLookupContent.addEventListener("click", (e) => {
       const regenBtn = e.target.closest(".rl-ai-regen-btn");
       if (regenBtn && lastReaderLookupView) {

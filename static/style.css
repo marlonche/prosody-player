@@ -2308,8 +2308,36 @@ html, body {
 .rl-ai-explain-head-right {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
+}
+.rl-ai-model-select {
+  min-width: 0;
+  max-width: 136px;
+  height: 19px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #6b8490;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+.rl-ai-model-select:hover,
+.rl-ai-model-select:focus {
+  border-color: var(--reader-border);
+  background: var(--reader-quote-bg);
+  color: var(--reader-ink);
+}
+.article-reader-stage.theme-light .rl-ai-model-select {
+  color: #7c8d9e;
+}
+.article-reader-stage.theme-light .rl-ai-model-select:hover,
+.article-reader-stage.theme-light .rl-ai-model-select:focus {
+  color: var(--reader-ink);
 }
 .rl-ai-regen-btn {
   border: none;
