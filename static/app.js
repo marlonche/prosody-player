@@ -118,6 +118,8 @@
   const bookReaderStage = $("bookReaderStage");
   const bookFormatBadge = $("bookFormatBadge");
   const bookToolbarTitle = $("bookToolbarTitle");
+  const bookJumpBackBtn = $("bookJumpBackBtn");
+  const bookSearchToggleBtn = $("bookSearchToggleBtn");
   const bookPrevBtn = $("bookPrevBtn");
   const bookPageInput = $("bookPageInput");
   const bookTotalLabel = $("bookTotalLabel");
@@ -158,6 +160,21 @@
   const bookAiBody = $("bookAiBody");
   const bookLookupPane = $("bookLookupPane");
   const bookLookupCloseBtn = $("bookLookupCloseBtn");
+  const bookSearchPanel = $("bookSearchPanel");
+  const bookSearchInput = $("bookSearchInput");
+  const bookSearchCount = $("bookSearchCount");
+  const bookSearchPrevBtn = $("bookSearchPrevBtn");
+  const bookSearchNextBtn = $("bookSearchNextBtn");
+  const bookSearchCloseBtn = $("bookSearchCloseBtn");
+  const bookSearchResults = $("bookSearchResults");
+  const bookLinkPopover = $("bookLinkPopover");
+  const bookLinkPopTitle = $("bookLinkPopTitle");
+  const bookLinkPopUpBtn = $("bookLinkPopUpBtn");
+  const bookLinkPopDownBtn = $("bookLinkPopDownBtn");
+  const bookLinkPopJumpBtn = $("bookLinkPopJumpBtn");
+  const bookLinkPopCloseBtn = $("bookLinkPopCloseBtn");
+  const bookLinkPopStatus = $("bookLinkPopStatus");
+  const bookLinkPopImg = $("bookLinkPopImg");
   const bookLookupContent = $("bookLookupContent");
 
   const emptyState = $("emptyState");
@@ -299,6 +316,12 @@
     bookAiSummaryLoadingKey: "",
     bookAiTranslateLoadingKey: "",
     bookAiTranslateProgress: 0,
+    bookSearchQuery: "",
+    bookSearchHits: [], // [{ index, page, rect: [x0,y0,x1,y1], snippet }]
+    bookSearchActiveIdx: -1,
+    bookSearchLoading: false,
+    bookJumpHistory: [], // [{ page, page_offset_ratio }]
+    bookLinkPreview: null, // { bookId, page, y, label, variant }
     podcastFeeds: [],
     podcastPresets: [],
     podcastItems: [],
@@ -6766,6 +6789,8 @@
       saveBookProgressNow(false);
     }
     closeBookLookup();
+    closeBookSearch(true);
+    closeBookLinkPopover();
     if (state.bookFullscreen) {
       setBookFullscreen(false);
     }
@@ -7488,6 +7513,12 @@
     if (bookPrevBtn) bookPrevBtn.disabled = cur <= 1;
     if (bookNextBtn) bookNextBtn.disabled = cur >= total;
     if (bookZoomGroup) bookZoomGroup.classList.toggle("hidden", isEpub);
+    if (bookSearchToggleBtn) {
+      const canSearchPdf = isInPlacePdfBook(bk);
+      bookSearchToggleBtn.classList.toggle("hidden", !canSearchPdf);
+      bookSearchToggleBtn.classList.toggle("is-active", Boolean(canSearchPdf && bookSearchPanel && !bookSearchPanel.classList.contains("hidden")));
+    }
+    syncBookJumpBackUi();
     if (bookZoomResetBtn && !state.bookFitWidth) bookZoomResetBtn.textContent = `${state.bookZoom}%`;
     if (bookFitWidthBtn) bookFitWidthBtn.classList.toggle("is-active", state.bookFitWidth);
 
@@ -7648,6 +7679,414 @@
     });
     layer.appendChild(frag);
     slot.dataset.textLoaded = "1";
+    renderBookPageLinksLayer(slot, pageData);
+    renderBookPageSearchLayer(slot);
+  }
+
+  // ------------------------------------------------------------------------
+  // PDF Full-Text Search & Smart-Jump Internal Link / Citation Preview
+  // ------------------------------------------------------------------------
+  const bookRefResolveCache = new Map();
+  let bookSearchReqSeq = 0;
+  let bookLinkPreviewSeq = 0;
+
+  function syncBookJumpBackUi() {
+    if (!bookJumpBackBtn) return;
+    const hist = state.bookJumpHistory || [];
+    if (!hist.length || !state.activeBook || isChapterBook(state.activeBook)) {
+      bookJumpBackBtn.classList.add("hidden");
+      return;
+    }
+    const prev = hist[hist.length - 1];
+    bookJumpBackBtn.textContent = `← 返回第 ${prev.page} 页`;
+    bookJumpBackBtn.classList.remove("hidden");
+  }
+
+  function pushBookJumpOrigin() {
+    const bk = state.activeBook;
+    if (!bk || isChapterBook(bk)) return;
+    const pos = captureCurrentBookPosition();
+    if (!pos || !pos.page) return;
+    const hist = state.bookJumpHistory || [];
+    const last = hist[hist.length - 1];
+    if (!last || last.page !== pos.page || Math.abs((last.page_offset_ratio || 0) - (pos.page_offset_ratio || 0)) > 0.05) {
+      hist.push({ page: pos.page, page_offset_ratio: pos.page_offset_ratio || 0 });
+      if (hist.length > 20) hist.shift();
+      state.bookJumpHistory = hist;
+    }
+    syncBookJumpBackUi();
+  }
+
+  function renderBookPageSearchLayer(slot) {
+    if (!slot) return;
+    const layer = slot.querySelector(".book-search-layer");
+    if (!layer) return;
+    const pg = parseInt(slot.dataset.page || "0", 10);
+    const hits = state.bookSearchHits || [];
+    if (!pg || !hits.length) {
+      if (layer.childElementCount) layer.innerHTML = "";
+      return;
+    }
+    const pageHits = hits.filter((h) => h.page === pg);
+    layer.innerHTML = "";
+    if (!pageHits.length) return;
+    const frag = document.createDocumentFragment();
+    pageHits.forEach((h) => {
+      const [x0, y0, x1, y1] = h.rect || [0, 0, 0, 0];
+      if (x1 <= x0 || y1 <= y0) return;
+      const box = document.createElement("div");
+      box.className = `book-search-hit${h.index === state.bookSearchActiveIdx ? " is-active" : ""}`;
+      box.style.left = `${(x0 * 100).toFixed(3)}%`;
+      box.style.top = `${(y0 * 100).toFixed(3)}%`;
+      box.style.width = `${Math.max(0.4, (x1 - x0) * 100).toFixed(3)}%`;
+      box.style.height = `${Math.max(0.6, (y1 - y0) * 100).toFixed(3)}%`;
+      frag.appendChild(box);
+    });
+    layer.appendChild(frag);
+  }
+
+  function refreshAllBookSearchLayers() {
+    if (!bookPagesStack) return;
+    bookPagesStack.querySelectorAll(".book-page-slot").forEach((slot) => {
+      renderBookPageSearchLayer(slot);
+    });
+  }
+
+  function highlightSearchSnippetHtml(snippet, query) {
+    const safeSnip = escapeHtml(snippet || "");
+    const q = (query || "").trim();
+    if (!q) return safeSnip;
+    const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    try {
+      return safeSnip.replace(new RegExp(`(${escapedQ})`, "gi"), "<mark>$1</mark>");
+    } catch (_) {
+      return safeSnip;
+    }
+  }
+
+  function renderBookSearchUi() {
+    const hits = state.bookSearchHits || [];
+    const active = state.bookSearchActiveIdx;
+    if (bookSearchCount) {
+      if (state.bookSearchLoading) {
+        bookSearchCount.textContent = "搜索中…";
+      } else if (!state.bookSearchQuery) {
+        bookSearchCount.textContent = "";
+      } else if (!hits.length) {
+        bookSearchCount.textContent = "0 处";
+      } else {
+        bookSearchCount.textContent = `${active >= 0 ? active + 1 : 0} / ${hits.length}`;
+      }
+    }
+    if (bookSearchPrevBtn) bookSearchPrevBtn.disabled = !hits.length;
+    if (bookSearchNextBtn) bookSearchNextBtn.disabled = !hits.length;
+
+    if (!bookSearchResults) return;
+    if (!state.bookSearchQuery) {
+      bookSearchResults.classList.add("hidden");
+      bookSearchResults.innerHTML = "";
+      return;
+    }
+    bookSearchResults.classList.remove("hidden");
+    if (state.bookSearchLoading) {
+      bookSearchResults.innerHTML = `<div class="book-search-empty">正在检索全书正文…</div>`;
+      return;
+    }
+    if (!hits.length) {
+      bookSearchResults.innerHTML = `<div class="book-search-empty">未在正文中找到「${escapeHtml(state.bookSearchQuery)}」</div>`;
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    hits.forEach((h, i) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `book-search-item${i === active ? " is-active" : ""}`;
+      btn.dataset.hitIdx = String(i);
+      btn.innerHTML = `
+        <span class="book-search-pg">P.${h.page}</span>
+        <span class="book-search-snip">${highlightSearchSnippetHtml(h.snippet, state.bookSearchQuery)}</span>
+      `;
+      frag.appendChild(btn);
+    });
+    bookSearchResults.innerHTML = "";
+    bookSearchResults.appendChild(frag);
+    const activeEl = bookSearchResults.querySelector(".book-search-item.is-active");
+    if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+  }
+
+  function jumpToBookSearchHit(idx, recordOrigin = false) {
+    const hits = state.bookSearchHits || [];
+    if (!hits.length) return;
+    const normIdx = ((idx % hits.length) + hits.length) % hits.length;
+    const hit = hits[normIdx];
+    if (recordOrigin) pushBookJumpOrigin();
+    state.bookSearchActiveIdx = normIdx;
+    const y0 = Array.isArray(hit.rect) ? Number(hit.rect[1] || 0) : 0;
+    const targetOffset = clamp(y0 - 0.25, 0, 0.92);
+    scrollToBookPage(hit.page, false, targetOffset);
+    refreshAllBookSearchLayers();
+    renderBookSearchUi();
+  }
+
+  async function runBookPdfSearch(rawQuery) {
+    const bk = state.activeBook;
+    if (!bk || !isInPlacePdfBook(bk)) return;
+    const q = String(rawQuery || "").trim();
+    if (!q) {
+      state.bookSearchQuery = "";
+      state.bookSearchHits = [];
+      state.bookSearchActiveIdx = -1;
+      state.bookSearchLoading = false;
+      refreshAllBookSearchLayers();
+      renderBookSearchUi();
+      return;
+    }
+    const seq = ++bookSearchReqSeq;
+    state.bookSearchQuery = q;
+    state.bookSearchLoading = true;
+    state.bookSearchHits = [];
+    state.bookSearchActiveIdx = -1;
+    renderBookSearchUi();
+
+    try {
+      const variant = state.bookShowTranslated && bk.translated_export_ready ? "zh" : "orig";
+      const resp = await fetch(
+        `/api/books/${encodeURIComponent(bk.id)}/search?q=${encodeURIComponent(q)}&variant=${variant}`
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (seq !== bookSearchReqSeq) return;
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      state.bookSearchLoading = false;
+      state.bookSearchHits = Array.isArray(data.hits) ? data.hits : [];
+      if (state.bookSearchHits.length) {
+        // Start from first hit on or after current page
+        const firstAhead = state.bookSearchHits.findIndex((h) => h.page >= state.bookCurrentPage);
+        jumpToBookSearchHit(firstAhead >= 0 ? firstAhead : 0, true);
+      } else {
+        state.bookSearchActiveIdx = -1;
+        refreshAllBookSearchLayers();
+        renderBookSearchUi();
+      }
+    } catch (err) {
+      if (seq !== bookSearchReqSeq) return;
+      state.bookSearchLoading = false;
+      renderBookSearchUi();
+      showToast("全文搜索失败: " + (err.message || err), true);
+    }
+  }
+
+  function openBookSearch() {
+    const bk = state.activeBook;
+    if (!bk || !isInPlacePdfBook(bk) || !bookSearchPanel) return;
+    bookSearchPanel.classList.remove("hidden");
+    if (bookSearchToggleBtn) bookSearchToggleBtn.classList.add("is-active");
+    if (bookSearchInput) {
+      bookSearchInput.focus();
+      bookSearchInput.select();
+    }
+  }
+
+  function closeBookSearch(clearHighlights = true) {
+    bookSearchReqSeq++;
+    if (bookSearchPanel) bookSearchPanel.classList.add("hidden");
+    if (bookSearchToggleBtn) bookSearchToggleBtn.classList.remove("is-active");
+    if (clearHighlights) {
+      state.bookSearchQuery = "";
+      state.bookSearchHits = [];
+      state.bookSearchActiveIdx = -1;
+      state.bookSearchLoading = false;
+      if (bookSearchInput) bookSearchInput.value = "";
+      refreshAllBookSearchLayers();
+      renderBookSearchUi();
+    }
+  }
+
+  function closeBookLinkPopover() {
+    bookLinkPreviewSeq++;
+    state.bookLinkPreview = null;
+    if (bookLinkPopover) bookLinkPopover.classList.add("hidden");
+    if (bookLinkPopImg) {
+      bookLinkPopImg.classList.add("hidden");
+      bookLinkPopImg.removeAttribute("src");
+    }
+    if (bookLinkPopStatus) {
+      bookLinkPopStatus.classList.add("hidden");
+      bookLinkPopStatus.textContent = "";
+    }
+  }
+
+  function positionBookLinkPopover(anchorRect) {
+    if (!bookLinkPopover || !bookReaderStage || !anchorRect) return;
+    const stageRect = bookReaderStage.getBoundingClientRect();
+    const popW = Math.min(560, Math.max(280, stageRect.width - 32));
+    const popEstH = 340;
+    const relLeft = anchorRect.left - stageRect.left;
+    const relTop = anchorRect.top - stageRect.top;
+    const relBottom = anchorRect.bottom - stageRect.top;
+
+    let left = relLeft - popW * 0.25;
+    left = clamp(left, 14, Math.max(14, stageRect.width - popW - 14));
+
+    let top;
+    if (stageRect.height - relBottom >= popEstH + 16) {
+      top = relBottom + 10;
+    } else if (relTop >= popEstH + 68) {
+      top = Math.max(58, relTop - popEstH - 10);
+    } else {
+      top = clamp(relBottom + 10, 58, Math.max(58, stageRect.height - 260));
+    }
+
+    bookLinkPopover.style.left = `${Math.round(left)}px`;
+    bookLinkPopover.style.top = `${Math.round(top)}px`;
+  }
+
+  function loadBookLinkPreviewImage(previewInfo) {
+    if (!previewInfo || !bookLinkPopImg || !bookLinkPopStatus) return;
+    const theme = state.readerTheme === "dark" ? "dark" : "light";
+    const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
+    const reqW = clamp(Math.round(560 * dpr), 800, 1800);
+    const url = `/api/books/${encodeURIComponent(previewInfo.bookId)}/preview?page=${previewInfo.page}&y=${previewInfo.y.toFixed(4)}&theme=${theme}&variant=${previewInfo.variant || "orig"}&w=${reqW}`;
+
+    if (bookLinkPopTitle) bookLinkPopTitle.textContent = previewInfo.label || `第 ${previewInfo.page} 页`;
+    if (bookLinkPopJumpBtn) {
+      bookLinkPopJumpBtn.textContent = `跳至第 ${previewInfo.page} 页 ↗`;
+      bookLinkPopJumpBtn.classList.remove("hidden");
+    }
+    bookLinkPopStatus.textContent = "正在渲染预览…";
+    bookLinkPopStatus.classList.remove("hidden");
+    bookLinkPopImg.classList.add("hidden");
+
+    const seq = ++bookLinkPreviewSeq;
+    const pre = new Image();
+    pre.onload = () => {
+      if (seq !== bookLinkPreviewSeq) return;
+      bookLinkPopImg.src = url;
+      bookLinkPopStatus.classList.add("hidden");
+      bookLinkPopImg.classList.remove("hidden");
+    };
+    pre.onerror = () => {
+      if (seq !== bookLinkPreviewSeq) return;
+      bookLinkPopStatus.textContent = "渲染目标页预览失败";
+      bookLinkPopStatus.classList.remove("hidden");
+      bookLinkPopImg.classList.add("hidden");
+    };
+    pre.src = url;
+  }
+
+  async function openBookLinkPreview(linkObj, anchorRect, fromPage) {
+    const bk = state.activeBook;
+    if (!bk || !linkObj || !bookLinkPopover) return;
+
+    if (linkObj.kind === "uri" && linkObj.uri) {
+      window.open(linkObj.uri, "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    const useZh = Boolean(isInPlacePdfBook(bk) && state.bookShowTranslated && bk.translated_export_ready);
+    const variant = useZh ? "zh" : "orig";
+
+    positionBookLinkPopover(anchorRect);
+    bookLinkPopover.classList.remove("hidden");
+
+    if (linkObj.kind === "goto" && linkObj.target_page) {
+      const info = {
+        bookId: bk.id,
+        page: Number(linkObj.target_page),
+        y: clamp(Number(linkObj.target_y || 0), 0, 0.96),
+        label: linkObj.label || `第 ${linkObj.target_page} 页`,
+        variant,
+      };
+      state.bookLinkPreview = info;
+      loadBookLinkPreviewImage(info);
+      return;
+    }
+
+    if (linkObj.kind === "ref" && linkObj.ref) {
+      const seq = ++bookLinkPreviewSeq;
+      if (bookLinkPopTitle) bookLinkPopTitle.textContent = `解析引用 ${linkObj.ref}…`;
+      if (bookLinkPopJumpBtn) bookLinkPopJumpBtn.classList.add("hidden");
+      if (bookLinkPopImg) bookLinkPopImg.classList.add("hidden");
+      if (bookLinkPopStatus) {
+        bookLinkPopStatus.textContent = `正在定位 ${linkObj.ref}…`;
+        bookLinkPopStatus.classList.remove("hidden");
+      }
+
+      const cacheKey = `${bk.id}|${linkObj.ref}|${fromPage}`;
+      try {
+        let resolved = bookRefResolveCache.get(cacheKey);
+        if (!resolved) {
+          const resp = await fetch(
+            `/api/books/${encodeURIComponent(bk.id)}/resolve-ref?ref=${encodeURIComponent(linkObj.ref)}&from_page=${fromPage}`
+          );
+          resolved = await resp.json().catch(() => ({ found: false }));
+          if (resp.ok && resolved && resolved.found) {
+            bookRefResolveCache.set(cacheKey, resolved);
+          }
+        }
+        if (seq !== bookLinkPreviewSeq) return;
+        if (resolved && resolved.found && resolved.target_page) {
+          const info = {
+            bookId: bk.id,
+            page: Number(resolved.target_page),
+            y: clamp(Number(resolved.target_y || 0), 0, 0.96),
+            label: resolved.label || `${linkObj.ref} · 第 ${resolved.target_page} 页`,
+            variant,
+          };
+          state.bookLinkPreview = info;
+          loadBookLinkPreviewImage(info);
+        } else {
+          state.bookLinkPreview = null;
+          if (bookLinkPopTitle) bookLinkPopTitle.textContent = `引用 ${linkObj.ref}`;
+          if (bookLinkPopStatus) {
+            bookLinkPopStatus.textContent = (resolved && resolved.label) || `未在文中定位到「${linkObj.ref}」`;
+            bookLinkPopStatus.classList.remove("hidden");
+          }
+        }
+      } catch (err) {
+        if (seq !== bookLinkPreviewSeq) return;
+        if (bookLinkPopStatus) {
+          bookLinkPopStatus.textContent = "解析引用失败：" + (err.message || err);
+          bookLinkPopStatus.classList.remove("hidden");
+        }
+      }
+    }
+  }
+
+  function renderBookPageLinksLayer(slot, pageData) {
+    if (!slot) return;
+    const layer = slot.querySelector(".book-link-layer");
+    if (!layer) return;
+    layer.innerHTML = "";
+    const links = Array.isArray(pageData && pageData.links) ? pageData.links : [];
+    if (!links.length) return;
+    const pg = parseInt(slot.dataset.page || "1", 10);
+    const frag = document.createDocumentFragment();
+    links.forEach((lnk) => {
+      const x0 = Number(lnk.x0 || 0);
+      const y0 = Number(lnk.y0 || 0);
+      const x1 = Number(lnk.x1 || 0);
+      const y1 = Number(lnk.y1 || 0);
+      if (x1 <= x0 || y1 <= y0) return;
+      const el = document.createElement("div");
+      el.className = `book-pdf-link${lnk.kind === "uri" ? " is-uri" : ""}`;
+      el.style.left = `${(x0 * 100).toFixed(3)}%`;
+      el.style.top = `${(y0 * 100).toFixed(3)}%`;
+      el.style.width = `${Math.max(0.8, (x1 - x0) * 100).toFixed(3)}%`;
+      el.style.height = `${Math.max(1.0, (y1 - y0) * 100).toFixed(3)}%`;
+      el.title = lnk.kind === "uri"
+        ? `打开外部链接: ${lnk.uri || ""}`
+        : `点击浮窗预览：${lnk.label || ""}`;
+      el.addEventListener("click", (e) => {
+        // If user dragged a text selection across the link, let dictionary lookup handle it instead
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+        e.stopPropagation();
+        openBookLinkPreview(lnk, el.getBoundingClientRect(), pg);
+      });
+      frag.appendChild(el);
+    });
+    layer.appendChild(frag);
   }
 
   async function ensureBookPageTextVariant(slot, useZh) {
@@ -7759,7 +8198,9 @@
       slot.innerHTML = `
         <div class="book-page-placeholder">正在加载第 ${p} 页…</div>
         <img class="book-page-img" alt="Page ${p}" />
+        <div class="book-search-layer"></div>
         <div class="book-text-layer"></div>
+        <div class="book-link-layer"></div>
         <span class="book-page-num-pill">${p} / ${count}</span>
       `;
       frag.appendChild(slot);
@@ -7967,11 +8408,14 @@
       state.activeBook = detail;
       state.bookShowTranslated = false;
       state.bookChapterData = null;
+      state.bookJumpHistory = [];
       state.lastView = "book";
       if (persistSettingsFlag) saveSettings();
 
       hideArticleReader();
       closeBookLookup();
+      closeBookSearch(true);
+      closeBookLinkPopover();
       applyReaderTheme(state.readerTheme);
       syncAiModelSelect();
 
@@ -12109,9 +12553,135 @@
     }).observe(bookReaderStage);
   }
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.bookFullscreen) {
-      setBookFullscreen(false);
+    const inBookPdf = Boolean(
+      state.activeBook &&
+      isInPlacePdfBook(state.activeBook) &&
+      bookReaderStage &&
+      !bookReaderStage.classList.contains("hidden")
+    );
+    if (inBookPdf && (e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "F")) {
+      e.preventDefault();
+      openBookSearch();
+      return;
     }
+    if (e.key === "Escape") {
+      if (bookLinkPopover && !bookLinkPopover.classList.contains("hidden")) {
+        closeBookLinkPopover();
+        return;
+      }
+      if (bookSearchPanel && !bookSearchPanel.classList.contains("hidden")) {
+        closeBookSearch(true);
+        return;
+      }
+      if (state.bookFullscreen) {
+        setBookFullscreen(false);
+      }
+    }
+  });
+  if (bookSearchToggleBtn) {
+    bookSearchToggleBtn.addEventListener("click", () => {
+      if (bookSearchPanel && !bookSearchPanel.classList.contains("hidden")) {
+        closeBookSearch(true);
+      } else {
+        openBookSearch();
+      }
+    });
+  }
+  if (bookSearchInput) {
+    let bookSearchInputTimer = null;
+    bookSearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        clearTimeout(bookSearchInputTimer);
+        const q = bookSearchInput.value.trim();
+        if (q && q === state.bookSearchQuery && state.bookSearchHits.length) {
+          jumpToBookSearchHit(state.bookSearchActiveIdx + (e.shiftKey ? -1 : 1), false);
+        } else {
+          runBookPdfSearch(q);
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeBookSearch(true);
+      }
+    });
+    bookSearchInput.addEventListener("input", () => {
+      clearTimeout(bookSearchInputTimer);
+      const q = bookSearchInput.value.trim();
+      if (!q) {
+        runBookPdfSearch("");
+        return;
+      }
+      bookSearchInputTimer = setTimeout(() => {
+        runBookPdfSearch(q);
+      }, 280);
+    });
+  }
+  if (bookSearchPrevBtn) {
+    bookSearchPrevBtn.addEventListener("click", () => jumpToBookSearchHit(state.bookSearchActiveIdx - 1, false));
+  }
+  if (bookSearchNextBtn) {
+    bookSearchNextBtn.addEventListener("click", () => jumpToBookSearchHit(state.bookSearchActiveIdx + 1, false));
+  }
+  if (bookSearchCloseBtn) {
+    bookSearchCloseBtn.addEventListener("click", () => closeBookSearch(true));
+  }
+  if (bookSearchResults) {
+    bookSearchResults.addEventListener("click", (e) => {
+      const btn = e.target.closest(".book-search-item");
+      if (!btn) return;
+      const idx = parseInt(btn.dataset.hitIdx || "-1", 10);
+      if (idx >= 0) jumpToBookSearchHit(idx, true);
+    });
+  }
+  if (bookJumpBackBtn) {
+    bookJumpBackBtn.addEventListener("click", () => {
+      const hist = state.bookJumpHistory || [];
+      if (!hist.length) return;
+      const prev = hist.pop();
+      state.bookJumpHistory = hist;
+      syncBookJumpBackUi();
+      if (prev && prev.page) {
+        scrollToBookPage(prev.page, false, prev.page_offset_ratio || 0);
+      }
+    });
+  }
+  if (bookLinkPopCloseBtn) {
+    bookLinkPopCloseBtn.addEventListener("click", closeBookLinkPopover);
+  }
+  if (bookLinkPopUpBtn) {
+    bookLinkPopUpBtn.addEventListener("click", () => {
+      if (!state.bookLinkPreview) return;
+      state.bookLinkPreview.y = clamp(state.bookLinkPreview.y - 0.18, 0, 0.96);
+      loadBookLinkPreviewImage(state.bookLinkPreview);
+    });
+  }
+  if (bookLinkPopDownBtn) {
+    bookLinkPopDownBtn.addEventListener("click", () => {
+      if (!state.bookLinkPreview) return;
+      state.bookLinkPreview.y = clamp(state.bookLinkPreview.y + 0.18, 0, 0.96);
+      loadBookLinkPreviewImage(state.bookLinkPreview);
+    });
+  }
+  const executeBookLinkPreviewJump = () => {
+    const pv = state.bookLinkPreview;
+    if (!pv || !pv.page) return;
+    pushBookJumpOrigin();
+    const targetPg = pv.page;
+    const targetY = clamp(pv.y - 0.04, 0, 0.95);
+    closeBookLinkPopover();
+    scrollToBookPage(targetPg, false, targetY);
+  };
+  if (bookLinkPopJumpBtn) {
+    bookLinkPopJumpBtn.addEventListener("click", executeBookLinkPreviewJump);
+  }
+  if (bookLinkPopImg) {
+    bookLinkPopImg.addEventListener("click", executeBookLinkPreviewJump);
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (!bookLinkPopover || bookLinkPopover.classList.contains("hidden")) return;
+    if (bookLinkPopover.contains(e.target)) return;
+    if (e.target.closest && e.target.closest(".book-pdf-link")) return;
+    closeBookLinkPopover();
   });
   if (bookThemeBtn) {
     bookThemeBtn.addEventListener("click", () => {

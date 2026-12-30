@@ -636,6 +636,165 @@ def _render_pdf_page_png(
                 pass
 
 
+_PDF_CITATION_RE = re.compile(
+    r"(?P<bracket>\[\s*\d{1,3}(?:\s*[,;–\-]\s*\d{1,3})*\s*\])"
+    r"|(?P<named>\b(?:Figures?|Figs?\.|Tables?|Tabs?\.|Equations?|Eqs?\.|Theorems?|Thms?\.|Lemmas?|Propositions?|Props?\.|Corollaries|Definitions?|Defs?\.|Algorithms?|Algs?\.|Sections?|Secs?\.)\s*\(?\d+(?:\.\d+)*\)?)",
+    re.IGNORECASE,
+)
+
+
+def _rect_overlaps_any(box: tuple[float, float, float, float], existing: list[dict], pad: float = 0.004) -> bool:
+    x0, y0, x1, y1 = box
+    for item in existing:
+        if x0 <= item["x1"] + pad and x1 >= item["x0"] - pad and y0 <= item["y1"] + pad and y1 >= item["y0"] - pad:
+            return True
+    return False
+
+
+def _extract_pdf_page_links(doc, page, pw: float, ph: float, lines: list[dict]) -> list[dict]:
+    import fitz
+
+    links: list[dict] = []
+    embedded_boxes: list[dict] = []
+
+    try:
+        raw_links = page.get_links() or []
+    except Exception:
+        raw_links = []
+
+    resolved_names_cache: dict | None = None
+
+    for lnk in raw_links:
+        frm = lnk.get("from")
+        if not frm:
+            continue
+        r = fitz.Rect(frm)
+        x0 = max(0.0, min(1.0, float(r.x0) / pw))
+        y0 = max(0.0, min(1.0, float(r.y0) / ph))
+        x1 = max(0.0, min(1.0, float(r.x1) / pw))
+        y1 = max(0.0, min(1.0, float(r.y1) / ph))
+        if x1 - x0 < 0.004 or y1 - y0 < 0.004:
+            continue
+        # Skip huge full-page overlay links
+        if (x1 - x0) > 0.85 and (y1 - y0) > 0.5:
+            continue
+
+        kind = lnk.get("kind")
+        if kind == fitz.LINK_GOTO:
+            t_idx = int(lnk.get("page", -1))
+            if 0 <= t_idx < doc.page_count:
+                t_page = doc[t_idx]
+                t_ph = max(1.0, float(t_page.rect.height))
+                to_pt = lnk.get("to")
+                # PyMuPDF LINK_GOTO `to.y` is already top-down
+                ty = max(0.0, min(0.98, float(to_pt.y) / t_ph)) if to_pt is not None else 0.0
+                entry = {
+                    "kind": "goto",
+                    "x0": round(x0, 5),
+                    "y0": round(y0, 5),
+                    "x1": round(x1, 5),
+                    "y1": round(y1, 5),
+                    "target_page": t_idx + 1,
+                    "target_y": round(ty, 4),
+                    "label": f"第 {t_idx + 1} 页",
+                }
+                links.append(entry)
+                embedded_boxes.append(entry)
+        elif kind == fitz.LINK_NAMED:
+            try:
+                t_idx = lnk.get("page")
+                to_pt = lnk.get("to")
+                dest_name = str(lnk.get("nameddest") or lnk.get("name") or "").strip()
+                if (t_idx is None or int(t_idx) < 0) and dest_name:
+                    if resolved_names_cache is None:
+                        resolved_names_cache = doc.resolve_names() or {}
+                    info = resolved_names_cache.get(dest_name)
+                    if isinstance(info, dict) and info.get("page") is not None:
+                        t_idx = int(info["page"])
+                        to_pt = info.get("to")
+                if t_idx is not None and 0 <= int(t_idx) < doc.page_count:
+                    t_idx = int(t_idx)
+                    t_page = doc[t_idx]
+                    t_ph = max(1.0, float(t_page.rect.height))
+                    # PyMuPDF LINK_NAMED `to.y` is PDF bottom-up (0 = bottom, t_ph = top)
+                    if to_pt is not None:
+                        raw_y = float(to_pt.y) if hasattr(to_pt, "y") else float(to_pt[1])
+                        ty = max(0.0, min(0.98, (t_ph - raw_y) / t_ph))
+                    else:
+                        ty = 0.0
+                    short_dest = dest_name[:32] if dest_name else ""
+                    lbl = f"第 {t_idx + 1} 页 · {short_dest}" if short_dest else f"第 {t_idx + 1} 页"
+                    entry = {
+                        "kind": "goto",
+                        "x0": round(x0, 5),
+                        "y0": round(y0, 5),
+                        "x1": round(x1, 5),
+                        "y1": round(y1, 5),
+                        "target_page": t_idx + 1,
+                        "target_y": round(ty, 4),
+                        "label": lbl,
+                    }
+                    links.append(entry)
+                    embedded_boxes.append(entry)
+            except Exception:
+                pass
+        elif kind == fitz.LINK_URI:
+            uri = str(lnk.get("uri") or "").strip()
+            if uri.startswith(("http://", "https://", "mailto:")):
+                entry = {
+                    "kind": "uri",
+                    "x0": round(x0, 5),
+                    "y0": round(y0, 5),
+                    "x1": round(x1, 5),
+                    "y1": round(y1, 5),
+                    "uri": uri,
+                    "label": uri[:80],
+                }
+                links.append(entry)
+                embedded_boxes.append(entry)
+
+    # Plain-text citation / figure / table / equation fallback hotspots (skip areas already covered by embedded links)
+    for ln in lines:
+        txt = ln.get("text") or ""
+        tlen = len(txt)
+        if tlen < 3:
+            continue
+        lx0, ly0, lx1, ly1 = float(ln["x0"]), float(ln["y0"]), float(ln["x1"]), float(ln["y1"])
+        lw = max(0.001, lx1 - lx0)
+        for m in _PDF_CITATION_RE.finditer(txt):
+            # Ignore a bibliography entry label right at the start of a line (e.g. "[12] Smith et al...")
+            if m.group("bracket") and m.start() <= 1:
+                continue
+            # Ignore caption headings at the start of a line (e.g. "Figure 3: Overview...")
+            if m.group("named") and m.start() <= 1:
+                after = txt[m.end() : m.end() + 3]
+                if after.startswith((":", ".", "—", "–", "-")):
+                    continue
+            mx0 = lx0 + (m.start() / tlen) * lw
+            mx1 = lx0 + (m.end() / tlen) * lw
+            if mx1 - mx0 < 0.008:
+                pad_x = (0.008 - (mx1 - mx0)) * 0.5
+                mx0 = max(0.0, mx0 - pad_x)
+                mx1 = min(1.0, mx1 + pad_x)
+            box = (mx0, ly0, mx1, ly1)
+            if _rect_overlaps_any(box, embedded_boxes):
+                continue
+            ref_str = m.group(0).strip()
+            links.append({
+                "kind": "ref",
+                "x0": round(mx0, 5),
+                "y0": round(ly0, 5),
+                "x1": round(mx1, 5),
+                "y1": round(ly1, 5),
+                "ref": ref_str,
+                "label": f"预览引用 {ref_str}",
+            })
+            if len(links) >= 240:
+                return links
+
+    return links
+
+
 def _extract_pdf_page_text(file_path: Path, page_num: int) -> dict:
     import fitz
 
@@ -683,11 +842,15 @@ def _extract_pdf_page_text(file_path: Path, page_num: int) -> dict:
             if blk_lines:
                 plain_blocks.append(" ".join(blk_lines))
 
+        links = _extract_pdf_page_links(doc, page, pw, ph, lines)
+
         return {
             "page": page_num,
             "width": round(pw, 1),
             "height": round(ph, 1),
             "lines": lines,
+            "links": links,
+            "links_v": 3,
             "plain_text": "\n\n".join(plain_blocks).strip(),
         }
     finally:
@@ -2288,7 +2451,9 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
     page_data: dict | None = None
     if out_json.exists():
         try:
-            page_data = json.loads(out_json.read_text(encoding="utf-8"))
+            cached_d = json.loads(out_json.read_text(encoding="utf-8"))
+            if cs != "pdf" or cached_d.get("links_v") == 3:
+                page_data = cached_d
         except Exception:
             page_data = None
 
@@ -2296,7 +2461,9 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
         with _get_render_lock(lock_key):
             if out_json.exists():
                 try:
-                    page_data = json.loads(out_json.read_text(encoding="utf-8"))
+                    cached_d = json.loads(out_json.read_text(encoding="utf-8"))
+                    if cs != "pdf" or cached_d.get("links_v") == 3:
+                        page_data = cached_d
                 except Exception:
                     page_data = None
             if page_data is None:
@@ -2318,6 +2485,321 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
         "ai_summary": ai_cache.get("ai_summary") or None,
         "ai_translation": ai_trans,
     }
+
+
+def _resolve_pdf_file_for_variant(book: dict, data_dir: Path, variant: str = "orig") -> Path:
+    cs = get_book_content_source(book)
+    if cs != "pdf":
+        raise ValueError("该功能仅支持 PDF 书籍")
+    if str(variant or "orig").lower() == "zh":
+        info = get_translated_copy_info(book, data_dir)
+        copy_path = info.get("copy_path")
+        if copy_path and copy_path.is_file():
+            return copy_path
+    fp = _resolve_content_file(book, data_dir)
+    if not fp.is_file():
+        raise FileNotFoundError(f"原书籍文件不存在：{fp}")
+    return fp
+
+
+def _make_snippet(page_text: str, query: str, occ_idx: int = 0, radius: int = 44) -> str:
+    clean = re.sub(r"\s+", " ", page_text or "").strip()
+    if not clean:
+        return ""
+    low = clean.lower()
+    ql = query.lower()
+    pos = -1
+    start_from = 0
+    for _ in range(occ_idx + 1):
+        p = low.find(ql, start_from)
+        if p < 0:
+            break
+        pos = p
+        start_from = p + max(1, len(ql))
+    if pos < 0:
+        pos = low.find(ql)
+    if pos < 0:
+        return clean[: radius * 2]
+    s0 = max(0, pos - radius)
+    s1 = min(len(clean), pos + len(ql) + radius)
+    prefix = "…" if s0 > 0 else ""
+    suffix = "…" if s1 < len(clean) else ""
+    return f"{prefix}{clean[s0:s1].strip()}{suffix}"
+
+
+def search_book_pdf(
+    book_id: str,
+    query: str,
+    data_dir: Path,
+    variant: str = "orig",
+    max_hits: int = 240,
+) -> dict:
+    """Full-text search across all pages of a PDF book using native PyMuPDF search_for."""
+    import fitz
+
+    q = re.sub(r"\s+", " ", (query or "").strip())
+    if not q:
+        return {"book_id": book_id, "query": "", "total_hits": 0, "total_pages": 0, "truncated": False, "hits": []}
+
+    books = _read_registry(data_dir)
+    book = next((b for b in books if b.get("id") == book_id), None)
+    if book is None:
+        raise FileNotFoundError("未找到该书籍")
+    fp = _resolve_pdf_file_for_variant(book, data_dir, variant=variant)
+
+    hits: list[dict] = []
+    matched_pages = 0
+    truncated = False
+
+    doc = fitz.open(str(fp))
+    try:
+        for p_idx in range(doc.page_count):
+            page = doc[p_idx]
+            rects = page.search_for(q, quads=False)
+            if not rects:
+                continue
+            matched_pages += 1
+            pw = max(1.0, float(page.rect.width))
+            ph = max(1.0, float(page.rect.height))
+            page_txt = page.get_text("text") or ""
+
+            # Sort rects top-to-bottom, left-to-right
+            rects.sort(key=lambda r: (round(float(r.y0), 1), float(r.x0)))
+            for occ_i, r in enumerate(rects):
+                if len(hits) >= max_hits:
+                    truncated = True
+                    break
+                x0 = max(0.0, min(1.0, float(r.x0) / pw))
+                y0 = max(0.0, min(1.0, float(r.y0) / ph))
+                x1 = max(0.0, min(1.0, float(r.x1) / pw))
+                y1 = max(0.0, min(1.0, float(r.y1) / ph))
+                hits.append({
+                    "index": len(hits),
+                    "page": p_idx + 1,
+                    "rect": [round(x0, 5), round(y0, 5), round(x1, 5), round(y1, 5)],
+                    "snippet": _make_snippet(page_txt, q, occ_i),
+                })
+            if truncated:
+                break
+    finally:
+        doc.close()
+
+    return {
+        "book_id": book_id,
+        "query": q,
+        "total_hits": len(hits),
+        "total_pages": matched_pages,
+        "truncated": truncated,
+        "hits": hits,
+    }
+
+
+def resolve_pdf_reference(
+    book_id: str,
+    ref_text: str,
+    from_page: int,
+    data_dir: Path,
+) -> dict:
+    """Resolve a plain-text citation/figure/table/equation/theorem reference to (target_page, target_y)."""
+    import fitz
+
+    raw = (ref_text or "").strip()
+    if not raw:
+        return {"found": False, "label": ""}
+
+    books = _read_registry(data_dir)
+    book = next((b for b in books if b.get("id") == book_id), None)
+    if book is None:
+        raise FileNotFoundError("未找到该书籍")
+    fp = _resolve_pdf_file_for_variant(book, data_dir, variant="orig")
+
+    doc = fitz.open(str(fp))
+    try:
+        n_pages = doc.page_count
+        if n_pages <= 0:
+            return {"found": False, "label": raw}
+
+        # 1. Bracketed numeric citation like [12] or [3, 14] -> resolve first number in References section
+        m_br = re.match(r"^\[\s*(\d{1,3})", raw)
+        if m_br:
+            num = m_br.group(1)
+            pat_bracket = re.compile(rf"^\s*\[{re.escape(num)}\]\s*\S")
+            pat_dot = re.compile(rf"^\s*{re.escape(num)}\.\s+[A-Z\"'\[A-Za-z]")
+            # Search from back to front (References / Bibliography usually sit at the end)
+            for pass_pat in (pat_bracket, pat_dot):
+                for p_idx in range(n_pages - 1, -1, -1):
+                    if p_idx + 1 == from_page and pass_pat is pat_dot:
+                        continue
+                    page = doc[p_idx]
+                    ph = max(1.0, float(page.rect.height))
+                    tdict = page.get_text("dict", sort=True)
+                    for blk in tdict.get("blocks") or []:
+                        if blk.get("type") != 0:
+                            continue
+                        for ln in blk.get("lines") or []:
+                            txt = "".join(str(sp.get("text") or "") for sp in (ln.get("spans") or [])).strip()
+                            if pass_pat.match(txt) and len(txt) >= len(num) + 6:
+                                y0 = float(ln["bbox"][1])
+                                return {
+                                    "found": True,
+                                    "target_page": p_idx + 1,
+                                    "target_y": round(max(0.0, min(0.95, y0 / ph)), 4),
+                                    "label": f"参考文献 [{num}] · 第 {p_idx + 1} 页",
+                                }
+            return {"found": False, "label": f"未在文中找到参考文献 [{num}]"}
+
+        # 2. Named reference: Figure / Table / Equation / Theorem / Lemma / Section
+        m_named = re.match(
+            r"^(Figures?|Figs?\.|Tables?|Tabs?\.|Equations?|Eqs?\.|Theorems?|Thms?\.|Lemmas?|Propositions?|Props?\.|Corollaries|Definitions?|Defs?\.|Algorithms?|Algs?\.|Sections?|Secs?\.)\s*\(?(\d+(?:\.\d+)*)\)?$",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_named:
+            kind_raw = m_named.group(1).lower().rstrip(".")
+            num = m_named.group(2)
+
+            # Equation (N): look for "(N)" near the right margin or end of line
+            if kind_raw.startswith("eq"):
+                eq_pat = re.compile(rf"\(\s*{re.escape(num)}\s*\)\s*$")
+                order = sorted(range(n_pages), key=lambda i: abs((i + 1) - from_page))
+                for p_idx in order:
+                    page = doc[p_idx]
+                    pw = max(1.0, float(page.rect.width))
+                    ph = max(1.0, float(page.rect.height))
+                    tdict = page.get_text("dict", sort=True)
+                    for blk in tdict.get("blocks") or []:
+                        if blk.get("type") != 0:
+                            continue
+                        for ln in blk.get("lines") or []:
+                            txt = "".join(str(sp.get("text") or "") for sp in (ln.get("spans") or [])).strip()
+                            if eq_pat.search(txt):
+                                x1 = float(ln["bbox"][2]) / pw
+                                if x1 >= 0.65 or len(txt) <= len(num) + 6:
+                                    y0 = float(ln["bbox"][1])
+                                    return {
+                                        "found": True,
+                                        "target_page": p_idx + 1,
+                                        "target_y": round(max(0.0, min(0.95, max(0.0, y0 / ph - 0.04))), 4),
+                                        "label": f"公式 ({num}) · 第 {p_idx + 1} 页",
+                                    }
+                return {"found": False, "label": f"未找到公式 ({num})"}
+
+            # Section N: try TOC first
+            if kind_raw.startswith("sec"):
+                toc = book.get("toc") or []
+                sec_toc_pat = re.compile(rf"^(?:section\s+)?{re.escape(num)}(?:\b|[.:\s])", re.IGNORECASE)
+                for t in toc:
+                    if sec_toc_pat.match(str(t.get("title") or "").strip()):
+                        tp = max(1, min(n_pages, int(t.get("page") or 1)))
+                        return {
+                            "found": True,
+                            "target_page": tp,
+                            "target_y": 0.0,
+                            "label": f"{t.get('title')} · 第 {tp} 页",
+                        }
+
+            # Build canonical prefixes for caption/heading search
+            prefix_map = {
+                "fig": r"(?:Figures?|Figs?\.)",
+                "tab": r"(?:Tables?|Tabs?\.)",
+                "thm": r"(?:Theorems?|Thms?\.)",
+                "the": r"(?:Theorems?|Thms?\.)",
+                "lem": r"Lemmas?",
+                "pro": r"(?:Propositions?|Props?\.)",
+                "cor": r"(?:Corollary|Corollaries)",
+                "def": r"(?:Definitions?|Defs?\.)",
+                "alg": r"(?:Algorithms?|Algs?\.)",
+                "sec": r"(?:Sections?|Secs?\.)?",
+            }
+            key3 = kind_raw[:3]
+            pref_rx = prefix_map.get(key3, re.escape(kind_raw))
+            if key3 == "sec":
+                cap_pat = re.compile(rf"^\s*(?:(?:Sections?|Secs?\.)\s+)?{re.escape(num)}(?:\.|\s)+[A-Z]", re.IGNORECASE)
+            else:
+                cap_pat = re.compile(rf"^\s*{pref_rx}\s*{re.escape(num)}(?:\s*[:.—–\-]|\s+[A-Z])", re.IGNORECASE)
+
+            order = sorted(range(n_pages), key=lambda i: abs((i + 1) - from_page))
+            for p_idx in order:
+                page = doc[p_idx]
+                ph = max(1.0, float(page.rect.height))
+                tdict = page.get_text("dict", sort=True)
+                for blk in tdict.get("blocks") or []:
+                    if blk.get("type") != 0:
+                        continue
+                    for ln in blk.get("lines") or []:
+                        txt = "".join(str(sp.get("text") or "") for sp in (ln.get("spans") or [])).strip()
+                        if cap_pat.match(txt):
+                            y0 = float(ln["bbox"][1])
+                            # For figures, the graphic is often ABOVE the caption; shift clip slightly higher
+                            y_frac = y0 / ph
+                            if key3 == "fig":
+                                y_frac = max(0.0, y_frac - 0.24)
+                            return {
+                                "found": True,
+                                "target_page": p_idx + 1,
+                                "target_y": round(max(0.0, min(0.92, y_frac)), 4),
+                                "label": f"{raw} · 第 {p_idx + 1} 页",
+                            }
+
+        return {"found": False, "label": f"未找到引用目标「{raw}」"}
+    finally:
+        doc.close()
+
+
+def render_pdf_preview_png(
+    book_id: str,
+    page_num: int,
+    target_y: float,
+    data_dir: Path,
+    theme: str = "dark",
+    variant: str = "orig",
+    target_width: int = 1120,
+    height_ratio: float = 0.44,
+) -> bytes:
+    """Render a crisp HiDPI cropped PNG around (page_num, target_y) for Smart-Jump popover preview."""
+    import io
+    import fitz
+    import numpy as np
+    from PIL import Image
+
+    books = _read_registry(data_dir)
+    book = next((b for b in books if b.get("id") == book_id), None)
+    if book is None:
+        raise FileNotFoundError("未找到该书籍")
+    fp = _resolve_pdf_file_for_variant(book, data_dir, variant=variant)
+
+    clean_theme = "dark" if str(theme).lower() == "dark" else "light"
+    req_w = max(560, min(2200, int(target_width or 1120)))
+    hr = max(0.22, min(0.85, float(height_ratio or 0.44)))
+
+    doc = fitz.open(str(fp))
+    try:
+        if page_num < 1 or page_num > doc.page_count:
+            raise ValueError(f"页码超出范围（1–{doc.page_count}）")
+        page = doc[page_num - 1]
+        rect = page.rect
+        pw = max(1.0, float(rect.width))
+        ph = max(1.0, float(rect.height))
+
+        ty = max(0.0, min(0.98, float(target_y or 0.0)))
+        y0_frac = max(0.0, ty - 0.045)
+        y1_frac = min(1.0, y0_frac + hr)
+        if y1_frac - y0_frac < hr:
+            y0_frac = max(0.0, y1_frac - hr)
+
+        clip = fitz.Rect(rect.x0, rect.y0 + y0_frac * ph, rect.x1, rect.y0 + y1_frac * ph)
+        scale = max(1.2, min(4.0, float(req_w) / pw))
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
+
+        if clean_theme == "dark":
+            arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+            out_arr = _apply_twilight_rgb(arr)
+            buf = io.BytesIO()
+            Image.fromarray(out_arr, mode="RGB").save(buf, format="PNG", compress_level=1)
+            return buf.getvalue()
+        return pix.tobytes("png")
+    finally:
+        doc.close()
 
 
 def get_book_epub_chapter(book_id: str, chapter_idx: int, data_dir: Path) -> dict:

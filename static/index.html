@@ -259,6 +259,8 @@
                 <span id="bookToolbarTitle" class="reader-toolbar-title"></span>
               </div>
               <div class="reader-toolbar-right">
+                <button id="bookJumpBackBtn" type="button" class="reader-icon-btn book-jump-back-btn hidden" title="返回跳转前的位置">← 返回</button>
+                <button id="bookSearchToggleBtn" type="button" class="reader-icon-btn book-search-toggle hidden" title="全文搜索 PDF 正文 (Cmd/Ctrl+F)">🔍 搜索</button>
                 <div id="bookNavGroup" class="book-toolbar-group">
                   <button id="bookPrevBtn" type="button" class="reader-icon-btn" title="上一页 / 上一章">‹</button>
                   <input id="bookPageInput" type="number" min="1" class="book-page-input" title="输入页码后按回车跳转" />
@@ -357,6 +359,35 @@
               </div>
               <div id="bookLookupContent" class="reader-lookup-content"></div>
             </aside>
+
+            <!-- Floating PDF Full-Text Search Panel -->
+            <div id="bookSearchPanel" class="book-search-panel hidden" aria-label="PDF 正文全文搜索">
+              <div class="book-search-bar">
+                <input id="bookSearchInput" type="text" class="book-search-input" placeholder="搜索 PDF 正文关键词…" autocomplete="off" />
+                <span id="bookSearchCount" class="book-search-count"></span>
+                <button id="bookSearchPrevBtn" type="button" class="book-search-nav-btn" title="上一处 (Shift+Enter)" disabled>▲</button>
+                <button id="bookSearchNextBtn" type="button" class="book-search-nav-btn" title="下一处 (Enter)" disabled>▼</button>
+                <button id="bookSearchCloseBtn" type="button" class="book-search-nav-btn" title="关闭搜索 (Esc)">✕</button>
+              </div>
+              <div id="bookSearchResults" class="book-search-results hidden"></div>
+            </div>
+
+            <!-- Floating PDF Internal Link / Citation Smart-Jump Preview Popover -->
+            <div id="bookLinkPopover" class="book-link-popover hidden" role="dialog" aria-label="内部链接与参考文献预览">
+              <div class="book-link-pop-header">
+                <span id="bookLinkPopTitle" class="book-link-pop-title">预览</span>
+                <div class="book-link-pop-actions">
+                  <button id="bookLinkPopUpBtn" type="button" class="book-link-pop-btn" title="向上微调预览区域">▲</button>
+                  <button id="bookLinkPopDownBtn" type="button" class="book-link-pop-btn" title="向下微调预览区域">▼</button>
+                  <button id="bookLinkPopJumpBtn" type="button" class="book-link-pop-jump" title="跳转到目标位置">跳转 ↗</button>
+                  <button id="bookLinkPopCloseBtn" type="button" class="book-link-pop-btn" title="关闭预览 (Esc)">✕</button>
+                </div>
+              </div>
+              <div class="book-link-pop-body">
+                <div id="bookLinkPopStatus" class="book-link-pop-status hidden"></div>
+                <img id="bookLinkPopImg" class="book-link-pop-img hidden" alt="PDF 预览" />
+              </div>
+            </div>
           </section>
 
           <!-- Empty State -->

@@ -76,6 +76,9 @@ from book_manager import (
     get_translated_copy_info,
     list_books,
     register_book,
+    render_pdf_preview_png,
+    resolve_pdf_reference,
+    search_book_pdf,
     update_book_progress,
 )
 
@@ -2445,6 +2448,69 @@ async def handle_get_book_page_text(request: web.Request) -> web.Response:
     return web.json_response(data)
 
 
+async def handle_search_book(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    query = (request.query.get("q") or "").strip()
+    variant = (request.query.get("variant") or "orig").strip().lower()
+    if not query:
+        return web.json_response({"book_id": book_id, "query": "", "total_hits": 0, "total_pages": 0, "truncated": False, "hits": []})
+    try:
+        res = await asyncio.to_thread(search_book_pdf, book_id, query, DATA_DIR, variant)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"全文搜索失败：{exc}"}, status=500)
+    return web.json_response(res)
+
+
+async def handle_resolve_book_ref(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    ref_text = (request.query.get("ref") or "").strip()
+    try:
+        from_page = int(request.query.get("from_page") or "1")
+    except ValueError:
+        from_page = 1
+    try:
+        res = await asyncio.to_thread(resolve_pdf_reference, book_id, ref_text, from_page, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"解析引用失败：{exc}"}, status=500)
+    return web.json_response(res)
+
+
+async def handle_book_preview_image(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        page_num = int(request.query.get("page") or "1")
+        target_y = float(request.query.get("y") or "0")
+        req_w = int(request.query.get("w") or "1120")
+        hr = float(request.query.get("h") or "0.44")
+    except ValueError:
+        raise web.HTTPBadRequest(text="Invalid preview parameters")
+    theme = (request.query.get("theme") or "dark").strip().lower()
+    variant = (request.query.get("variant") or "orig").strip().lower()
+    try:
+        png_bytes = await asyncio.to_thread(
+            render_pdf_preview_png, book_id, page_num, target_y, DATA_DIR, theme, variant, req_w, hr
+        )
+    except FileNotFoundError as exc:
+        raise web.HTTPNotFound(text=str(exc))
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    except Exception as exc:
+        raise web.HTTPInternalServerError(text=f"渲染预览失败：{exc}")
+    return web.Response(
+        body=png_bytes,
+        content_type="image/png",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
 async def handle_get_book_chapter(request: web.Request) -> web.Response:
     book_id = (request.match_info.get("book_id") or "").strip()
     try:
@@ -2646,6 +2712,9 @@ def create_app() -> web.Application:
     app.router.add_post("/api/books/{book_id}/progress", handle_put_book_progress)
     app.router.add_get("/api/books/{book_id}/page/{page_num}/image", handle_get_book_page_image)
     app.router.add_get("/api/books/{book_id}/page/{page_num}/text", handle_get_book_page_text)
+    app.router.add_get("/api/books/{book_id}/search", handle_search_book)
+    app.router.add_get("/api/books/{book_id}/resolve-ref", handle_resolve_book_ref)
+    app.router.add_get("/api/books/{book_id}/preview", handle_book_preview_image)
     app.router.add_get("/api/books/{book_id}/chapter/{chapter_idx}", handle_get_book_chapter)
     app.router.add_get("/api/books/{book_id}/asset/{asset_path:.+}", handle_get_book_asset)
     app.router.add_post("/api/books/{book_id}/ai/summary", handle_book_ai_summary)
