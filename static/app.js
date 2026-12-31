@@ -6090,9 +6090,6 @@
   // Floating / Pinnable Left Sidebar, 5 Category Tabs & Background Job Polling
   // ------------------------------------------------------------------------
   let sidebarHideTimer = null;
-  let lastSidebarPtrX = -1;
-  let lastSidebarPtrY = -1;
-  const SIDEBAR_IDLE_HIDE_MS = 30000;
 
   function setFloatingSidebarOpen(open) {
     if (state.sidebarPinned || state.listenFullscreen) {
@@ -6103,11 +6100,7 @@
     }
     state.sidebarHoverOpen = Boolean(open);
     nprSidebar.classList.toggle("is-open", state.sidebarHoverOpen);
-    if (state.sidebarHoverOpen) {
-      bumpFloatingSidebarIdle();
-    } else {
-      clearTimeout(sidebarHideTimer);
-    }
+    clearTimeout(sidebarHideTimer);
   }
 
   function scheduleFloatingSidebarHide(delayMs = 240) {
@@ -6118,15 +6111,6 @@
       if (document.activeElement === catalogSearch) return;
       setFloatingSidebarOpen(false);
     }, delayMs);
-  }
-
-  function bumpFloatingSidebarIdle() {
-    if (state.sidebarPinned || !state.sidebarHoverOpen) return;
-    if (document.activeElement === catalogSearch) {
-      clearTimeout(sidebarHideTimer);
-      return;
-    }
-    scheduleFloatingSidebarHide(SIDEBAR_IDLE_HIDE_MS);
   }
 
   function setSidebarPinned(pinned, persist = true) {
@@ -14402,37 +14386,10 @@
       clearTimeout(sidebarHideTimer);
       setFloatingSidebarOpen(true);
     });
-    nprSidebar.addEventListener("mousemove", (e) => {
-      if (state.sidebarPinned || !state.sidebarHoverOpen) return;
-      if (Math.abs(e.clientX - lastSidebarPtrX) <= 1 && Math.abs(e.clientY - lastSidebarPtrY) <= 1) {
-        return;
-      }
-      lastSidebarPtrX = e.clientX;
-      lastSidebarPtrY = e.clientY;
-      bumpFloatingSidebarIdle();
-    }, { passive: true });
-    nprSidebar.addEventListener("wheel", () => {
-      if (!state.sidebarPinned && state.sidebarHoverOpen) {
-        bumpFloatingSidebarIdle();
-      }
-    }, { passive: true });
-    nprSidebar.addEventListener("pointerdown", () => {
-      if (!state.sidebarPinned && state.sidebarHoverOpen) {
-        bumpFloatingSidebarIdle();
-      }
-    });
     nprSidebar.addEventListener("mouseleave", () => {
       if (state.sidebarPinned) return;
       scheduleFloatingSidebarHide(260);
     });
-  }
-
-  if (catalogList) {
-    catalogList.addEventListener("scroll", () => {
-      if (!state.sidebarPinned && state.sidebarHoverOpen) {
-        bumpFloatingSidebarIdle();
-      }
-    }, { passive: true });
   }
 
   if (catalogSearch) {
@@ -14441,9 +14398,7 @@
     });
     catalogSearch.addEventListener("blur", () => {
       if (state.sidebarPinned || !state.sidebarHoverOpen) return;
-      if (nprSidebar && nprSidebar.matches(":hover")) {
-        bumpFloatingSidebarIdle();
-      } else {
+      if (!(nprSidebar && nprSidebar.matches(":hover"))) {
         scheduleFloatingSidebarHide(260);
       }
     });
