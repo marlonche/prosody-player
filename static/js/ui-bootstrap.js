@@ -930,7 +930,7 @@ document.addEventListener("fullscreenchange", () => {
 if (typeof ResizeObserver !== "undefined" && bookReaderStage) {
   new ResizeObserver(() => {
     if (!bookReaderStage.classList.contains("hidden")) {
-      if (state.bookFitWidth) applyBookZoom();
+      if (state.bookFitWidth) applyBookZoom({ anchor: getActiveBookFsAnchor(), preserveVertical: true });
       else syncBookInfoPaneOverlap();
     }
   }).observe(bookReaderStage);
@@ -1441,6 +1441,9 @@ if (bookLookupContent) {
   });
 }
 if (bookReaderScroll) {
+  bookReaderScroll.addEventListener("wheel", () => {
+    bookFsAnchor = null;
+  }, { passive: true });
   bookReaderScroll.addEventListener("mouseup", scheduleBookSelectionLookup);
   bookReaderScroll.addEventListener("dblclick", scheduleBookSelectionLookup);
   bookReaderScroll.addEventListener("scroll", () => {

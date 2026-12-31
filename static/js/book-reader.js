@@ -414,6 +414,59 @@ function syncBookInfoPaneOverlap() {
   }
 }
 
+let preFsBookZoomState = null;
+let bookFsAnchor = null;
+let bookFsAnchorUntil = 0;
+
+function captureBookScrollAnchor() {
+  const bk = state.activeBook;
+  if (!bk || isChapterBook(bk) || !bookPagesStack || !bookReaderScroll) return null;
+  // Find the page currently at the top-third of the viewport so anchor is accurate even mid-scroll
+  const probeY = bookReaderScroll.scrollTop + bookReaderScroll.clientHeight * 0.25;
+  let bestSlot = null;
+  const slots = bookPagesStack.querySelectorAll(".book-page-slot");
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (s.offsetTop + s.offsetHeight >= probeY) {
+      bestSlot = s;
+      break;
+    }
+  }
+  if (!bestSlot) {
+    bestSlot = bookPagesStack.querySelector(`.book-page-slot[data-page="${state.bookCurrentPage || 1}"]`);
+  }
+  if (!bestSlot || bestSlot.offsetHeight <= 10) {
+    return { page: state.bookCurrentPage || 1, frac: 0 };
+  }
+  const pg = parseInt(bestSlot.dataset.page || String(state.bookCurrentPage || 1), 10) || 1;
+  const frac = clamp((bookReaderScroll.scrollTop - bestSlot.offsetTop) / bestSlot.offsetHeight, -0.5, 1.2);
+  return { page: pg, frac };
+}
+
+function lockBookFullscreenAnchor(ms = 950) {
+  const anc = captureBookScrollAnchor();
+  if (anc) {
+    bookFsAnchor = anc;
+    bookFsAnchorUntil = performance.now() + ms;
+  }
+}
+
+function getActiveBookFsAnchor() {
+  if (bookFsAnchor && performance.now() <= bookFsAnchorUntil) {
+    return bookFsAnchor;
+  }
+  bookFsAnchor = null;
+  return null;
+}
+
+function restorePreFullscreenBookZoom() {
+  if (!preFsBookZoomState) return;
+  state.bookFitWidth = Boolean(preFsBookZoomState.fitWidth);
+  state.bookZoom = clamp(Math.round(preFsBookZoomState.zoom || 100), 50, 400);
+  state.bookInfoManualOverride = null;
+  preFsBookZoomState = null;
+}
+
 function syncBookFullscreenUi() {
   const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
   const active = Boolean(bookReaderStage && (fsEl === bookReaderStage || state.bookFullscreen));
@@ -435,22 +488,14 @@ function syncBookFullscreenUi() {
     bookFullscreenBtn.setAttribute("aria-label", tip);
   }
   const refit = () => {
-    applyBookZoom();
+    const anc = getActiveBookFsAnchor();
+    applyBookZoom({ anchor: anc, preserveVertical: true });
     syncBookInfoPaneOverlap();
   };
-  requestAnimationFrame(refit);
-  setTimeout(refit, 350);
-  setTimeout(refit, 750);
-}
-
-let preFsBookZoomState = null;
-
-function restorePreFullscreenBookZoom() {
-  if (!preFsBookZoomState) return;
-  state.bookFitWidth = Boolean(preFsBookZoomState.fitWidth);
-  state.bookZoom = clamp(Math.round(preFsBookZoomState.zoom || 100), 50, 400);
-  state.bookInfoManualOverride = null;
-  preFsBookZoomState = null;
+  refit();
+  setTimeout(refit, 260);
+  setTimeout(refit, 620);
+  setTimeout(refit, 900);
 }
 
 function setBookFullscreen(on) {
@@ -459,6 +504,7 @@ function setBookFullscreen(on) {
   const hasNativeFs = Boolean(
     window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_fullscreen === "function"
   );
+  lockBookFullscreenAnchor(1050);
   if (want) {
     if (!state.bookFullscreen) {
       preFsBookZoomState = {
@@ -508,6 +554,7 @@ function setBookFullscreen(on) {
 // Sync back cleanly if user exits macOS native fullscreen via OS menu bar / Ctrl+Cmd+F
 window.__onNativeFullscreenExit = () => {
   if (state.bookFullscreen) {
+    lockBookFullscreenAnchor(900);
     state.bookFullscreen = false;
     if (bookReaderStage) bookReaderStage.classList.remove("is-fullscreen");
     document.body.classList.remove("book-fullscreen");
@@ -1429,10 +1476,10 @@ function stepBookZoom(delta) {
 
 function applyBookZoom(opts = {}) {
   if (!bookPagesStack) return;
-  const preserveV = Boolean(opts && opts.preserveVertical && bookReaderScroll && bookReaderScroll.scrollHeight > 0);
-  const oldScrollRatio = preserveV
-    ? (bookReaderScroll.scrollTop + bookReaderScroll.clientHeight * 0.35) / bookReaderScroll.scrollHeight
-    : 0;
+  const preserveV = opts.preserveVertical !== false;
+  const anchor = preserveV
+    ? (opts.anchor || getActiveBookFsAnchor() || captureBookScrollAnchor())
+    : null;
 
   let px;
   if (state.bookFitWidth) {
@@ -1445,22 +1492,28 @@ function applyBookZoom(opts = {}) {
   bookPagesStack.style.setProperty("--book-page-width", `${px}px`);
   if (bookFitWidthBtn) bookFitWidthBtn.classList.toggle("is-active", state.bookFitWidth);
 
+  // Restore exact (page, intra-page offset) synchronously BEFORE paint so zooming/fullscreen never jumps!
+  if (bookReaderScroll && anchor && anchor.page) {
+    const targetSlot = bookPagesStack.querySelector(`.book-page-slot[data-page="${anchor.page}"]`);
+    if (targetSlot && targetSlot.offsetHeight > 10) {
+      const prevRestoring = state.bookRestoringPos;
+      state.bookRestoringPos = true;
+      bookReaderScroll.scrollTop = Math.max(0, Math.round(targetSlot.offsetTop + anchor.frac * targetSlot.offsetHeight));
+      state.bookCurrentPage = anchor.page;
+      requestAnimationFrame(() => { state.bookRestoringPos = prevRestoring; });
+    }
+  }
+  if (bookReaderScroll) {
+    if (opts && opts.centerHorizontal) {
+      const overflowX = bookReaderScroll.scrollWidth - bookReaderScroll.clientWidth;
+      bookReaderScroll.scrollLeft = overflowX > 2 ? Math.round(overflowX / 2) : 0;
+    } else if (state.bookFitWidth) {
+      bookReaderScroll.scrollLeft = 0;
+    }
+  }
+
   // Refit rendered text layers to new page pixel dimensions, refresh exact-DPR images & check overlap
   requestAnimationFrame(() => {
-    if (bookReaderScroll) {
-      if (preserveV && bookReaderScroll.scrollHeight > 0) {
-        bookReaderScroll.scrollTop = Math.max(
-          0,
-          Math.round(oldScrollRatio * bookReaderScroll.scrollHeight - bookReaderScroll.clientHeight * 0.35)
-        );
-      }
-      if (opts && opts.centerHorizontal) {
-        const overflowX = bookReaderScroll.scrollWidth - bookReaderScroll.clientWidth;
-        bookReaderScroll.scrollLeft = overflowX > 2 ? Math.round(overflowX / 2) : 0;
-      } else if (state.bookFitWidth) {
-        bookReaderScroll.scrollLeft = 0;
-      }
-    }
     bookPagesStack.querySelectorAll(".book-page-slot[data-text-loaded='1']").forEach((slot) => {
       const pg = parseInt(slot.dataset.page || "0", 10);
       const bk = state.activeBook;
@@ -2876,7 +2929,7 @@ function buildBookPagesStack(book) {
     frag.appendChild(slot);
   }
   bookPagesStack.appendChild(frag);
-  applyBookZoom();
+  applyBookZoom({ preserveVertical: false });
 
   bookPageObserver = new IntersectionObserver(
     (entries) => {
