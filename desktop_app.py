@@ -643,7 +643,14 @@ def _try_run_native_webview(
                                         window_holder["pre_fs_frame"] = None
                                         try:
                                             rx, ry, rw, rh = pf
-                                            ns_win.setFrame_display_(Foundation.NSMakeRect(rx, ry, rw, rh), True)
+                                            cf = ns_win.frame()
+                                            if (
+                                                abs(float(cf.size.width) - rw) > 2.0
+                                                or abs(float(cf.size.height) - rh) > 2.0
+                                                or abs(float(cf.origin.x) - rx) > 2.0
+                                                or abs(float(cf.origin.y) - ry) > 2.0
+                                            ):
+                                                ns_win.setFrame_display_(Foundation.NSMakeRect(rx, ry, rw, rh), True)
                                         except Exception:
                                             pass
                                     wk = getattr(inst, "webview", None)

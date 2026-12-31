@@ -495,7 +495,8 @@ function syncBookFullscreenUi() {
   refit();
   setTimeout(refit, 260);
   setTimeout(refit, 620);
-  setTimeout(refit, 900);
+  setTimeout(refit, 1000);
+  setTimeout(refit, 1400);
 }
 
 function setBookFullscreen(on) {
@@ -504,7 +505,7 @@ function setBookFullscreen(on) {
   const hasNativeFs = Boolean(
     window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_fullscreen === "function"
   );
-  lockBookFullscreenAnchor(1050);
+  lockBookFullscreenAnchor(2400);
   if (want) {
     if (!state.bookFullscreen) {
       preFsBookZoomState = {
@@ -551,15 +552,25 @@ function setBookFullscreen(on) {
   syncBookFullscreenUi();
 }
 
-// Sync back cleanly if user exits macOS native fullscreen via OS menu bar / Ctrl+Cmd+F
+// Sync back cleanly when macOS native fullscreen finishes exiting (via Esc, exit button, or OS menu bar)
 window.__onNativeFullscreenExit = () => {
   if (state.bookFullscreen) {
-    lockBookFullscreenAnchor(900);
+    lockBookFullscreenAnchor(1600);
     state.bookFullscreen = false;
     if (bookReaderStage) bookReaderStage.classList.remove("is-fullscreen");
     document.body.classList.remove("book-fullscreen");
     restorePreFullscreenBookZoom();
     syncBookFullscreenUi();
+  } else if (bookFsAnchor) {
+    const anc = bookFsAnchor;
+    bookFsAnchorUntil = Math.max(bookFsAnchorUntil, performance.now() + 600);
+    const repin = () => {
+      applyBookZoom({ anchor: anc, preserveVertical: true });
+      syncBookInfoPaneOverlap();
+    };
+    repin();
+    requestAnimationFrame(repin);
+    setTimeout(repin, 180);
   }
 };
 

@@ -930,8 +930,12 @@ document.addEventListener("fullscreenchange", () => {
 if (typeof ResizeObserver !== "undefined" && bookReaderStage) {
   new ResizeObserver(() => {
     if (!bookReaderStage.classList.contains("hidden")) {
-      if (state.bookFitWidth) applyBookZoom({ anchor: getActiveBookFsAnchor(), preserveVertical: true });
-      else syncBookInfoPaneOverlap();
+      const fsAnc = getActiveBookFsAnchor();
+      if (state.bookFitWidth || fsAnc) {
+        applyBookZoom({ anchor: fsAnc, preserveVertical: true });
+      } else {
+        syncBookInfoPaneOverlap();
+      }
     }
   }).observe(bookReaderStage);
 }
@@ -1448,7 +1452,7 @@ if (bookReaderScroll) {
   bookReaderScroll.addEventListener("dblclick", scheduleBookSelectionLookup);
   bookReaderScroll.addEventListener("scroll", () => {
     const bk = state.activeBook;
-    if (!bk || state.bookRestoringPos) return;
+    if (!bk || state.bookRestoringPos || getActiveBookFsAnchor()) return;
     if (isChapterBook(bk)) {
       scheduleSaveBookProgress();
       return;

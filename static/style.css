@@ -2759,8 +2759,10 @@ body.book-fullscreen .npr-sidebar {
   min-width: 40px;
 }
 .book-reader-stage .book-reader-scroll {
+  position: relative;
   padding: 4px 6px 36px;
   overflow: auto;
+  overflow-anchor: none;
 }
 .book-reader-stage .book-info-pane,
 .book-reader-stage .reader-lookup-pane {
