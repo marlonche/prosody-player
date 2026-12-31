@@ -1488,8 +1488,10 @@ function stepBookZoom(delta) {
 function applyBookZoom(opts = {}) {
   if (!bookPagesStack) return;
   const preserveV = opts.preserveVertical !== false;
+  const explicitAnchor = opts.anchor || getActiveBookFsAnchor();
+  // Never sample scrollTop=0 during initial book position restore (would overwrite saved page with page 1!)
   const anchor = preserveV
-    ? (opts.anchor || getActiveBookFsAnchor() || captureBookScrollAnchor())
+    ? (explicitAnchor || (state.bookRestoringPos ? null : captureBookScrollAnchor()))
     : null;
 
   let px;
@@ -1616,12 +1618,16 @@ function scheduleRefreshVisibleBookImages(delayMs = 120) {
     if (!bookReaderStage || bookReaderStage.classList.contains("hidden")) return;
     const viewTop = bookReaderScroll.scrollTop - 900;
     const viewBot = bookReaderScroll.scrollTop + bookReaderScroll.clientHeight + 900;
-    bookPagesStack.querySelectorAll(".book-page-slot[data-hydrated='1']").forEach((slot) => {
+    bookPagesStack.querySelectorAll(".book-page-slot").forEach((slot) => {
       const top = slot.offsetTop;
       const bot = top + slot.offsetHeight;
       if (bot >= viewTop && top <= viewBot) {
-        loadBookPageImage(slot, true);
-      } else {
+        if (slot.dataset.hydrated === "1") {
+          loadBookPageImage(slot, true);
+        } else {
+          hydrateBookPageSlot(slot);
+        }
+      } else if (slot.dataset.hydrated === "1") {
         // Mark off-screen pages stale so scrolling back re-renders them at exact new width/theme
         slot.dataset.imgKey = "";
         slot.dataset.hydrated = "";
@@ -3185,14 +3191,18 @@ async function selectAndOpenBook(bookId, persistSettingsFlag = true) {
       const lastPos = detail.last_pos || {};
       const lastPg = Number(lastPos.page || 1);
       const lastOffsetRatio = Number(lastPos.page_offset_ratio || 0);
-      state.bookCurrentPage = clamp(lastPg, 1, Math.max(1, detail.page_count || 1));
+      const targetPg = clamp(lastPg, 1, Math.max(1, detail.page_count || 1));
+      state.bookCurrentPage = targetPg;
       state.bookRestoringPos = true;
+      bookFsAnchor = { page: targetPg, frac: lastOffsetRatio };
+      bookFsAnchorUntil = performance.now() + 650;
       buildBookPagesStack(detail);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          scrollToBookPage(state.bookCurrentPage, false, lastOffsetRatio);
+          scrollToBookPage(targetPg, false, lastOffsetRatio);
+          scheduleRefreshVisibleBookImages(0);
           syncBookInfoPaneOverlap();
-          setTimeout(() => { state.bookRestoringPos = false; }, 160);
+          setTimeout(() => { state.bookRestoringPos = false; }, 220);
         });
       });
     }

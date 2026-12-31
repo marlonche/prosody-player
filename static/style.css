@@ -2647,13 +2647,10 @@ body.sidebar-pinned #articleReaderStage #readerLookupPane:not(.is-collapsed) {
   color: #0b57d0;
 }
 
+/* Keep normal flex layout (no position:fixed toggle) so WKWebView never destroys
+   the scroll compositor layer or goes blank when entering/exiting fullscreen! */
 .book-reader-stage.is-fullscreen,
 .book-reader-stage:fullscreen {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  z-index: 200;
   border-radius: 0;
 }
 .book-reader-stage.is-fullscreen .reader-toolbar,
@@ -2683,7 +2680,8 @@ body.sidebar-pinned #articleReaderStage #readerLookupPane:not(.is-collapsed) {
   max-height: calc(100% - 54px);
 }
 body.book-fullscreen .sidebar-hover-zone,
-body.book-fullscreen .npr-sidebar {
+body.book-fullscreen .npr-sidebar,
+body.book-fullscreen #jobBanner {
   display: none !important;
 }
 .book-fs-exit-btn {
