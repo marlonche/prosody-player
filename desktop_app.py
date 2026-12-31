@@ -513,26 +513,22 @@ def _try_run_native_webview(
                                 try:
                                     actual_fs = bool(int(ns_win.styleMask()) & ns_fs_mask)
                                     if want and not actual_fs:
-                                        window_holder["pre_fs_frame"] = ns_win.frame()
+                                        f = ns_win.frame()
+                                        window_holder["pre_fs_frame"] = (
+                                            float(f.origin.x),
+                                            float(f.origin.y),
+                                            float(f.size.width),
+                                            float(f.size.height),
+                                        )
                                         window_holder["entered_native_fs"] = True
                                         beh = int(ns_win.collectionBehavior()) | (1 << 7)  # NSWindowCollectionBehaviorFullScreenPrimary
                                         ns_win.setCollectionBehavior_(beh)
                                         ns_win.toggleFullScreen_(None)
                                         inst.is_fullscreen = True
                                     elif not want and actual_fs:
-                                        saved_frame = window_holder.get("pre_fs_frame")
                                         window_holder["entered_native_fs"] = False
                                         ns_win.toggleFullScreen_(None)
                                         inst.is_fullscreen = False
-                                        if saved_frame is not None:
-                                            def _restore_frame():
-                                                try:
-                                                    if not (int(ns_win.styleMask()) & ns_fs_mask):
-                                                        ns_win.setFrame_display_(saved_frame, True)
-                                                except Exception:
-                                                    pass
-
-                                            AppHelper.callLater(0.7, _restore_frame)
                                 except Exception:
                                     pass
 
@@ -631,41 +627,69 @@ def _try_run_native_webview(
             _patch_macos_window_after_shown()
             if _is_macos():
                 try:
-                    from Foundation import NSNotificationCenter
+                    import Foundation
                     from webview.platforms import cocoa
 
                     inst = next(iter(cocoa.BrowserView.instances.values()), None)
                     ns_win = getattr(inst, "window", None) if inst is not None else None
                     if ns_win is not None:
-                        def _on_mac_exit_fs(_note):
-                            try:
-                                inst.is_fullscreen = False
-                                window_holder["entered_native_fs"] = False
-                                win.evaluate_js("window.__onNativeFullscreenExit && window.__onNativeFullscreenExit();")
-                            except Exception:
-                                pass
+                        class _FsExitObserver(Foundation.NSObject):
+                            def onDidExitFullScreen_(self, _note):
+                                try:
+                                    inst.is_fullscreen = False
+                                    window_holder["entered_native_fs"] = False
+                                    pf = window_holder.get("pre_fs_frame")
+                                    if pf is not None:
+                                        window_holder["pre_fs_frame"] = None
+                                        try:
+                                            rx, ry, rw, rh = pf
+                                            ns_win.setFrame_display_(Foundation.NSMakeRect(rx, ry, rw, rh), True)
+                                        except Exception:
+                                            pass
+                                    wk = getattr(inst, "webview", None)
+                                    if wk is not None:
+                                        # Non-blocking native WKWebView eval on main thread (avoids pywebview evaluate_js deadlock!)
+                                        wk.evaluateJavaScript_completionHandler_(
+                                            "window.__onNativeFullscreenExit && window.__onNativeFullscreenExit();",
+                                            None,
+                                        )
+                                except Exception:
+                                    pass
 
-                        nc = NSNotificationCenter.defaultCenter()
-                        obs = nc.addObserverForName_object_queue_usingBlock_(
-                            "NSWindowDidExitFullScreenNotification", ns_win, None, _on_mac_exit_fs
+                        obs = _FsExitObserver.alloc().init()
+                        nc = Foundation.NSNotificationCenter.defaultCenter()
+                        nc.addObserver_selector_name_object_(
+                            obs,
+                            "onDidExitFullScreen:",
+                            "NSWindowDidExitFullScreenNotification",
+                            ns_win,
                         )
                         window_holder["fs_observer"] = obs
                 except Exception:
                     pass
 
         def _on_closing():
+            obs = window_holder.get("fs_observer")
+            if obs is not None and _is_macos():
+                try:
+                    import Foundation
+                    Foundation.NSNotificationCenter.defaultCenter().removeObserver_(obs)
+                except Exception:
+                    pass
+                window_holder["fs_observer"] = None
             if window_holder.get("entered_native_fs"):
                 pf = window_holder.get("pre_fs_frame")
                 pg = window_holder.get("pre_fs_geom")
                 if pf is not None:
                     try:
+                        rx, ry, rw, rh = pf
                         WINDOW_STATE_FILE.write_text(
                             json.dumps(
                                 {
-                                    "width": int(pf.size.width),
-                                    "height": int(pf.size.height),
-                                    "x": int(pf.origin.x),
-                                    "y": int(pf.origin.y),
+                                    "width": int(rw),
+                                    "height": int(rh),
+                                    "x": int(rx),
+                                    "y": int(ry),
                                 },
                                 indent=2,
                             ),
