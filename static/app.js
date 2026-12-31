@@ -6118,6 +6118,7 @@
     state.sidebarPinned = Boolean(pinned);
     nprSidebar.classList.toggle("is-pinned", state.sidebarPinned);
     nprSidebar.classList.toggle("is-floating", !state.sidebarPinned);
+    document.body.classList.toggle("sidebar-pinned", state.sidebarPinned);
     if (state.sidebarPinned) {
       state.sidebarHoverOpen = false;
       nprSidebar.classList.remove("is-open");
@@ -10148,6 +10149,9 @@
 
   function setReaderRightCollapsed(collapsed, persist = false, popOpen = false) {
     state.readerRightCollapsed = Boolean(collapsed);
+    if (articleReaderStage) {
+      articleReaderStage.classList.toggle("is-right-collapsed", state.readerRightCollapsed);
+    }
     if (readerLookupPane) {
       readerLookupPane.classList.toggle("is-collapsed", state.readerRightCollapsed);
       if (state.readerRightCollapsed) {

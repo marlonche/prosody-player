@@ -192,7 +192,7 @@ html, body {
 }
 
 .npr-sidebar {
-  width: 446px;
+  width: 376px;
   max-width: 94vw;
   flex-shrink: 0;
   display: flex;
@@ -235,8 +235,8 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 10px 10px 9px;
+  gap: 4px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
@@ -244,8 +244,17 @@ html, body {
 .sidebar-header-btns {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   flex-shrink: 0;
+}
+.sidebar-header-btns .mini-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+.sidebar-header-btns .mini-icon-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 .sidebar-source-tabs {
@@ -270,7 +279,7 @@ html, body {
   color: var(--text-secondary);
   font-size: 10.5px;
   font-weight: 600;
-  padding: 3px 5px;
+  padding: 3px 4px;
   border-radius: var(--radius-pill);
   cursor: pointer;
   transition: all 0.14s;
@@ -1585,6 +1594,9 @@ html, body {
   scrollbar-color: rgba(138, 152, 155, 0.28) transparent;
   transition: width 0.16s ease, padding 0.16s ease, border-radius 0.16s ease;
 }
+#articleReaderStage .reader-info-pane:not(.is-collapsed) {
+  width: clamp(220px, calc((100% - 760px) / 2 - 16px), 560px);
+}
 .reader-info-pane.is-collapsed {
   width: 30px;
   height: 30px;
@@ -2007,7 +2019,7 @@ mark.reader-find-hit.is-active {
   position: absolute;
   top: 38px;
   right: 8px;
-  width: clamp(232px, calc((100% - 760px) / 2 - 16px), 320px);
+  width: clamp(232px, calc((100% - 760px) / 2 - 16px), 360px);
   max-height: calc(100% - 46px);
   display: flex;
   flex-direction: column;
@@ -2020,6 +2032,9 @@ mark.reader-find-hit.is-active {
   overflow: visible;
   font-family: var(--font-ui);
   transition: width 0.16s ease, border-radius 0.16s ease;
+}
+#articleReaderStage .reader-lookup-pane:not(.is-collapsed) {
+  width: clamp(232px, calc((100% - 760px) / 2 - 16px), 560px);
 }
 .reader-right-pane .reader-lookup-header {
   padding: 4px 6px;
@@ -2094,10 +2109,50 @@ mark.reader-find-hit.is-active {
   display: none !important;
 }
 @container (max-width: 1245px) {
-  .reader-right-pane:not(.is-pop-open):not(.is-collapsed) {
+  body:not(.sidebar-pinned) .reader-right-pane:not(.is-pop-open):not(.is-collapsed) {
     display: none;
   }
-  .reader-right-pane.is-pop-open:not(.is-collapsed) .reader-pane-narrow-close {
+  body:not(.sidebar-pinned) .reader-right-pane.is-pop-open:not(.is-collapsed) .reader-pane-narrow-close {
+    display: inline-flex !important;
+  }
+}
+
+/* Pinned sidebar layout for Article Reader:
+   hide left overview pane, dock article flush-left next to pinned sidebar,
+   and dock dict/notes pane side-by-side on the right with zero overlap. */
+body.sidebar-pinned #articleReaderStage #readerInfoPane {
+  display: none !important;
+}
+body.sidebar-pinned #articleReaderStage .article-reader-scroll {
+  padding: 8px calc(clamp(260px, calc(100% - 760px - 24px), 560px) + 16px) 64px 8px;
+}
+body.sidebar-pinned #articleReaderStage.is-right-collapsed .article-reader-scroll {
+  padding: 8px 46px 64px 8px;
+}
+body.sidebar-pinned #articleReaderStage .article-reader-paper {
+  margin: 0;
+  width: 100%;
+  max-width: 760px;
+}
+body.sidebar-pinned #articleReaderStage #readerLookupPane:not(.is-collapsed) {
+  width: clamp(260px, calc(100% - 760px - 24px), 560px);
+  right: 8px;
+}
+@container (min-width: 1345px) {
+  body.sidebar-pinned #articleReaderStage #readerLookupPane:not(.is-collapsed) {
+    left: 776px;
+    right: auto;
+    width: 560px;
+  }
+}
+@container (max-width: 760px) {
+  body.sidebar-pinned #articleReaderStage .article-reader-scroll {
+    padding: 8px 12px 64px 8px;
+  }
+  body.sidebar-pinned #articleReaderStage .reader-right-pane:not(.is-pop-open):not(.is-collapsed) {
+    display: none;
+  }
+  body.sidebar-pinned #articleReaderStage .reader-right-pane.is-pop-open:not(.is-collapsed) .reader-pane-narrow-close {
     display: inline-flex !important;
   }
 }
