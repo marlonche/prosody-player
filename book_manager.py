@@ -2359,7 +2359,11 @@ def list_book_annotations(book_id: str, data_dir: Path) -> list[dict]:
     return _sort_annotations(items)
 
 
-def _apply_ps_annotations_to_pdf_page(page, page_items: list[dict]) -> None:
+def _apply_ps_annotations_to_pdf_page(
+    page,
+    page_items: list[dict],
+    is_translated_page: bool = False,
+) -> None:
     """Replace ProsodyStage-tagged PDF /Highlight annotations on `page` with `page_items`."""
     import fitz
 
@@ -2380,7 +2384,13 @@ def _apply_ps_annotations_to_pdf_page(page, page_items: list[dict]) -> None:
     ph = max(1.0, float(rect.height))
 
     for ann in page_items:
-        raw_rects = ann.get("rects") or []
+        ann_variant = str(ann.get("variant") or "orig").lower()
+        if is_translated_page:
+            raw_rects = ann.get("rects") if ann_variant == "zh" else ann.get("zh_rects")
+        else:
+            raw_rects = None if ann_variant == "zh" else ann.get("rects")
+        if not raw_rects:
+            continue
         fitz_rects = []
         for r in raw_rects:
             if isinstance(r, (list, tuple)) and len(r) == 4:
@@ -2438,12 +2448,17 @@ def _sync_pdf_annotations_to_copy(book: dict, data_dir: Path, target_pages: set[
             shutil.copy2(orig_fp, target_pdf)
 
         doc = fitz.open(str(target_pdf))
+        translated_units = set(info.get("translated_units") or [])
         try:
             changed = False
             for pg in sorted(target_pages):
                 if 1 <= pg <= doc.page_count:
                     page = doc[pg - 1]
-                    _apply_ps_annotations_to_pdf_page(page, by_page.get(pg, []))
+                    _apply_ps_annotations_to_pdf_page(
+                        page,
+                        by_page.get(pg, []),
+                        is_translated_page=(f"p-{pg}" in translated_units),
+                    )
                     changed = True
             if changed:
                 if doc.can_save_incrementally():
@@ -2623,6 +2638,8 @@ def create_book_annotation(book_id: str, payload: dict, data_dir: Path) -> dict:
             raise ValueError("缺少有效的高亮区域坐标")
         item["page"] = page
         item["rects"] = clean_rects
+        ann_variant = str(payload.get("variant") or "orig").strip().lower()
+        item["variant"] = "zh" if ann_variant == "zh" else "orig"
     else:
         item["chapter_idx"] = max(0, int(payload.get("chapter_idx") or 0))
         item["chapter_title"] = str(payload.get("chapter_title") or "").strip()[:160]
@@ -2968,6 +2985,13 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
                 tmp.write_text(json.dumps(page_data, ensure_ascii=False), encoding="utf-8")
                 tmp.replace(out_json)
 
+    annotations_updated = False
+    if use_zh and cs == "pdf":
+        orig_fp = _resolve_content_file(book, data_dir)
+        annotations_updated = _migrate_translated_pdf_page_annotations_if_needed(
+            book_id, orig_fp, fp, page_num, data_dir
+        )
+
     ai_cache = _read_unit_ai_cache(data_dir, book_id, f"p-{page_num}")
     ai_trans = ai_cache.get("ai_translation") or None
     if cs == "pdf" and isinstance(ai_trans, dict):
@@ -2977,6 +3001,7 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
     return {
         **page_data,
         "variant": "zh" if use_zh else "orig",
+        "annotations_updated": annotations_updated,
         "ai_summary": ai_cache.get("ai_summary") or None,
         "ai_translation": ai_trans,
     }
@@ -4175,6 +4200,7 @@ def _write_pdf_translated_pages_batch(
     page_entries: list[tuple[int, list[dict], dict[int, str], bool]],
     bdir: Path,
     book_id: str,
+    model: str = "",
 ) -> None:
     """Apply selective text redaction + Latin (Times/Arial) & Songti/Kaiti paired htmlbox replacement."""
     import fitz  # type: ignore
@@ -4279,13 +4305,15 @@ def _write_pdf_translated_pages_batch(
 
             doc = fitz.open(str(translated_pdf))
             orig_doc = None
-            all_anns = _read_annotations_unlocked(data_dir, book_id)
+            with _ANNOT_LOCK:
+                all_anns = _read_annotations_unlocked(data_dir, book_id)
             anns_by_page: dict[int, list[dict]] = {}
             for a in all_anns:
                 if a.get("kind") == "page":
                     pg_k = int(a.get("page") or 0)
                     if pg_k >= 1:
                         anns_by_page.setdefault(pg_k, []).append(a)
+            anns_modified = False
             try:
                 if not is_same_file and any(was_prev for _, _, _, was_prev in page_entries):
                     orig_doc = fitz.open(str(orig_pdf))
@@ -4366,13 +4394,23 @@ def _write_pdf_translated_pages_batch(
                                 target_bboxes=[fitz.Rect(blk["target_bbox"]) for blk, _ in active_pairs],
                             )
 
-                    # Re-apply any ProsodyStage highlights/notes on this page so translation never erases them
+                    # Relocate existing English highlights to their aligned Chinese spans (or hide cleanly if unaligned)
                     if anns_by_page.get(page_num):
-                        _apply_ps_annotations_to_pdf_page(page, anns_by_page[page_num])
+                        if _relocate_pdf_page_annotations(
+                            anns_by_page[page_num],
+                            zh_page=page,
+                            active_pairs=active_pairs,
+                            model=model,
+                        ):
+                            anns_modified = True
+                        _apply_ps_annotations_to_pdf_page(page, anns_by_page[page_num], is_translated_page=True)
 
                 tmp_pdf = translated_pdf.with_name(f".tmp_{translated_pdf.name}")
                 doc.save(str(tmp_pdf), garbage=4, deflate=True, use_objstms=1)
                 tmp_pdf.replace(translated_pdf)
+                if anns_modified:
+                    with _ANNOT_LOCK:
+                        _write_annotations_unlocked(data_dir, book_id, all_anns)
             finally:
                 if orig_doc is not None:
                     orig_doc.close()
@@ -4669,6 +4707,336 @@ def _relocate_pdf_page_links(
     return inserted
 
 
+_ZH_PUNCT_NORM = str.maketrans({
+    "，": ",",
+    "。": ".",
+    "：": ":",
+    "；": ";",
+    "（": "(",
+    "）": ")",
+    "【": "[",
+    "】": "]",
+    "“": '"',
+    "”": '"',
+    "‘": "'",
+    "’": "'",
+    "！": "!",
+    "？": "?",
+    "—": "-",
+    "–": "-",
+    "－": "-",
+})
+
+
+def _compact_norm_for_match(s: str) -> str:
+    return re.sub(r"\s+", "", (s or "").translate(_ZH_PUNCT_NORM).lower())
+
+
+def _find_text_rects_in_pdf_page(page, phrase: str, clip_rect=None) -> list[list[float]]:
+    """Locate exact per-line normalized [x0, y0, x1, y1] rects for `phrase` on `page` using character streams."""
+    norm_q = _compact_norm_for_match(phrase)
+    if len(norm_q) < 2:
+        return []
+
+    rect = page.rect
+    pw = max(1.0, float(rect.width))
+    ph = max(1.0, float(rect.height))
+    streams = _extract_page_block_char_streams(page)
+
+    def _collect_rects(boxes_slice: list) -> list[list[float]]:
+        by_line: dict[int, list[float]] = {}
+        line_order: list[int] = []
+        for entry in boxes_slice:
+            if not entry:
+                continue
+            lid, bb = entry
+            if not bb:
+                continue
+            if lid not in by_line:
+                by_line[lid] = [bb[0], bb[1], bb[2], bb[3]]
+                line_order.append(lid)
+            else:
+                cur = by_line[lid]
+                cur[0] = min(cur[0], bb[0])
+                cur[1] = min(cur[1], bb[1])
+                cur[2] = max(cur[2], bb[2])
+                cur[3] = max(cur[3], bb[3])
+        out: list[list[float]] = []
+        for lid in line_order:
+            x0, y0, x1, y1 = by_line[lid]
+            nx0 = round(max(0.0, min(1.0, (x0 - rect.x0) / pw)), 5)
+            ny0 = round(max(0.0, min(1.0, (y0 - rect.y0) / ph)), 5)
+            nx1 = round(max(0.0, min(1.0, (x1 - rect.x0) / pw)), 5)
+            ny1 = round(max(0.0, min(1.0, (y1 - rect.y0) / ph)), 5)
+            if nx1 > nx0 and ny1 > ny0:
+                out.append([nx0, ny0, nx1, ny1])
+        return out
+
+    # Flatten each block (filtering to clip_rect when supplied) and also keep a whole-page fallback stream
+    block_compacts: list[tuple[str, list]] = []
+    page_chars: list[str] = []
+    page_boxes: list = []
+    for txt, boxes in streams:
+        c_chars: list[str] = []
+        c_boxes: list = []
+        for ch, bx in zip(txt, boxes):
+            if ch.isspace():
+                continue
+            if clip_rect is not None and bx and bx[1]:
+                bb = bx[1]
+                mx, my = (bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5
+                if not (clip_rect.x0 - 8 <= mx <= clip_rect.x1 + 8 and clip_rect.y0 - 8 <= my <= clip_rect.y1 + 8):
+                    continue
+            nc = ch.translate(_ZH_PUNCT_NORM).lower()
+            c_chars.append(nc)
+            c_boxes.append(bx)
+        if c_chars:
+            s_blk = "".join(c_chars)
+            block_compacts.append((s_blk, c_boxes))
+            page_chars.extend(c_chars)
+            page_boxes.extend(c_boxes)
+
+    search_pools = list(block_compacts)
+    if page_chars:
+        search_pools.append(("".join(page_chars), page_boxes))
+
+    # 1. Exact normalized substring match
+    for pool_str, pool_boxes in search_pools:
+        idx = pool_str.find(norm_q)
+        if idx >= 0:
+            rects = _collect_rects(pool_boxes[idx : idx + len(norm_q)])
+            if rects:
+                return rects
+
+    # 2. Anchor head+tail span match for longer sentences (tolerates 1-2 char punctuation/space variation)
+    if len(norm_q) >= 14:
+        for anchor_len in (10, 7, 5):
+            head = norm_q[:anchor_len]
+            tail = norm_q[-anchor_len:]
+            for pool_str, pool_boxes in search_pools:
+                s_idx = pool_str.find(head)
+                if s_idx < 0:
+                    continue
+                min_end = s_idx + max(anchor_len, int(len(norm_q) * 0.55))
+                max_end = min(len(pool_str), s_idx + int(len(norm_q) * 1.45) + 12)
+                e_idx = pool_str.find(tail, max(s_idx + 1, min_end - anchor_len), max_end)
+                if e_idx >= 0:
+                    rects = _collect_rects(pool_boxes[s_idx : e_idx + anchor_len])
+                    if rects:
+                        return rects
+    return []
+
+
+def _align_english_highlight_to_zh_substr(
+    en_para: str,
+    zh_para: str,
+    en_quote: str,
+    model: str = "",
+) -> str:
+    """Ask local Ollama to extract the exact Chinese substring in `zh_para` corresponding to `en_quote`."""
+    import urllib.request
+    from article_fetcher import OLLAMA_BASE_URL
+
+    if not en_quote or not zh_para:
+        return ""
+    chosen = (model or "").strip()
+    if not chosen:
+        try:
+            chosen = list_ollama_models().get("default_model") or ""
+        except Exception:
+            chosen = ""
+    if not chosen:
+        return ""
+
+    prompt = (
+        "下面是一段英文原文和对应的中文译文。请从【中文译文】中找出与【英文高亮片段】语义精确对应的连续中文子串。\n"
+        "严格要求：\n"
+        "1. 必须直接从【中文译文】中一字不差地截取，不要改写、不要增删字。\n"
+        "2. 只输出截取出的那段中文子串本身，不要加引号、书名号、解释或任何多余文字。\n"
+        "3. 如果中文译文中完全找不到对应内容，只输出空行。\n\n"
+        f"【英文原文】\n{en_para[:1600]}\n\n"
+        f"【中文译文】\n{zh_para[:1600]}\n\n"
+        f"【英文高亮片段】\n{en_quote[:600]}"
+    )
+    req_body = json.dumps({
+        "model": chosen,
+        "stream": False,
+        "think": False,
+        "options": {"temperature": 0.0, "num_predict": 320},
+        "messages": [{"role": "user", "content": prompt}],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{OLLAMA_BASE_URL}/api/chat",
+        data=req_body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        msg = (raw.get("message") or {}).get("content") or ""
+        cand = str(msg).strip()
+        # Strip accidental surrounding quotes or markdown backticks
+        cand = re.sub(r"^[\s`\"'「」『』“”‘’]+|[\s`\"'「」『』“”‘’]+$", "", cand).strip()
+        if "\n" in cand:
+            cand = " ".join(ln.strip() for ln in cand.splitlines() if ln.strip())
+        return cand
+    except Exception:
+        return ""
+
+
+def _relocate_pdf_page_annotations(
+    page_anns: list[dict],
+    zh_page,
+    active_pairs: list[tuple[dict, str]] | None = None,
+    orig_page=None,
+    model: str = "",
+) -> bool:
+    """Relocate `orig` highlights on a translated PDF page to their corresponding Chinese text rects.
+
+    Returns True if any annotation's `zh_rects` / `zh_text` was updated.
+    """
+    import fitz
+
+    if not page_anns:
+        return False
+
+    rect = zh_page.rect
+    pw = max(1.0, float(rect.width))
+    ph = max(1.0, float(rect.height))
+    changed = False
+
+    for ann in page_anns:
+        if str(ann.get("variant") or "orig").lower() == "zh":
+            continue
+        en_text = str(ann.get("text") or "").strip()
+        orig_rects = ann.get("rects") or []
+        if not en_text or not orig_rects:
+            if ann.get("zh_rects") != []:
+                ann["zh_rects"] = []
+                ann["zh_text"] = ""
+                changed = True
+            continue
+
+        # Bounding rect of the original highlight in PDF points
+        hx0 = min(float(r[0]) for r in orig_rects) * pw + rect.x0
+        hy0 = min(float(r[1]) for r in orig_rects) * ph + rect.y0
+        hx1 = max(float(r[2]) for r in orig_rects) * pw + rect.x0
+        hy1 = max(float(r[3]) for r in orig_rects) * ph + rect.y0
+        hl_rect = fitz.Rect(hx0, hy0, hx1, hy1)
+
+        matched_blk = None
+        matched_zh = ""
+        clip_rect = None
+        if active_pairs is not None:
+            best_area = 0.0
+            for blk, zh in active_pairs:
+                bb = fitz.Rect(blk["bbox"])
+                inter = bb & hl_rect
+                area = max(0.0, inter.width) * max(0.0, inter.height)
+                if area > best_area:
+                    best_area = area
+                    matched_blk = blk
+                    matched_zh = zh
+            if matched_blk is None or best_area <= 0.5:
+                # Highlight sits outside all translated text blocks (e.g. figure/table): keep original position
+                if ann.get("zh_rects") != orig_rects:
+                    ann["zh_rects"] = [list(r) for r in orig_rects]
+                    ann["zh_text"] = en_text
+                    changed = True
+                continue
+            clip_rect = fitz.Rect(matched_blk["target_bbox"])
+            en_para = str(matched_blk.get("text") or "")
+            zh_para = matched_zh
+        else:
+            # Migration path for an already-translated page: extract local English & Chinese context around hl_rect
+            band_orig = fitz.Rect(rect.x0, max(rect.y0, hy0 - 90), rect.x1, min(rect.y1, hy1 + 90))
+            band_zh = fitz.Rect(rect.x0, max(rect.y0, hy0 - 110), rect.x1, min(rect.y1, hy1 + 110))
+            en_para = orig_page.get_textbox(band_orig).strip() if orig_page is not None else en_text
+            zh_para = zh_page.get_textbox(band_zh).strip()
+            clip_rect = band_zh
+
+        # Tier 1: Verbatim match directly on the translated page (e.g. preserved English technical terms/citations)
+        new_rects = _find_text_rects_in_pdf_page(zh_page, en_text, clip_rect=clip_rect)
+        new_zh_text = en_text if new_rects else ""
+
+        # Tier 2: Local Ollama semantic substring alignment inside the translated paragraph
+        if not new_rects and zh_para:
+            zh_sub = _align_english_highlight_to_zh_substr(en_para, zh_para, en_text, model=model)
+            if zh_sub:
+                new_rects = _find_text_rects_in_pdf_page(zh_page, zh_sub, clip_rect=clip_rect)
+                if not new_rects:
+                    new_rects = _find_text_rects_in_pdf_page(zh_page, zh_sub, clip_rect=None)
+                if new_rects:
+                    new_zh_text = zh_sub
+
+        # Tier 3: Never leave a misaligned highlight over wrong Chinese words
+        if ann.get("zh_rects") != new_rects or ann.get("zh_text") != new_zh_text:
+            ann["zh_rects"] = new_rects
+            ann["zh_text"] = new_zh_text
+            changed = True
+
+    return changed
+
+
+def _migrate_translated_pdf_page_annotations_if_needed(
+    book_id: str,
+    orig_pdf: Path,
+    translated_pdf: Path,
+    page_num: int,
+    data_dir: Path,
+) -> bool:
+    """One-time migration: align pre-existing `orig` highlights on an already-translated page (or hide if unaligned)."""
+    if not orig_pdf.is_file() or not translated_pdf.is_file():
+        return False
+    with _ANNOT_LOCK:
+        all_anns = _read_annotations_unlocked(data_dir, book_id)
+    pending = [
+        a for a in all_anns
+        if a.get("kind") == "page"
+        and int(a.get("page") or 0) == page_num
+        and str(a.get("variant") or "orig").lower() != "zh"
+        and "zh_rects" not in a
+    ]
+    if not pending:
+        return False
+
+    import fitz
+
+    man = _read_translated_manifest(data_dir, book_id)
+    unit_meta = (man.get("units") or {}).get(f"p-{page_num}") or {}
+    model = str(unit_meta.get("model") or "").strip()
+
+    with _get_render_lock(f"{book_id}:translated_copy"):
+        try:
+            doc_o = fitz.open(str(orig_pdf))
+            doc_z = fitz.open(str(translated_pdf))
+        except Exception:
+            return False
+        try:
+            pg_idx = page_num - 1
+            if pg_idx < 0 or pg_idx >= len(doc_o) or pg_idx >= len(doc_z):
+                return False
+            po = doc_o[pg_idx]
+            pz = doc_z[pg_idx]
+            with _ANNOT_LOCK:
+                all_anns = _read_annotations_unlocked(data_dir, book_id)
+                page_anns = [a for a in all_anns if a.get("kind") == "page" and int(a.get("page") or 0) == page_num]
+                changed = _relocate_pdf_page_annotations(page_anns, zh_page=pz, active_pairs=None, orig_page=po, model=model)
+                if changed:
+                    _write_annotations_unlocked(data_dir, book_id, all_anns)
+            if changed:
+                _apply_ps_annotations_to_pdf_page(pz, page_anns, is_translated_page=True)
+                tmp_pdf = translated_pdf.with_name(f".tmp_{translated_pdf.name}")
+                doc_z.save(str(tmp_pdf), garbage=4, deflate=True, use_objstms=1)
+                tmp_pdf.replace(translated_pdf)
+                return True
+        finally:
+            doc_o.close()
+            doc_z.close()
+    return False
+
+
 def _migrate_translated_pdf_page_links_if_needed(
     book_id: str,
     orig_pdf: Path,
@@ -4759,6 +5127,19 @@ def delete_book_translations(book_id: str, units: list[str], data_dir: Path) -> 
         import fitz
 
         page_nums = sorted(int(u[2:]) for u in clean_units if u.startswith("p-") and u[2:].isdigit())
+        if page_nums:
+            pg_set = set(page_nums)
+            with _ANNOT_LOCK:
+                all_anns_clean = _read_annotations_unlocked(data_dir, book_id)
+                anns_dirty = False
+                for a in all_anns_clean:
+                    if a.get("kind") == "page" and int(a.get("page") or 0) in pg_set:
+                        if "zh_rects" in a or "zh_text" in a:
+                            a.pop("zh_rects", None)
+                            a.pop("zh_text", None)
+                            anns_dirty = True
+                if anns_dirty:
+                    _write_annotations_unlocked(data_dir, book_id, all_anns_clean)
         if copy_path and copy_path.is_file() and orig_fp.is_file():
             with _get_render_lock(f"{book_id}:translated_copy"):
                 is_same_file = orig_fp.resolve() == copy_path.resolve()
@@ -4785,7 +5166,9 @@ def delete_book_translations(book_id: str, units: list[str], data_dir: Path) -> 
                                     doc.delete_page(pg_idx)
                                     doc.insert_pdf(orig_doc, from_page=pg_idx, to_page=pg_idx, start_at=pg_idx)
                                     if anns_by_page.get(pg):
-                                        _apply_ps_annotations_to_pdf_page(doc[pg_idx], anns_by_page[pg])
+                                        _apply_ps_annotations_to_pdf_page(
+                                            doc[pg_idx], anns_by_page[pg], is_translated_page=False
+                                        )
                             tmp_pdf = copy_path.with_name(f".tmp_{copy_path.name}")
                             doc.save(str(tmp_pdf), garbage=4, deflate=True, use_objstms=1)
                             tmp_pdf.replace(copy_path)
@@ -5785,6 +6168,7 @@ def generate_book_ai_translation(
                 page_entries=batch_entries,
                 bdir=bdir,
                 book_id=book_id,
+                model=chosen_model,
             )
 
             units: list[str] = list(copy_info["translated_units"])

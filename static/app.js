@@ -7646,6 +7646,9 @@
         }
         applyBookTranslatedView();
       }
+      if (state.activeBook && state.activeBook.id === bk.id) {
+        loadBookAnnotations(bk.id);
+      }
 
       showToast(`已删除 ${label} 翻译，已恢复原文`);
     } catch (err) {
@@ -7915,6 +7918,7 @@
       if (bookPageZhPaper) bookPageZhPaper.classList.add("hidden");
       scheduleRefreshVisibleBookImages(0);
       refreshVisibleInPlacePdfTextLayers();
+      refreshAllBookPageAnnotations();
     } else {
       // DjVu keeps existing text-view translation
       if (bookPagesStack) bookPagesStack.classList.toggle("hidden", showZh);
@@ -8070,6 +8074,9 @@
         if (isInPlacePdfBook(bk)) {
           bk._zhVer = (bk._zhVer || 0) + 1;
           liveBk._zhVer = (liveBk._zhVer || 0) + 1;
+          if (state.activeBook && state.activeBook.id === bk.id) {
+            loadBookAnnotations(bk.id);
+          }
         }
       }
       updateBookExportButton();
@@ -8692,12 +8699,25 @@
     positionBookFloatingBox(bookAnnotBar, captured.anchorRect, 206, 36, true);
   }
 
+  function getBookAnnotationDisplayRects(ann, useZh) {
+    if (!ann) return [];
+    const annVar = String(ann.variant || "orig").toLowerCase();
+    if (useZh) {
+      if (annVar === "zh") return Array.isArray(ann.rects) ? ann.rects : [];
+      return Array.isArray(ann.zh_rects) ? ann.zh_rects : [];
+    }
+    if (annVar === "zh") return [];
+    return Array.isArray(ann.rects) ? ann.rects : [];
+  }
+
   function renderBookPageAnnotationsLayer(slot) {
     if (!slot) return;
     const layer = slot.querySelector(".book-annot-layer");
     const pinLayer = slot.querySelector(".book-annot-pin-layer");
     if (!layer) return;
+    const bk = state.activeBook;
     const pg = parseInt(slot.dataset.page || "0", 10);
+    const useZh = Boolean(bk && isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pg));
     const items = (state.bookAnnotations || []).filter((a) => a.kind === "page" && a.page === pg);
     layer.innerHTML = "";
     if (pinLayer) pinLayer.innerHTML = "";
@@ -8708,7 +8728,7 @@
       const color = ann.color || "yellow";
       const hasNote = Boolean(ann.note && ann.note.trim());
       const isPulse = ann.id === bookAnnotPulseId;
-      const rects = Array.isArray(ann.rects) ? ann.rects : [];
+      const rects = getBookAnnotationDisplayRects(ann, useZh);
       rects.forEach((r) => {
         const [x0, y0, x1, y1] = r || [0, 0, 0, 0];
         if (x1 <= x0 || y1 <= y0) return;
@@ -8884,6 +8904,7 @@
     if (pending.kind === "page") {
       body.page = pending.page;
       body.rects = pending.rects;
+      body.variant = (isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pending.page)) ? "zh" : "orig";
     } else {
       body.chapter_idx = pending.chapter_idx;
       body.chapter_title = pending.chapter_title || "";
@@ -8995,9 +9016,21 @@
     if (!bk || !ann) return;
     if (ann.kind === "page") {
       pushBookJumpOrigin();
-      const firstR = Array.isArray(ann.rects) && ann.rects.length ? ann.rects[0] : null;
+      const pg = Number(ann.page || 1);
+      const isPgZh = Boolean(isInPlacePdfBook(bk) && isBookPageTranslated(bk, pg));
+      const annVar = String(ann.variant || "orig").toLowerCase();
+      if (isPgZh && annVar === "zh" && !state.bookShowTranslated) {
+        state.bookShowTranslated = true;
+        applyBookTranslatedView();
+      } else if (isPgZh && state.bookShowTranslated && annVar !== "zh" && !(Array.isArray(ann.zh_rects) && ann.zh_rects.length)) {
+        state.bookShowTranslated = false;
+        applyBookTranslatedView();
+      }
+      const useZh = Boolean(isPgZh && state.bookShowTranslated);
+      const dispRects = getBookAnnotationDisplayRects(ann, useZh);
+      const firstR = dispRects.length ? dispRects[0] : (Array.isArray(ann.rects) && ann.rects.length ? ann.rects[0] : null);
       const targetOff = firstR ? clamp(Number(firstR[1] || 0) - 0.22, 0, 0.92) : 0;
-      scrollToBookPage(Number(ann.page || 1), false, targetOff);
+      scrollToBookPage(pg, false, targetOff);
       pulseBookAnnotation(ann.id);
     } else if (ann.kind === "chapter") {
       const chIdx = Number(ann.chapter_idx || 0);
@@ -9594,6 +9627,9 @@
       const pData = await resp.json();
       state.bookPageTextCache.set(cacheKey, pData);
       if (state.activeBook && state.activeBook.id === bk.id) {
+        if (pData && pData.annotations_updated) {
+          await loadBookAnnotations(bk.id);
+        }
         const stillZh = Boolean(isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pg));
         if (stillZh === useZh) renderBookPageTextLayer(slot, pData);
       }
@@ -15208,9 +15244,12 @@
       if (!sr || sr.width < 10 || sr.height < 10) return;
       const nx = (e.clientX - sr.left) / sr.width;
       const ny = (e.clientY - sr.top) / sr.height;
+      const bk = state.activeBook;
+      const useZh = Boolean(bk && isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pg));
       const hit = (state.bookAnnotations || []).find((a) => {
-        if (a.kind !== "page" || a.page !== pg || !Array.isArray(a.rects)) return false;
-        return a.rects.some(([x0, y0, x1, y1]) => nx >= x0 - 0.004 && nx <= x1 + 0.004 && ny >= y0 - 0.004 && ny <= y1 + 0.004);
+        if (a.kind !== "page" || a.page !== pg) return false;
+        const dispRects = getBookAnnotationDisplayRects(a, useZh);
+        return dispRects.some(([x0, y0, x1, y1]) => nx >= x0 - 0.004 && nx <= x1 + 0.004 && ny >= y0 - 0.004 && ny <= y1 + 0.004);
       });
       if (hit) {
         const fakeRect = { left: e.clientX - 4, right: e.clientX + 4, top: e.clientY - 8, bottom: e.clientY + 8 };
