@@ -1034,7 +1034,7 @@ html, body {
   flex-direction: column;
   min-height: 0;
   position: relative;
-  padding: 4px 10px 6px;
+  padding: 0;
 }
 
 .episode-meta {
@@ -1043,7 +1043,7 @@ html, body {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 1px 2px 5px;
+  padding: 4px 10px 5px;
   border-bottom: 1px solid var(--border-subtle);
   margin-bottom: 4px;
   flex-shrink: 0;
@@ -1162,12 +1162,12 @@ html, body {
   flex-direction: column;
   position: relative;
   container-type: inline-size;
-  border-radius: 16px;
+  border-radius: 0;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
+  border: none;
   background: var(--reader-bg);
   color: var(--reader-ink);
-  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.32);
+  box-shadow: none;
 }
 /* macOS Terminal "Twilight" palette */
 .article-reader-stage.theme-dark {
@@ -4053,6 +4053,7 @@ mark.book-epub-hl.is-pulse {
   justify-content: space-between;
   min-height: 0;
   gap: 5px;
+  padding: 0 10px 6px;
 }
 
 /* Floating Fullscreen Toggle (top-right in Listen Mode; fades in on cursor move, fades out on idle) */
@@ -4122,7 +4123,10 @@ body.listen-fullscreen .transport-bar.fs-peek {
   pointer-events: auto;
 }
 body.listen-fullscreen .stage-main {
-  padding: 12px 18px;
+  padding: 0;
+}
+body.listen-fullscreen .prosody-stage {
+  padding: 10px 14px;
 }
 body.listen-fullscreen .lines-container {
   max-width: none;
@@ -5848,7 +5852,7 @@ body.listen-fullscreen .stage-fs-btn {
   .topbar { padding: 10px 14px; }
   .brand-sub { display: none; }
   .npr-sidebar { position: fixed; top: 56px; bottom: 0; left: 0; box-shadow: 16px 0 50px rgba(0, 0, 0, 0.6); }
-  .stage-main { padding: 10px 10px; }
+  .stage-main { padding: 0; }
   .tuning-bar { border-radius: 16px; gap: 10px; }
   .transport-controls { grid-template-columns: 1fr; justify-items: center; }
   .transport-left, .transport-right { justify-content: center; }
