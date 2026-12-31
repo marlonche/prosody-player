@@ -2660,6 +2660,14 @@ body.sidebar-pinned #articleReaderStage #readerLookupPane:not(.is-collapsed) {
 .book-reader-stage:fullscreen .reader-toolbar {
   display: none !important;
 }
+.book-reader-stage.is-fullscreen .book-reader-scroll,
+.book-reader-stage:fullscreen .book-reader-scroll {
+  padding: 2px 4px 24px;
+}
+.book-reader-stage.is-fullscreen .article-reader-paper,
+.book-reader-stage:fullscreen .article-reader-paper {
+  max-width: min(100%, 1080px);
+}
 .book-reader-stage.is-fullscreen .book-info-pane,
 .book-reader-stage:fullscreen .book-info-pane {
   top: 8px;
@@ -2752,6 +2760,7 @@ body.book-fullscreen .npr-sidebar {
 }
 .book-reader-stage .book-reader-scroll {
   padding: 4px 6px 36px;
+  overflow: auto;
 }
 .book-reader-stage .book-info-pane,
 .book-reader-stage .reader-lookup-pane {
@@ -2952,16 +2961,18 @@ body.book-fullscreen .npr-sidebar {
 }
 
 .book-pages-stack {
-  width: 100%;
+  min-width: 100%;
+  width: max-content;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding-bottom: 24px;
 }
 .book-page-slot {
   position: relative;
-  width: min(100%, var(--book-page-width, 780px));
+  width: var(--book-page-width, 780px);
+  margin-inline: auto;
   background: #ffffff;
   border-radius: 3px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);

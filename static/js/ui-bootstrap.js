@@ -509,7 +509,7 @@ function applySettings(cfg) {
     state.selectedBookId = cfg.selectedBookId.trim();
   }
 
-  if (Number.isFinite(cfg.bookZoom) && cfg.bookZoom >= 60 && cfg.bookZoom <= 220) {
+  if (Number.isFinite(cfg.bookZoom) && cfg.bookZoom >= 50 && cfg.bookZoom <= 400) {
     state.bookZoom = Math.round(cfg.bookZoom);
   }
 
@@ -874,20 +874,12 @@ if (bookPageInput) {
 }
 if (bookZoomOutBtn) {
   bookZoomOutBtn.addEventListener("click", () => {
-    state.bookFitWidth = false;
-    state.bookInfoManualOverride = null;
-    state.bookZoom = clamp(state.bookZoom - 15, 60, 205);
-    applyBookZoom();
-    saveSettings();
+    stepBookZoom(-15);
   });
 }
 if (bookZoomInBtn) {
   bookZoomInBtn.addEventListener("click", () => {
-    state.bookFitWidth = false;
-    state.bookInfoManualOverride = null;
-    state.bookZoom = clamp(state.bookZoom + 15, 60, 205);
-    applyBookZoom();
-    saveSettings();
+    stepBookZoom(15);
   });
 }
 if (bookZoomResetBtn) {
@@ -895,16 +887,16 @@ if (bookZoomResetBtn) {
     state.bookFitWidth = false;
     state.bookInfoManualOverride = null;
     state.bookZoom = 100;
-    applyBookZoom();
-    saveSettings();
+    applyBookZoom({ centerHorizontal: true, preserveVertical: true });
+    if (!state.bookFullscreen) saveSettings();
   });
 }
 if (bookFitWidthBtn) {
   bookFitWidthBtn.addEventListener("click", () => {
     state.bookFitWidth = !state.bookFitWidth;
     state.bookInfoManualOverride = null;
-    applyBookZoom();
-    saveSettings();
+    applyBookZoom({ preserveVertical: true });
+    if (!state.bookFullscreen) saveSettings();
   });
 }
 if (bookFullscreenBtn) {
@@ -928,6 +920,7 @@ document.addEventListener("fullscreenchange", () => {
   if (!bookReaderStage) return;
   if (document.fullscreenElement !== bookReaderStage && state.bookFullscreen) {
     state.bookFullscreen = false;
+    restorePreFullscreenBookZoom();
     syncBookFullscreenUi();
   } else if (document.fullscreenElement === bookReaderStage) {
     state.bookFullscreen = true;
@@ -962,6 +955,37 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     openBookSearch();
     return;
+  }
+  const inBookPageView = Boolean(
+    state.activeBook &&
+    !isChapterBook(state.activeBook) &&
+    bookReaderStage &&
+    !bookReaderStage.classList.contains("hidden")
+  );
+  if (inBookPageView && (e.metaKey || e.ctrlKey) && !e.altKey) {
+    if (e.key === "+" || e.key === "=" || e.code === "Equal" || e.code === "NumpadAdd") {
+      e.preventDefault();
+      stepBookZoom(15);
+      return;
+    }
+    if (e.key === "-" || e.key === "_" || e.code === "Minus" || e.code === "NumpadSubtract") {
+      e.preventDefault();
+      stepBookZoom(-15);
+      return;
+    }
+    if (e.key === "0" || e.code === "Digit0" || e.code === "Numpad0") {
+      e.preventDefault();
+      if (state.bookFullscreen) {
+        state.bookFitWidth = true;
+        applyBookZoom({ preserveVertical: true });
+      } else {
+        state.bookFitWidth = false;
+        state.bookZoom = 100;
+        applyBookZoom({ centerHorizontal: true, preserveVertical: true });
+        saveSettings();
+      }
+      return;
+    }
   }
   if (e.key === "Escape") {
     if (readerSearchBar && !readerSearchBar.classList.contains("hidden")) {
