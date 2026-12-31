@@ -861,6 +861,9 @@ if (bookEpubNextChBtn) {
   bookEpubNextChBtn.addEventListener("click", () => openBookEpubChapter(state.bookCurrentChapter + 1));
 }
 if (bookPageInput) {
+  bookPageInput.addEventListener("blur", () => {
+    if (state.bookFullscreen) scheduleBookFsToolbarHide(260);
+  });
   bookPageInput.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     const val = parseInt(bookPageInput.value || "1", 10);
@@ -909,6 +912,30 @@ if (bookFullscreenBtn) {
 if (bookFsExitBtn) {
   bookFsExitBtn.addEventListener("click", () => {
     setBookFullscreen(false);
+  });
+}
+if (bookReaderStage) {
+  const bookToolbarEl = bookReaderStage.querySelector(".reader-toolbar");
+  if (bookToolbarEl) {
+    bookToolbarEl.addEventListener("mouseenter", () => {
+      if (state.bookFullscreen) setBookFsToolbarVisible(true);
+    });
+    bookToolbarEl.addEventListener("mouseleave", () => {
+      if (state.bookFullscreen) scheduleBookFsToolbarHide(240);
+    });
+  }
+  document.addEventListener("mousemove", (e) => {
+    if (!state.bookFullscreen || bookReaderStage.classList.contains("hidden")) return;
+    if (e.clientY <= 36) {
+      setBookFsToolbarVisible(true);
+    } else if (e.clientY > 44 && !(bookToolbarEl && bookToolbarEl.contains(e.target))) {
+      if (bookReaderStage.classList.contains("fs-toolbar-visible")) {
+        scheduleBookFsToolbarHide(240);
+      }
+    }
+  }, { passive: true });
+  document.addEventListener("mouseleave", () => {
+    if (state.bookFullscreen) scheduleBookFsToolbarHide(180);
   });
 }
 if (bookInfoToggleBtn) {

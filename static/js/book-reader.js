@@ -420,6 +420,24 @@ let bookFsAnchorUntil = 0;
 let bookFsRefitTimers = [];
 let bookZoomScrollGuarding = false;
 let bookZoomScrollGuardRaf = 0;
+let bookFsToolbarHideTimer = null;
+
+function setBookFsToolbarVisible(visible) {
+  clearTimeout(bookFsToolbarHideTimer);
+  if (!bookReaderStage) return;
+  const show = Boolean(visible && state.bookFullscreen);
+  bookReaderStage.classList.toggle("fs-toolbar-visible", show);
+}
+
+function scheduleBookFsToolbarHide(delayMs = 240) {
+  clearTimeout(bookFsToolbarHideTimer);
+  if (!state.bookFullscreen) return;
+  bookFsToolbarHideTimer = setTimeout(() => {
+    if (!state.bookFullscreen) return;
+    if (bookPageInput && document.activeElement === bookPageInput) return;
+    if (bookReaderStage) bookReaderStage.classList.remove("fs-toolbar-visible");
+  }, delayMs);
+}
 
 function clearBookFsTransitionState() {
   bookFsAnchor = null;
@@ -483,6 +501,10 @@ function syncBookFullscreenUi() {
   state.bookFullscreen = active;
   if (bookReaderStage) {
     bookReaderStage.classList.toggle("is-fullscreen", active);
+    if (!active) {
+      clearTimeout(bookFsToolbarHideTimer);
+      bookReaderStage.classList.remove("fs-toolbar-visible");
+    }
   }
   document.body.classList.toggle("book-fullscreen", active);
   if (bookFsExitBtn) {

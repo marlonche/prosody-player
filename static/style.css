@@ -2655,7 +2655,27 @@ body.sidebar-pinned #articleReaderStage #readerLookupPane:not(.is-collapsed) {
 }
 .book-reader-stage.is-fullscreen .reader-toolbar,
 .book-reader-stage:fullscreen .reader-toolbar {
-  display: none !important;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 250;
+  transform: translateY(-100%);
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.36);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+}
+.book-reader-stage.is-fullscreen.fs-toolbar-visible .reader-toolbar,
+.book-reader-stage:fullscreen.fs-toolbar-visible .reader-toolbar {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+.book-reader-stage.is-fullscreen.fs-toolbar-visible .book-fs-exit-btn,
+.book-reader-stage:fullscreen.fs-toolbar-visible .book-fs-exit-btn {
+  opacity: 0;
+  pointer-events: none;
 }
 .book-reader-stage.is-fullscreen .book-reader-scroll,
 .book-reader-stage:fullscreen .book-reader-scroll {
