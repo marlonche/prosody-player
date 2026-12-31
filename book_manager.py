@@ -893,7 +893,7 @@ def _extract_pdf_page_text(file_path: Path, page_num: int) -> dict:
             "lines": lines,
             "words": words,
             "links": links,
-            "links_v": 5,
+            "links_v": 6,
             "plain_text": "\n\n".join(plain_blocks).strip(),
         }
     finally:
@@ -2961,7 +2961,7 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
     if out_json.exists():
         try:
             cached_d = json.loads(out_json.read_text(encoding="utf-8"))
-            if cs != "pdf" or cached_d.get("links_v") == 5:
+            if cs != "pdf" or cached_d.get("links_v") == 6:
                 page_data = cached_d
         except Exception:
             page_data = None
@@ -2971,14 +2971,14 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
             if out_json.exists():
                 try:
                     cached_d = json.loads(out_json.read_text(encoding="utf-8"))
-                    if cs != "pdf" or cached_d.get("links_v") == 5:
+                    if cs != "pdf" or cached_d.get("links_v") == 6:
                         page_data = cached_d
                 except Exception:
                     page_data = None
             if page_data is None:
                 if use_zh and cs == "pdf":
                     orig_fp = _resolve_content_file(book, data_dir)
-                    _migrate_translated_pdf_page_links_if_needed(book_id, orig_fp, fp, page_num)
+                    _migrate_translated_pdf_page_links_if_needed(book_id, orig_fp, fp, page_num, force_realign=True)
                 page_data = _extract_djvu_page_text(fp, page_num) if cs == "djvu" else _extract_pdf_page_text(fp, page_num)
                 out_json.parent.mkdir(parents=True, exist_ok=True)
                 tmp = out_json.with_suffix(".tmp")
@@ -4445,7 +4445,7 @@ def _write_pdf_translated_pages_batch(
                                 pass
 
 
-def _build_relocated_link_dict(orig_link: dict, rect) -> dict | None:
+def _build_relocated_link_dict(orig_link: dict, rect, doc=None) -> dict | None:
     import fitz
 
     if orig_link.get("uri"):
@@ -4455,8 +4455,20 @@ def _build_relocated_link_dict(orig_link: dict, rect) -> dict | None:
             "uri": str(orig_link["uri"]),
         }
     pg = orig_link.get("page")
+    to_pt = orig_link.get("to")
+    zoom = float(orig_link.get("zoom") or 0.0)
+    if (not isinstance(pg, int) or pg < 0) and doc is not None:
+        try:
+            resolved = doc.resolve_link(orig_link)
+            if isinstance(resolved, dict) and isinstance(resolved.get("page"), int) and resolved["page"] >= 0:
+                pg = int(resolved["page"])
+                if resolved.get("to") is not None:
+                    to_pt = resolved["to"]
+                if resolved.get("zoom") is not None:
+                    zoom = float(resolved["zoom"] or 0.0)
+        except Exception:
+            pass
     if isinstance(pg, int) and pg >= 0:
-        to_pt = orig_link.get("to")
         if not isinstance(to_pt, fitz.Point):
             to_pt = fitz.Point(0, 0)
         return {
@@ -4464,7 +4476,7 @@ def _build_relocated_link_dict(orig_link: dict, rect) -> dict | None:
             "from": fitz.Rect(rect),
             "page": int(pg),
             "to": to_pt,
-            "zoom": float(orig_link.get("zoom") or 0.0),
+            "zoom": zoom,
         }
     named = orig_link.get("nameddest") or orig_link.get("name")
     if named:
@@ -4641,6 +4653,22 @@ def _relocate_pdf_page_links(
 
     used_rects: list[fitz.Rect] = []
     inserted = 0
+    zrect = zh_page.rect
+    zpw = max(1.0, float(zrect.width))
+    zph = max(1.0, float(zrect.height))
+    zdoc = getattr(zh_page, "parent", None)
+
+    def _merge_same_line_fitz_rects(frects: list) -> list:
+        if len(frects) <= 1:
+            return frects
+        merged = [fitz.Rect(frects[0])]
+        for r in frects[1:]:
+            last = merged[-1]
+            if abs(r.y0 - last.y0) <= 4.5 and abs(r.y1 - last.y1) <= 4.5 and r.x0 >= last.x0 - 2.0 and (r.x0 - last.x1) <= 24.0:
+                merged[-1] = fitz.Rect(min(last.x0, r.x0), min(last.y0, r.y0), max(last.x1, r.x1), max(last.y1, r.y1))
+            else:
+                merged.append(fitz.Rect(r))
+        return merged
 
     for g in groups:
         orig_link = g["link"]
@@ -4648,7 +4676,7 @@ def _relocate_pdf_page_links(
         # Link outside all translated blocks: keep at exact original coordinates
         if block_bboxes is not None and bidx < 0:
             for r in g["rects"]:
-                nl = _build_relocated_link_dict(orig_link, r)
+                nl = _build_relocated_link_dict(orig_link, r, doc=zdoc)
                 if nl:
                     try:
                         zh_page.insert_link(nl)
@@ -4671,32 +4699,51 @@ def _relocate_pdf_page_links(
         max_dy = 150.0 if clip_rect is None else 9999.0
         picked_cluster: list | None = None
 
+        # Primary: character-stream matching (handles mixed CJK/Latin, LaTeX diacritics like B¨ack, and line wraps!)
+        stream_clip = clip_rect if clip_rect is not None else fitz.Rect(zrect.x0, max(zrect.y0, oy - 130), zrect.x1, min(zrect.y1, oy + 130))
         for cand in cands:
-            try:
-                hits = zh_page.search_for(cand, clip=clip_rect) if clip_rect is not None else zh_page.search_for(cand)
-            except Exception:
-                hits = []
-            if not hits:
+            norm_rects = _find_text_rects_in_pdf_page(zh_page, cand, clip_rect=stream_clip)
+            if not norm_rects:
                 continue
-            clusters = _group_wrapped_search_hits(hits, cand)
-            best_c = None
-            best_dy = max_dy
-            for cl in clusters:
-                r0 = cl[0]
-                if any(abs(r0.x0 - u.x0) < 2.0 and abs(r0.y0 - u.y0) < 2.0 for u in used_rects):
-                    continue
-                dy = abs(float(r0.y0) - oy)
-                if dy <= best_dy:
-                    best_dy = dy
-                    best_c = cl
-            if best_c is not None:
-                picked_cluster = best_c
+            frects = _merge_same_line_fitz_rects([
+                fitz.Rect(zrect.x0 + r[0] * zpw, zrect.y0 + r[1] * zph, zrect.x0 + r[2] * zpw, zrect.y0 + r[3] * zph)
+                for r in norm_rects
+            ])
+            r0 = frects[0]
+            if any(abs(r0.x0 - u.x0) < 2.0 and abs(r0.y0 - u.y0) < 2.0 for u in used_rects):
+                continue
+            if abs(float(r0.y0) - oy) <= max_dy:
+                picked_cluster = frects
                 break
+
+        # Fallback: PyMuPDF search_for (e.g. multiple identical short tokens like "6.1" in the same block)
+        if picked_cluster is None:
+            for cand in cands:
+                try:
+                    hits = zh_page.search_for(cand, clip=clip_rect) if clip_rect is not None else zh_page.search_for(cand)
+                except Exception:
+                    hits = []
+                if not hits:
+                    continue
+                clusters = _group_wrapped_search_hits(hits, cand)
+                best_c = None
+                best_dy = max_dy
+                for cl in clusters:
+                    r0 = cl[0]
+                    if any(abs(r0.x0 - u.x0) < 2.0 and abs(r0.y0 - u.y0) < 2.0 for u in used_rects):
+                        continue
+                    dy = abs(float(r0.y0) - oy)
+                    if dy <= best_dy:
+                        best_dy = dy
+                        best_c = cl
+                if best_c is not None:
+                    picked_cluster = best_c
+                    break
 
         if picked_cluster:
             for r in picked_cluster:
                 used_rects.append(r)
-                nl = _build_relocated_link_dict(orig_link, r)
+                nl = _build_relocated_link_dict(orig_link, r, doc=zdoc)
                 if nl:
                     try:
                         zh_page.insert_link(nl)
@@ -5042,8 +5089,9 @@ def _migrate_translated_pdf_page_links_if_needed(
     orig_pdf: Path,
     translated_pdf: Path,
     page_num: int,
+    force_realign: bool = False,
 ) -> None:
-    """One-time migration: restore & relocate links on already-translated PDF pages whose links were stripped by redaction."""
+    """One-time migration: restore & relocate links on already-translated PDF pages with full citation rects."""
     if not orig_pdf.is_file() or not translated_pdf.is_file():
         return
     try:
@@ -5066,14 +5114,21 @@ def _migrate_translated_pdf_page_links_if_needed(
                 return
             po = doc_o[pg_idx]
             pz = doc_z[pg_idx]
-            if pz.get_links():
+            existing_links = list(pz.get_links())
+            if existing_links and not force_realign:
                 return
             orig_links = list(po.get_links())
             if not orig_links:
                 return
+            if existing_links and force_realign:
+                for old_l in existing_links:
+                    try:
+                        pz.delete_link(old_l)
+                    except Exception:
+                        pass
             orig_words = po.get_text("words", sort=True) or []
             added = _relocate_pdf_page_links(orig_links, orig_words, pz)
-            if added > 0:
+            if added > 0 or existing_links:
                 tmp_pdf = translated_pdf.with_name(f".tmp_{translated_pdf.name}")
                 doc_z.save(str(tmp_pdf), garbage=4, deflate=True, use_objstms=1)
                 tmp_pdf.replace(translated_pdf)

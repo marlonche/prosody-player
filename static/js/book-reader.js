@@ -1178,6 +1178,8 @@ async function requestBookAiTranslation(force = false) {
               syncBookTranslateButton();
               if (isInPlacePdfBook(bk) && state.bookShowTranslated) {
                 scheduleRefreshVisibleBookImages(0);
+                refreshVisibleInPlacePdfTextLayers();
+                refreshAllBookPageAnnotations();
               }
             }
             if (range && range[0] !== range[1]) {
@@ -1411,15 +1413,19 @@ function loadBookPageImage(slot, seamlessSwap = false) {
   if (!img) return;
 
   const applyLoaded = (w, h) => {
+    if (slot.dataset.imgKey !== key) return;
     if (ph) ph.classList.add("hidden");
     if (w > 0 && h > 0) {
       slot.style.aspectRatio = `${w} / ${h}`;
-      const txtKey = useZh ? `${bk.id}:${pg}:zh` : `${bk.id}:${pg}`;
+      const liveBk = state.activeBook;
+      if (!liveBk || liveBk.id !== bk.id) return;
+      const curUseZh = Boolean(isInPlacePdfBook(liveBk) && state.bookShowTranslated && isBookPageTranslated(liveBk, pg));
+      const txtKey = curUseZh ? `${liveBk.id}:${pg}:zh` : `${liveBk.id}:${pg}`;
       const cachedTxt = state.bookPageTextCache.get(txtKey);
       if (cachedTxt) {
         renderBookPageTextLayer(slot, cachedTxt);
-      } else if (useZh) {
-        ensureBookPageTextVariant(slot, true);
+      } else {
+        ensureBookPageTextVariant(slot, curUseZh);
       }
     }
   };
@@ -1428,6 +1434,10 @@ function loadBookPageImage(slot, seamlessSwap = false) {
     const pre = new Image();
     pre.onload = () => {
       if (slot.dataset.imgKey !== key) return;
+      // Clear any previous img.onload handler from earlier orig/zh loads so changing img.src
+      // cannot re-trigger a stale closure and overwrite the text/link layer!
+      img.onload = null;
+      img.onerror = null;
       img.src = url;
       applyLoaded(pre.naturalWidth, pre.naturalHeight);
     };
@@ -2659,8 +2669,9 @@ async function ensureBookPageTextVariant(slot, useZh) {
     return;
   }
   try {
-    const qs = useZh ? "?variant=zh" : "";
-    const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/page/${pg}/text${qs}`);
+    const zhVer = useZh ? (bk._zhVer || 0) : 0;
+    const qs = useZh ? `?variant=zh&v=${zhVer}` : "";
+    const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/page/${pg}/text${qs}`, { cache: "no-store" });
     if (!resp.ok) return;
     const pData = await resp.json();
     state.bookPageTextCache.set(cacheKey, pData);
@@ -2722,12 +2733,13 @@ async function hydrateBookPageSlot(slot) {
   }
 
   try {
-    const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/page/${pg}/text`);
+    const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/page/${pg}/text`, { cache: "no-store" });
     if (!resp.ok) return;
     const pData = await resp.json();
     state.bookPageTextCache.set(cacheKey, pData);
     if (state.activeBook && state.activeBook.id === bk.id) {
-      if (useZh) {
+      const nowZh = Boolean(isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pg));
+      if (nowZh) {
         ensureBookPageTextVariant(slot, true);
       } else {
         renderBookPageTextLayer(slot, pData);
