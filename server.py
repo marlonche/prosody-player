@@ -73,6 +73,7 @@ from book_manager import (
     create_book_annotation,
     delete_book,
     delete_book_annotation,
+    delete_book_translations,
     detect_book_ext,
     generate_book_ai_summary,
     generate_book_ai_translation,
@@ -2943,6 +2944,26 @@ async def handle_book_ai_translation(request: web.Request) -> web.Response:
     return web.json_response({"cached": False, "job_id": job_id, "book_id": book_id, "unit_key": unit_key})
 
 
+async def handle_delete_book_translations(request: web.Request) -> web.Response:
+    book_id = (request.match_info.get("book_id") or "").strip()
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="Expected JSON body")
+    units = payload.get("units") if isinstance(payload, dict) else None
+    if not isinstance(units, list) or not units:
+        return web.json_response({"error": "缺少要删除的页码或章节列表"}, status=400)
+    try:
+        result = await asyncio.to_thread(delete_book_translations, book_id, units, DATA_DIR)
+    except FileNotFoundError as exc:
+        return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        return web.json_response({"error": f"删除翻译失败：{exc}"}, status=500)
+    return web.json_response(result)
+
+
 async def handle_export_translated_book(request: web.Request) -> web.StreamResponse:
     book_id = (request.match_info.get("book_id") or "").strip()
     try:
@@ -3082,6 +3103,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/books/{book_id}/asset/{asset_path:.+}", handle_get_book_asset)
     app.router.add_post("/api/books/{book_id}/ai/summary", handle_book_ai_summary)
     app.router.add_post("/api/books/{book_id}/ai/translate", handle_book_ai_translation)
+    app.router.add_post("/api/books/{book_id}/translations/delete", handle_delete_book_translations)
     app.router.add_get("/api/books/{book_id}/export-translated", handle_export_translated_book)
     app.router.add_get("/api/ai/models", handle_list_ai_models)
     app.router.add_post("/api/ai/explain", handle_ai_explain)

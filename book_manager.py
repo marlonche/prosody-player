@@ -893,7 +893,7 @@ def _extract_pdf_page_text(file_path: Path, page_num: int) -> dict:
             "lines": lines,
             "words": words,
             "links": links,
-            "links_v": 4,
+            "links_v": 5,
             "plain_text": "\n\n".join(plain_blocks).strip(),
         }
     finally:
@@ -2944,7 +2944,7 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
     if out_json.exists():
         try:
             cached_d = json.loads(out_json.read_text(encoding="utf-8"))
-            if cs != "pdf" or cached_d.get("links_v") == 4:
+            if cs != "pdf" or cached_d.get("links_v") == 5:
                 page_data = cached_d
         except Exception:
             page_data = None
@@ -2954,11 +2954,14 @@ def get_book_page_text(book_id: str, page_num: int, data_dir: Path, variant: str
             if out_json.exists():
                 try:
                     cached_d = json.loads(out_json.read_text(encoding="utf-8"))
-                    if cs != "pdf" or cached_d.get("links_v") == 4:
+                    if cs != "pdf" or cached_d.get("links_v") == 5:
                         page_data = cached_d
                 except Exception:
                     page_data = None
             if page_data is None:
+                if use_zh and cs == "pdf":
+                    orig_fp = _resolve_content_file(book, data_dir)
+                    _migrate_translated_pdf_page_links_if_needed(book_id, orig_fp, fp, page_num)
                 page_data = _extract_djvu_page_text(fp, page_num) if cs == "djvu" else _extract_pdf_page_text(fp, page_num)
                 out_json.parent.mkdir(parents=True, exist_ok=True)
                 tmp = out_json.with_suffix(".tmp")
@@ -4297,6 +4300,8 @@ def _write_pdf_translated_pages_batch(
                         doc.insert_pdf(orig_doc, from_page=pg_idx, to_page=pg_idx, start_at=pg_idx)
 
                     page = doc[pg_idx]
+                    orig_links = list(page.get_links())
+                    orig_words = page.get_text("words", sort=True) or []
                     active_pairs: list[tuple[dict, str]] = []
                     for blk in blocks:
                         zh = (translated_map.get(blk["id"]) or "").strip()
@@ -4352,6 +4357,15 @@ def _write_pdf_translated_pages_batch(
                                 fallback_css = f"* {{ font-family: serif; font-size: {fs:.2f}pt; line-height: {lh:.2f}; color: #111111; margin: 0; padding: 0; }}"
                                 page.insert_htmlbox(trect, f"<p>{html_lib.escape(zh)}</p>", css=fallback_css)
 
+                        if orig_links:
+                            _relocate_pdf_page_links(
+                                orig_links=orig_links,
+                                orig_words=orig_words,
+                                zh_page=page,
+                                block_bboxes=[fitz.Rect(blk["bbox"]) for blk, _ in active_pairs],
+                                target_bboxes=[fitz.Rect(blk["target_bbox"]) for blk, _ in active_pairs],
+                            )
+
                     # Re-apply any ProsodyStage highlights/notes on this page so translation never erases them
                     if anns_by_page.get(page_num):
                         _apply_ps_annotations_to_pdf_page(page, anns_by_page[page_num])
@@ -4391,6 +4405,455 @@ def _write_pdf_translated_pages_batch(
                                 orig_txt.unlink()
                             except Exception:
                                 pass
+
+
+def _build_relocated_link_dict(orig_link: dict, rect) -> dict | None:
+    import fitz
+
+    if orig_link.get("uri"):
+        return {
+            "kind": fitz.LINK_URI,
+            "from": fitz.Rect(rect),
+            "uri": str(orig_link["uri"]),
+        }
+    pg = orig_link.get("page")
+    if isinstance(pg, int) and pg >= 0:
+        to_pt = orig_link.get("to")
+        if not isinstance(to_pt, fitz.Point):
+            to_pt = fitz.Point(0, 0)
+        return {
+            "kind": fitz.LINK_GOTO,
+            "from": fitz.Rect(rect),
+            "page": int(pg),
+            "to": to_pt,
+            "zoom": float(orig_link.get("zoom") or 0.0),
+        }
+    named = orig_link.get("nameddest") or orig_link.get("name")
+    if named:
+        return {
+            "kind": fitz.LINK_NAMED,
+            "from": fitz.Rect(rect),
+            "name": str(named),
+        }
+    return None
+
+
+def _relocate_pdf_page_links(
+    orig_links: list[dict],
+    orig_words: list,
+    zh_page,
+    block_bboxes: list | None = None,
+    target_bboxes: list | None = None,
+) -> int:
+    """Relocate original PDF link annotations (citations, cross-refs, URLs) to their new positions on a translated page."""
+    import fitz
+
+    if not orig_links:
+        return 0
+
+    def _target_key(l: dict) -> tuple:
+        return (
+            l.get("kind"),
+            l.get("page"),
+            str(l.get("nameddest") or l.get("name") or ""),
+            str(l.get("uri") or ""),
+        )
+
+    def _extract_anchor_text(r: fitz.Rect) -> str:
+        parts: list[str] = []
+        for w in orig_words:
+            if len(w) < 5:
+                continue
+            wx0, wy0, wx1, wy1 = float(w[0]), float(w[1]), float(w[2]), float(w[3])
+            mx, my = (wx0 + wx1) * 0.5, (wy0 + wy1) * 0.5
+            if r.x0 - 1.5 <= mx <= r.x1 + 1.5 and r.y0 - 1.0 <= my <= r.y1 + 1.0:
+                wt = str(w[4] or "").strip()
+                if wt:
+                    parts.append(wt)
+        return " ".join(parts).strip()
+
+    def _find_block_idx(r: fitz.Rect) -> int:
+        if not block_bboxes:
+            return -1
+        cx, cy = (r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5
+        best_i = -1
+        best_area = 0.0
+        for idx, bb in enumerate(block_bboxes):
+            if bb.x0 - 3 <= cx <= bb.x1 + 3 and bb.y0 - 3 <= cy <= bb.y1 + 3:
+                return idx
+            inter = bb & r
+            area = max(0.0, inter.width) * max(0.0, inter.height)
+            if area > best_area:
+                best_area = area
+                best_i = idx
+        return best_i if best_area > 0.5 else -1
+
+    # Group consecutive links sharing the exact same destination (e.g. LaTeX hyperref "[Wang et al.," + "2022]")
+    groups: list[dict] = []
+    for l in orig_links:
+        rf = l.get("from")
+        if not rf:
+            continue
+        r = fitz.Rect(rf)
+        if r.width <= 0.5 or r.height <= 0.5:
+            continue
+        k = _target_key(l)
+        txt = _extract_anchor_text(r)
+        bidx = _find_block_idx(r)
+        if (
+            groups
+            and groups[-1]["key"] == k
+            and groups[-1]["block_idx"] == bidx
+            and abs(r.y0 - groups[-1]["last_r"].y0) < 22.0
+        ):
+            if txt:
+                groups[-1]["texts"].append(txt)
+            groups[-1]["rects"].append(r)
+            groups[-1]["last_r"] = r
+        else:
+            groups.append({
+                "key": k,
+                "link": l,
+                "texts": [txt] if txt else [],
+                "rects": [r],
+                "first_r": r,
+                "last_r": r,
+                "block_idx": bidx,
+            })
+
+    def _build_candidates(raw_text: str, uri_str: str) -> list[str]:
+        cands: list[str] = []
+
+        def _add(s: str):
+            s = re.sub(r"\s+", " ", (s or "").strip())
+            if s and s not in cands:
+                cands.append(s)
+
+        clean = re.sub(r"^[\[\(\{,;:\.\s]+|[\]\)\},;:\.\s]+$", "", raw_text or "")
+        if clean:
+            _add(clean)
+            if "[" in clean and "]" not in clean:
+                _add(clean + "]")
+            if "(" in clean and ")" not in clean:
+                _add(clean + ")")
+            # Common LLM punctuation & Chinese citation variants (et al. -> 等. / 等人 / 等, and -> 和 / 与)
+            base_variants = list(cands)
+            for bv in base_variants:
+                if re.search(r"\bet\s+al\.?", bv, flags=re.IGNORECASE):
+                    for rep in ("等.", "等人", "等"):
+                        _add(re.sub(r"\bet\s+al\.?", rep, bv, flags=re.IGNORECASE))
+                        _add(re.sub(r"\bet\s+al\.?\s*,\s*", f"{rep}，", bv, flags=re.IGNORECASE))
+                        _add(re.sub(r"\bet\s+al\.?\s*,\s*", f"{rep}, ", bv, flags=re.IGNORECASE))
+                if re.search(r"\band\b", bv):
+                    for rep in ("和", "与", "&"):
+                        _add(re.sub(r"\band\b", rep, bv))
+                if ", " in bv:
+                    _add(bv.replace(", ", "，"))
+                alt_yr = re.sub(r"\s*[\[\(](\d{4}[a-z]?)[\]\)]?", r", \1", bv)
+                _add(alt_yr)
+                alt_yr2 = re.sub(r"\s*[\[\(](\d{4}[a-z]?)[\]\)]?", r" [\1]", bv)
+                _add(alt_yr2)
+            # Author-only fallback if year was split/reformatted
+            auth_only = re.sub(r"\s*[\[\(,]?\s*\d{4}[a-z]?[\]\)]?$", "", clean).strip().rstrip(".,;:")
+            if len(auth_only) >= 5:
+                _add(auth_only)
+                if re.search(r"\bet\s+al\.?", auth_only, flags=re.IGNORECASE):
+                    for rep in ("等.", "等人", "等"):
+                        _add(re.sub(r"\bet\s+al\.?", rep, auth_only, flags=re.IGNORECASE))
+        if uri_str:
+            _add(uri_str)
+            _add(re.sub(r"^https?://", "", uri_str).rstrip("/"))
+        return cands
+
+    def _group_wrapped_search_hits(hits: list, cand: str) -> list[list]:
+        """Group consecutive search_for rects that belong to a single line-wrapped match."""
+        if not hits:
+            return []
+        grouped: list[list] = []
+        i = 0
+        n = len(hits)
+        while i < n:
+            cur = [hits[i]]
+            if len(cand) >= 4:
+                cur_txt = re.sub(r"\s+", "", zh_page.get_textbox(hits[i]) or "")
+                cand_compact = re.sub(r"\s+", "", cand)
+                while i + 1 < n and len(cur_txt) < max(3, int(len(cand_compact) * 0.82)):
+                    nxt = hits[i + 1]
+                    last = cur[-1]
+                    same_line = abs(nxt.y0 - last.y0) <= 3.5 and -2.0 <= (nxt.x0 - last.x1) <= 14.0
+                    next_line = 3.0 < (nxt.y0 - last.y0) < 24.0 and nxt.x0 < last.x0
+                    if same_line:
+                        i += 1
+                        cur[-1] = fitz.Rect(
+                            min(last.x0, nxt.x0),
+                            min(last.y0, nxt.y0),
+                            max(last.x1, nxt.x1),
+                            max(last.y1, nxt.y1),
+                        )
+                        cur_txt += re.sub(r"\s+", "", zh_page.get_textbox(nxt) or "")
+                    elif next_line:
+                        i += 1
+                        cur.append(nxt)
+                        cur_txt += re.sub(r"\s+", "", zh_page.get_textbox(nxt) or "")
+                    else:
+                        break
+            grouped.append(cur)
+            i += 1
+        return grouped
+
+    used_rects: list[fitz.Rect] = []
+    inserted = 0
+
+    for g in groups:
+        orig_link = g["link"]
+        bidx = g["block_idx"]
+        # Link outside all translated blocks: keep at exact original coordinates
+        if block_bboxes is not None and bidx < 0:
+            for r in g["rects"]:
+                nl = _build_relocated_link_dict(orig_link, r)
+                if nl:
+                    try:
+                        zh_page.insert_link(nl)
+                        inserted += 1
+                    except Exception:
+                        pass
+            continue
+
+        clip_rect = None
+        if target_bboxes is not None and 0 <= bidx < len(target_bboxes):
+            tb = target_bboxes[bidx]
+            clip_rect = fitz.Rect(tb.x0 - 6, tb.y0 - 6, tb.x1 + 6, tb.y1 + 6)
+
+        raw_txt = " ".join(g["texts"]).strip()
+        cands = _build_candidates(raw_txt, str(orig_link.get("uri") or ""))
+        if not cands:
+            continue
+
+        oy = float(g["first_r"].y0)
+        max_dy = 150.0 if clip_rect is None else 9999.0
+        picked_cluster: list | None = None
+
+        for cand in cands:
+            try:
+                hits = zh_page.search_for(cand, clip=clip_rect) if clip_rect is not None else zh_page.search_for(cand)
+            except Exception:
+                hits = []
+            if not hits:
+                continue
+            clusters = _group_wrapped_search_hits(hits, cand)
+            best_c = None
+            best_dy = max_dy
+            for cl in clusters:
+                r0 = cl[0]
+                if any(abs(r0.x0 - u.x0) < 2.0 and abs(r0.y0 - u.y0) < 2.0 for u in used_rects):
+                    continue
+                dy = abs(float(r0.y0) - oy)
+                if dy <= best_dy:
+                    best_dy = dy
+                    best_c = cl
+            if best_c is not None:
+                picked_cluster = best_c
+                break
+
+        if picked_cluster:
+            for r in picked_cluster:
+                used_rects.append(r)
+                nl = _build_relocated_link_dict(orig_link, r)
+                if nl:
+                    try:
+                        zh_page.insert_link(nl)
+                        inserted += 1
+                    except Exception:
+                        pass
+
+    return inserted
+
+
+def _migrate_translated_pdf_page_links_if_needed(
+    book_id: str,
+    orig_pdf: Path,
+    translated_pdf: Path,
+    page_num: int,
+) -> None:
+    """One-time migration: restore & relocate links on already-translated PDF pages whose links were stripped by redaction."""
+    if not orig_pdf.is_file() or not translated_pdf.is_file():
+        return
+    try:
+        if orig_pdf.resolve() == translated_pdf.resolve():
+            return
+    except Exception:
+        return
+
+    import fitz
+
+    with _get_render_lock(f"{book_id}:translated_copy"):
+        try:
+            doc_o = fitz.open(str(orig_pdf))
+            doc_z = fitz.open(str(translated_pdf))
+        except Exception:
+            return
+        try:
+            pg_idx = page_num - 1
+            if pg_idx < 0 or pg_idx >= len(doc_o) or pg_idx >= len(doc_z):
+                return
+            po = doc_o[pg_idx]
+            pz = doc_z[pg_idx]
+            if pz.get_links():
+                return
+            orig_links = list(po.get_links())
+            if not orig_links:
+                return
+            orig_words = po.get_text("words", sort=True) or []
+            added = _relocate_pdf_page_links(orig_links, orig_words, pz)
+            if added > 0:
+                tmp_pdf = translated_pdf.with_name(f".tmp_{translated_pdf.name}")
+                doc_z.save(str(tmp_pdf), garbage=4, deflate=True, use_objstms=1)
+                tmp_pdf.replace(translated_pdf)
+        finally:
+            doc_o.close()
+            doc_z.close()
+
+
+def delete_book_translations(book_id: str, units: list[str], data_dir: Path) -> dict:
+    """Delete specified translated pages/chapters, restoring original PDF/EPUB pages while keeping highlights & notes."""
+    book = get_book_detail(book_id, data_dir)
+
+    clean_units: list[str] = []
+    for raw in units or []:
+        u = str(raw or "").strip()
+        if re.match(r"^(p-\d+|ch-\d+)$", u) and u not in clean_units:
+            clean_units.append(u)
+    if not clean_units:
+        raise ValueError("未指定要删除的翻译页码或章节")
+
+    bdir = _book_dir(data_dir, book_id)
+    man = _read_translated_manifest(data_dir, book_id)
+    man_units = man.setdefault("units", {})
+    deleted_units: list[str] = []
+    for uk in clean_units:
+        if uk in man_units:
+            del man_units[uk]
+            deleted_units.append(uk)
+        # Remove ai_translation from per-unit AI cache while preserving ai_summary
+        ac = _read_unit_ai_cache(data_dir, book_id, uk)
+        if "ai_translation" in ac:
+            del ac["ai_translation"]
+            _write_unit_ai_cache(data_dir, book_id, uk, ac)
+            if uk not in deleted_units:
+                deleted_units.append(uk)
+
+    man["updated_at"] = time.time()
+    mp = _translated_manifest_path(data_dir, book_id)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    tmp_m = mp.with_suffix(".tmp")
+    tmp_m.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_m.replace(mp)
+
+    cs = get_book_content_source(book)
+    copy_info = get_translated_copy_info(book, data_dir)
+    orig_fp = _resolve_content_file(book, data_dir)
+    copy_path: Path | None = copy_info.get("copy_path")
+    has_remaining_mod = bool(man_units) or bool(copy_info.get("has_annotations"))
+
+    if cs == "pdf":
+        import fitz
+
+        page_nums = sorted(int(u[2:]) for u in clean_units if u.startswith("p-") and u[2:].isdigit())
+        if copy_path and copy_path.is_file() and orig_fp.is_file():
+            with _get_render_lock(f"{book_id}:translated_copy"):
+                is_same_file = orig_fp.resolve() == copy_path.resolve()
+                if not is_same_file:
+                    if not has_remaining_mod:
+                        try:
+                            copy_path.unlink()
+                        except Exception:
+                            pass
+                    elif page_nums:
+                        all_anns = _read_annotations_unlocked(data_dir, book_id)
+                        anns_by_page: dict[int, list[dict]] = {}
+                        for a in all_anns:
+                            if a.get("kind") == "page":
+                                pk = int(a.get("page") or 0)
+                                if pk >= 1:
+                                    anns_by_page.setdefault(pk, []).append(a)
+                        doc = fitz.open(str(copy_path))
+                        orig_doc = fitz.open(str(orig_fp))
+                        try:
+                            for pg in page_nums:
+                                pg_idx = pg - 1
+                                if 0 <= pg_idx < len(doc) and pg_idx < len(orig_doc):
+                                    doc.delete_page(pg_idx)
+                                    doc.insert_pdf(orig_doc, from_page=pg_idx, to_page=pg_idx, start_at=pg_idx)
+                                    if anns_by_page.get(pg):
+                                        _apply_ps_annotations_to_pdf_page(doc[pg_idx], anns_by_page[pg])
+                            tmp_pdf = copy_path.with_name(f".tmp_{copy_path.name}")
+                            doc.save(str(tmp_pdf), garbage=4, deflate=True, use_objstms=1)
+                            tmp_pdf.replace(copy_path)
+                        finally:
+                            orig_doc.close()
+                            doc.close()
+
+        pages_dir = bdir / "pages"
+        if pages_dir.exists():
+            for pg in page_nums:
+                for stale in pages_dir.glob(f"p{pg}_zh_*"):
+                    try:
+                        stale.unlink()
+                    except Exception:
+                        pass
+                zh_txt = pages_dir / f"p{pg}_zh.json"
+                if zh_txt.exists():
+                    try:
+                        zh_txt.unlink()
+                    except Exception:
+                        pass
+
+    elif cs == "epub" and copy_path and copy_path.is_file() and orig_fp.is_file():
+        ch_indices = sorted(int(u[3:]) for u in clean_units if u.startswith("ch-") and u[3:].isdigit())
+        with _get_render_lock(f"{book_id}:translated_copy"):
+            is_same_file = orig_fp.resolve() == copy_path.resolve()
+            if not is_same_file:
+                if not has_remaining_mod:
+                    try:
+                        copy_path.unlink()
+                    except Exception:
+                        pass
+                elif ch_indices:
+                    chapters = book.get("chapters") or []
+                    restore_paths: dict[str, bytes] = {}
+                    with zipfile.ZipFile(str(orig_fp), "r") as ozf:
+                        onames = set(ozf.namelist())
+                        for ci in ch_indices:
+                            if 0 <= ci < len(chapters):
+                                zp = str(chapters[ci].get("zpath") or "")
+                                if zp and zp in onames:
+                                    restore_paths[zp] = ozf.read(zp)
+                    if restore_paths:
+                        tmp_ep = copy_path.with_name(f".tmp_{copy_path.name}")
+                        with zipfile.ZipFile(str(copy_path), "r") as src_zf, zipfile.ZipFile(str(tmp_ep), "w") as dst_zf:
+                            for item in src_zf.infolist():
+                                raw_b = restore_paths.get(item.filename)
+                                if raw_b is None:
+                                    raw_b = src_zf.read(item.filename)
+                                dst_zf.writestr(item, raw_b)
+                        tmp_ep.replace(copy_path)
+                        # Re-apply any chapter annotations on restored chapters
+                        all_anns = _read_annotations_unlocked(data_dir, book_id)
+                        ch_with_anns = {int(a.get("chapter_idx")) for a in all_anns if a.get("kind") == "chapter" and a.get("chapter_idx") is not None}
+                        reapply = [ci for ci in ch_indices if ci in ch_with_anns]
+                        if reapply:
+                            _sync_epub_annotations_to_file(book, data_dir, reapply)
+
+    final_info = get_translated_copy_info(book, data_dir)
+    return {
+        "book_id": book_id,
+        "deleted_units": deleted_units,
+        "deleted_count": len(deleted_units),
+        "translated_units": final_info["translated_units"],
+        "translated_export_ready": final_info["ready"],
+        "translated_export_ext": final_info["ext"],
+        "modified_rel_path": final_info.get("in_data_rel") or "",
+    }
 
 
 def _write_pdf_translated_page(

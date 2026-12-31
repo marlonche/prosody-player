@@ -185,6 +185,7 @@
   const bookAiTranslateBtn = $("bookAiTranslateBtn");
   const bookAiTranslateRegenBtn = $("bookAiTranslateRegenBtn");
   const bookExportZhBtn = $("bookExportZhBtn");
+  const bookTranslatedRanges = $("bookTranslatedRanges");
   const bookAiBody = $("bookAiBody");
   const bookLookupPane = $("bookLookupPane");
   const bookLookupCloseBtn = $("bookLookupCloseBtn");
@@ -7358,9 +7359,9 @@
     if (isPdfLike) {
       const scrollW = (bookReaderScroll && bookReaderScroll.clientWidth) || stageW;
       if (state.bookFitWidth) {
-        contentW = Math.max(320, scrollW - 36);
+        contentW = Math.max(320, scrollW - 12);
       } else {
-        contentW = Math.min(scrollW - 24, Math.round((780 * state.bookZoom) / 100));
+        contentW = Math.min(scrollW - 12, Math.round((780 * state.bookZoom) / 100));
       }
     }
     const contentLeft = Math.max(0, (stageW - contentW) / 2);
@@ -7529,6 +7530,193 @@
     return Boolean(pData && pData.ai_translation && pData.ai_translation.in_place_pdf);
   }
 
+  function groupTranslatedUnitsIntoRanges(units, isCh) {
+    if (!Array.isArray(units) || !units.length) return [];
+    const prefix = isCh ? "ch-" : "p-";
+    const nums = [];
+    units.forEach((u) => {
+      const s = String(u || "").trim();
+      if (!s.startsWith(prefix)) return;
+      const n = parseInt(s.slice(prefix.length), 10);
+      if (Number.isFinite(n)) nums.push(n);
+    });
+    if (!nums.length) return [];
+    const uniq = Array.from(new Set(nums)).sort((a, b) => a - b);
+    const ranges = [];
+    let start = uniq[0];
+    let prev = uniq[0];
+    for (let i = 1; i <= uniq.length; i++) {
+      const cur = uniq[i];
+      if (cur !== undefined && cur === prev + 1) {
+        prev = cur;
+        continue;
+      }
+      const rangeUnits = [];
+      for (let v = start; v <= prev; v++) rangeUnits.push(`${prefix}${v}`);
+      const dispStart = isCh ? start + 1 : start;
+      const dispEnd = isCh ? prev + 1 : prev;
+      const unitWord = isCh ? "章" : "页";
+      const label = dispStart === dispEnd
+        ? `第 ${dispStart} ${unitWord}`
+        : `第 ${dispStart}–${dispEnd} ${unitWord}`;
+      ranges.push({
+        start,
+        end: prev,
+        count: prev - start + 1,
+        units: rangeUnits,
+        label,
+        unitWord,
+      });
+      if (cur !== undefined) {
+        start = cur;
+        prev = cur;
+      }
+    }
+    return ranges;
+  }
+
+  async function deleteBookTranslatedRange(units, label, delBtn) {
+    const bk = state.activeBook;
+    if (!bk || !Array.isArray(units) || !units.length) return;
+    if (!window.confirm(`确定删除「${label}」的翻译并恢复原文吗？（该段上的高亮与笔记会保留）`)) {
+      return;
+    }
+    if (delBtn) delBtn.disabled = true;
+    try {
+      const resp = await fetch(`/api/books/${encodeURIComponent(bk.id)}/translations/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ units }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+
+      if (state.activeBook && state.activeBook.id === bk.id) {
+        state.activeBook.translated_units = Array.isArray(data.translated_units) ? data.translated_units : [];
+        state.activeBook.translated_export_ready = Boolean(data.translated_export_ready);
+        if (data.translated_export_ext !== undefined) {
+          state.activeBook.translated_export_ext = data.translated_export_ext;
+        }
+        if (data.modified_rel_path !== undefined) {
+          state.activeBook.modified_rel_path = data.modified_rel_path;
+        }
+        state.activeBook._zhVer = (state.activeBook._zhVer || 0) + 1;
+      }
+
+      const isCh = isChapterBook(bk);
+      if (isCh) {
+        if (state.bookChapterData && units.includes(`ch-${state.bookChapterData.chapter_idx}`)) {
+          state.bookChapterData.ai_translation = null;
+          state.bookShowTranslated = false;
+        }
+        applyBookTranslatedView();
+      } else {
+        const delPages = new Set(
+          units
+            .filter((u) => String(u).startsWith("p-"))
+            .map((u) => parseInt(String(u).slice(2), 10))
+            .filter((n) => Number.isFinite(n))
+        );
+        delPages.forEach((pg) => {
+          state.bookPageTextCache.delete(`${bk.id}:${pg}:zh`);
+          const origCached = state.bookPageTextCache.get(`${bk.id}:${pg}`);
+          if (origCached) origCached.ai_translation = null;
+          const slot = bookPagesStack && bookPagesStack.querySelector(`.book-page-slot[data-page="${pg}"]`);
+          if (slot) {
+            slot.dataset.imgKey = "";
+            slot.dataset.hydrated = "";
+            if (origCached) renderBookPageTextLayer(slot, origCached);
+          }
+        });
+        if (delPages.has(state.bookCurrentPage)) {
+          state.bookShowTranslated = false;
+        }
+        if (bookPagesStack && bookReaderScroll) {
+          const viewTop = bookReaderScroll.scrollTop - 900;
+          const viewBot = bookReaderScroll.scrollTop + bookReaderScroll.clientHeight + 900;
+          bookPagesStack.querySelectorAll(".book-page-slot").forEach((slot) => {
+            const pg = parseInt(slot.dataset.page || "0", 10);
+            if (!delPages.has(pg)) return;
+            const top = slot.offsetTop;
+            const bot = top + slot.offsetHeight;
+            if (bot >= viewTop && top <= viewBot) {
+              hydrateBookPageSlot(slot);
+            }
+          });
+        }
+        applyBookTranslatedView();
+      }
+
+      showToast(`已删除 ${label} 翻译，已恢复原文`);
+    } catch (err) {
+      showToast(`删除翻译失败：${err.message || err}`, true);
+      if (delBtn) delBtn.disabled = false;
+    }
+  }
+
+  function renderBookTranslatedRanges() {
+    if (!bookTranslatedRanges) return;
+    const bk = state.activeBook;
+    if (!bk || !Array.isArray(bk.translated_units) || !bk.translated_units.length) {
+      bookTranslatedRanges.innerHTML = "";
+      bookTranslatedRanges.classList.add("hidden");
+      return;
+    }
+    const isCh = isChapterBook(bk);
+    const ranges = groupTranslatedUnitsIntoRanges(bk.translated_units, isCh);
+    if (!ranges.length) {
+      bookTranslatedRanges.innerHTML = "";
+      bookTranslatedRanges.classList.add("hidden");
+      return;
+    }
+    const curVal = isCh ? state.bookCurrentChapter : state.bookCurrentPage;
+    bookTranslatedRanges.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "book-tr-ranges-head";
+    head.textContent = `已译段落 (${ranges.length})`;
+    bookTranslatedRanges.appendChild(head);
+
+    const list = document.createElement("div");
+    list.className = "book-tr-range-list";
+    ranges.forEach((rg) => {
+      const row = document.createElement("div");
+      row.className = "book-tr-range-item";
+      if (curVal >= rg.start && curVal <= rg.end) row.classList.add("is-current");
+
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "book-tr-range-jump";
+      jumpBtn.title = `跳转到 ${rg.label}`;
+      jumpBtn.innerHTML = `<span>${escapeHtml(rg.label)}</span><span class="book-tr-range-cnt">${rg.count}${rg.unitWord}</span>`;
+      jumpBtn.addEventListener("click", () => {
+        state.bookShowTranslated = true;
+        if (isCh) {
+          openBookEpubChapter(rg.start);
+        } else {
+          scrollToBookPage(rg.start, true);
+          applyBookTranslatedView();
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "book-tr-range-del";
+      delBtn.textContent = "✕";
+      delBtn.title = `删除 ${rg.label} 翻译`;
+      delBtn.setAttribute("aria-label", `删除 ${rg.label} 翻译`);
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteBookTranslatedRange(rg.units, rg.label, delBtn);
+      });
+
+      row.appendChild(jumpBtn);
+      row.appendChild(delBtn);
+      list.appendChild(row);
+    });
+    bookTranslatedRanges.appendChild(list);
+    bookTranslatedRanges.classList.remove("hidden");
+  }
+
   function updateBookExportButton() {
     const bk = state.activeBook;
     const ready = Boolean(bk && bk.translated_export_ready && bk.translated_export_ext);
@@ -7538,25 +7726,27 @@
         bookNotesExportBookBtn.dataset.tip = `导出修改后书籍（data/${bk.modified_rel_path}）`;
       }
     }
-    if (!bookExportZhBtn) return;
-    if (!ready) {
-      bookExportZhBtn.classList.add("hidden");
-      return;
+    if (bookExportZhBtn) {
+      if (!ready) {
+        bookExportZhBtn.classList.add("hidden");
+      } else {
+        const extLabel = String(bk.translated_export_ext || "").replace(/^\./, "").toUpperCase();
+        const trCnt = Array.isArray(bk.translated_units) ? bk.translated_units.length : 0;
+        const annCnt = (state.bookAnnotations || []).length;
+        const unitWord = isChapterBook(bk) ? "章" : "页";
+        const tags = [];
+        if (trCnt > 0) tags.push(`已译 ${trCnt}${unitWord}`);
+        if (annCnt > 0) tags.push(`${annCnt} 标注`);
+        bookExportZhBtn.textContent = tags.length
+          ? `⬇ 导出修改后书籍 (${extLabel} · ${tags.join(" / ")})`
+          : `⬇ 导出修改后书籍 (${extLabel})`;
+        if (bk.modified_rel_path) {
+          bookExportZhBtn.title = `已即时保存至 data/${bk.modified_rel_path}，点击导出下载`;
+        }
+        bookExportZhBtn.classList.remove("hidden");
+      }
     }
-    const extLabel = String(bk.translated_export_ext || "").replace(/^\./, "").toUpperCase();
-    const trCnt = Array.isArray(bk.translated_units) ? bk.translated_units.length : 0;
-    const annCnt = (state.bookAnnotations || []).length;
-    const unitWord = isChapterBook(bk) ? "章" : "页";
-    const tags = [];
-    if (trCnt > 0) tags.push(`已译 ${trCnt}${unitWord}`);
-    if (annCnt > 0) tags.push(`${annCnt} 标注`);
-    bookExportZhBtn.textContent = tags.length
-      ? `⬇ 导出修改后书籍 (${extLabel} · ${tags.join(" / ")})`
-      : `⬇ 导出修改后书籍 (${extLabel})`;
-    if (bk.modified_rel_path) {
-      bookExportZhBtn.title = `已即时保存至 data/${bk.modified_rel_path}，点击导出下载`;
-    }
-    bookExportZhBtn.classList.remove("hidden");
+    renderBookTranslatedRanges();
   }
 
   function currentBookUnitKey() {
@@ -8121,7 +8311,7 @@
     let px;
     if (state.bookFitWidth) {
       const scrollW = (bookReaderScroll && bookReaderScroll.clientWidth) || window.innerWidth;
-      px = Math.max(320, Math.round(scrollW - 36));
+      px = Math.max(320, Math.round(scrollW - 12));
       if (bookZoomResetBtn) bookZoomResetBtn.textContent = `${Math.round((px / 780) * 100)}%`;
     } else {
       px = Math.round((780 * state.bookZoom) / 100);
@@ -8136,8 +8326,10 @@
         const pg = parseInt(slot.dataset.page || "0", 10);
         const bk = state.activeBook;
         if (!bk || !pg) return;
-        const pData = state.bookPageTextCache.get(`${bk.id}:${pg}`);
+        const useZh = Boolean(isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pg));
+        const pData = state.bookPageTextCache.get(useZh ? `${bk.id}:${pg}:zh` : `${bk.id}:${pg}`);
         if (pData) renderBookPageTextLayer(slot, pData);
+        else if (useZh) ensureBookPageTextVariant(slot, true);
       });
       syncBookInfoPaneOverlap();
       scheduleRefreshVisibleBookImages(120);
@@ -8178,8 +8370,12 @@
       if (w > 0 && h > 0) {
         slot.style.aspectRatio = `${w} / ${h}`;
         const txtKey = useZh ? `${bk.id}:${pg}:zh` : `${bk.id}:${pg}`;
-        const cachedTxt = state.bookPageTextCache.get(txtKey) || state.bookPageTextCache.get(`${bk.id}:${pg}`);
-        if (cachedTxt) renderBookPageTextLayer(slot, cachedTxt);
+        const cachedTxt = state.bookPageTextCache.get(txtKey);
+        if (cachedTxt) {
+          renderBookPageTextLayer(slot, cachedTxt);
+        } else if (useZh) {
+          ensureBookPageTextVariant(slot, true);
+        }
       }
     };
 
@@ -9433,7 +9629,7 @@
     renderBookPageSearchLayer(slot);
     const useZh = Boolean(isInPlacePdfBook(bk) && state.bookShowTranslated && isBookPageTranslated(bk, pg));
     if (wasHydrated) {
-      if (useZh) ensureBookPageTextVariant(slot, true);
+      ensureBookPageTextVariant(slot, useZh);
       return;
     }
 
