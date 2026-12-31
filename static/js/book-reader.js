@@ -417,12 +417,22 @@ function syncBookInfoPaneOverlap() {
 let preFsBookZoomState = null;
 let bookFsAnchor = null;
 let bookFsAnchorUntil = 0;
+let bookFsRefitTimers = [];
+let bookZoomScrollGuarding = false;
+let bookZoomScrollGuardRaf = 0;
+
+function clearBookFsTransitionState() {
+  bookFsAnchor = null;
+  bookFsAnchorUntil = 0;
+  bookFsRefitTimers.forEach((tid) => clearTimeout(tid));
+  bookFsRefitTimers = [];
+}
 
 function captureBookScrollAnchor() {
   const bk = state.activeBook;
   if (!bk || isChapterBook(bk) || !bookPagesStack || !bookReaderScroll) return null;
-  // Find the page currently at the top-third of the viewport so anchor is accurate even mid-scroll
-  const probeY = bookReaderScroll.scrollTop + bookReaderScroll.clientHeight * 0.25;
+  const viewOffset = bookReaderScroll.clientHeight * 0.25;
+  const probeY = bookReaderScroll.scrollTop + viewOffset;
   let bestSlot = null;
   const slots = bookPagesStack.querySelectorAll(".book-page-slot");
   for (let i = 0; i < slots.length; i++) {
@@ -436,11 +446,11 @@ function captureBookScrollAnchor() {
     bestSlot = bookPagesStack.querySelector(`.book-page-slot[data-page="${state.bookCurrentPage || 1}"]`);
   }
   if (!bestSlot || bestSlot.offsetHeight <= 10) {
-    return { page: state.bookCurrentPage || 1, frac: 0 };
+    return { page: state.bookCurrentPage || 1, probeFrac: 0, viewOffset: 0 };
   }
   const pg = parseInt(bestSlot.dataset.page || String(state.bookCurrentPage || 1), 10) || 1;
-  const frac = clamp((bookReaderScroll.scrollTop - bestSlot.offsetTop) / bestSlot.offsetHeight, -0.5, 1.2);
-  return { page: pg, frac };
+  const probeFrac = clamp((probeY - bestSlot.offsetTop) / bestSlot.offsetHeight, 0, 1.0);
+  return { page: pg, probeFrac, viewOffset };
 }
 
 function lockBookFullscreenAnchor(ms = 950) {
@@ -487,16 +497,17 @@ function syncBookFullscreenUi() {
     bookFullscreenBtn.dataset.tip = tip;
     bookFullscreenBtn.setAttribute("aria-label", tip);
   }
+  bookFsRefitTimers.forEach((tid) => clearTimeout(tid));
+  bookFsRefitTimers = [];
   const refit = () => {
     const anc = getActiveBookFsAnchor();
     applyBookZoom({ anchor: anc, preserveVertical: true });
     syncBookInfoPaneOverlap();
   };
   refit();
-  setTimeout(refit, 260);
-  setTimeout(refit, 620);
-  setTimeout(refit, 1000);
-  setTimeout(refit, 1400);
+  [260, 620, 1000, 1400].forEach((delay) => {
+    bookFsRefitTimers.push(setTimeout(refit, delay));
+  });
 }
 
 function setBookFullscreen(on) {
@@ -1477,6 +1488,7 @@ function getEffectiveBookZoomPercent() {
 function stepBookZoom(delta) {
   const bk = state.activeBook;
   if (!bk || isChapterBook(bk)) return;
+  clearBookFsTransitionState();
   const base = getEffectiveBookZoomPercent();
   state.bookFitWidth = false;
   state.bookInfoManualOverride = null;
@@ -1505,15 +1517,21 @@ function applyBookZoom(opts = {}) {
   bookPagesStack.style.setProperty("--book-page-width", `${px}px`);
   if (bookFitWidthBtn) bookFitWidthBtn.classList.toggle("is-active", state.bookFitWidth);
 
-  // Restore exact (page, intra-page offset) synchronously BEFORE paint so zooming/fullscreen never jumps!
+  // Restore exact (page, reading-line offset) synchronously BEFORE paint so zooming/fullscreen never jumps!
   if (bookReaderScroll && anchor && anchor.page) {
     const targetSlot = bookPagesStack.querySelector(`.book-page-slot[data-page="${anchor.page}"]`);
     if (targetSlot && targetSlot.offsetHeight > 10) {
-      const prevRestoring = state.bookRestoringPos;
-      state.bookRestoringPos = true;
-      bookReaderScroll.scrollTop = Math.max(0, Math.round(targetSlot.offsetTop + anchor.frac * targetSlot.offsetHeight));
+      bookZoomScrollGuarding = true;
+      if (bookZoomScrollGuardRaf) cancelAnimationFrame(bookZoomScrollGuardRaf);
+      const targetTop = typeof anchor.probeFrac === "number"
+        ? targetSlot.offsetTop + anchor.probeFrac * targetSlot.offsetHeight - (anchor.viewOffset ?? (bookReaderScroll.clientHeight * 0.25))
+        : targetSlot.offsetTop + Number(anchor.frac || 0) * targetSlot.offsetHeight;
+      bookReaderScroll.scrollTop = Math.max(0, Math.round(targetTop));
       state.bookCurrentPage = anchor.page;
-      requestAnimationFrame(() => { state.bookRestoringPos = prevRestoring; });
+      bookZoomScrollGuardRaf = requestAnimationFrame(() => {
+        bookZoomScrollGuarding = false;
+        bookZoomScrollGuardRaf = 0;
+      });
     }
   }
   if (bookReaderScroll) {

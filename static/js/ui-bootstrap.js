@@ -884,6 +884,7 @@ if (bookZoomInBtn) {
 }
 if (bookZoomResetBtn) {
   bookZoomResetBtn.addEventListener("click", () => {
+    clearBookFsTransitionState();
     state.bookFitWidth = false;
     state.bookInfoManualOverride = null;
     state.bookZoom = 100;
@@ -893,6 +894,7 @@ if (bookZoomResetBtn) {
 }
 if (bookFitWidthBtn) {
   bookFitWidthBtn.addEventListener("click", () => {
+    clearBookFsTransitionState();
     state.bookFitWidth = !state.bookFitWidth;
     state.bookInfoManualOverride = null;
     applyBookZoom({ preserveVertical: true });
@@ -979,6 +981,7 @@ document.addEventListener("keydown", (e) => {
     }
     if (e.key === "0" || e.code === "Digit0" || e.code === "Numpad0") {
       e.preventDefault();
+      clearBookFsTransitionState();
       if (state.bookFullscreen) {
         state.bookFitWidth = true;
         applyBookZoom({ preserveVertical: true });
@@ -1446,13 +1449,13 @@ if (bookLookupContent) {
 }
 if (bookReaderScroll) {
   bookReaderScroll.addEventListener("wheel", () => {
-    bookFsAnchor = null;
+    clearBookFsTransitionState();
   }, { passive: true });
   bookReaderScroll.addEventListener("mouseup", scheduleBookSelectionLookup);
   bookReaderScroll.addEventListener("dblclick", scheduleBookSelectionLookup);
   bookReaderScroll.addEventListener("scroll", () => {
     const bk = state.activeBook;
-    if (!bk || state.bookRestoringPos || getActiveBookFsAnchor()) return;
+    if (!bk || state.bookRestoringPos || bookZoomScrollGuarding || getActiveBookFsAnchor()) return;
     if (isChapterBook(bk)) {
       scheduleSaveBookProgress();
       return;
