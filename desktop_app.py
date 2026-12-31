@@ -491,9 +491,83 @@ def _try_run_native_webview(
 
         _configure_macos_native_webview(webview)
 
-        window_holder: dict = {"win": None}
+        window_holder: dict = {"win": None, "pre_fs_frame": None, "pre_fs_geom": None, "entered_native_fs": False}
 
         class DesktopApi:
+            def set_fullscreen(self, on: bool) -> dict:
+                win = window_holder.get("win")
+                if win is None:
+                    return {"ok": False, "fullscreen": False}
+                want = bool(on)
+                if _is_macos():
+                    try:
+                        from PyObjCTools import AppHelper
+                        from webview.platforms import cocoa
+
+                        inst = next(iter(cocoa.BrowserView.instances.values()), None)
+                        ns_win = getattr(inst, "window", None) if inst is not None else None
+                        if ns_win is not None:
+                            ns_fs_mask = 1 << 14  # NSWindowStyleMaskFullScreen
+
+                            def _apply_mac_fs():
+                                try:
+                                    actual_fs = bool(int(ns_win.styleMask()) & ns_fs_mask)
+                                    if want and not actual_fs:
+                                        window_holder["pre_fs_frame"] = ns_win.frame()
+                                        window_holder["entered_native_fs"] = True
+                                        beh = int(ns_win.collectionBehavior()) | (1 << 7)  # NSWindowCollectionBehaviorFullScreenPrimary
+                                        ns_win.setCollectionBehavior_(beh)
+                                        ns_win.toggleFullScreen_(None)
+                                        inst.is_fullscreen = True
+                                    elif not want and actual_fs:
+                                        saved_frame = window_holder.get("pre_fs_frame")
+                                        window_holder["entered_native_fs"] = False
+                                        ns_win.toggleFullScreen_(None)
+                                        inst.is_fullscreen = False
+                                        if saved_frame is not None:
+                                            def _restore_frame():
+                                                try:
+                                                    if not (int(ns_win.styleMask()) & ns_fs_mask):
+                                                        ns_win.setFrame_display_(saved_frame, True)
+                                                except Exception:
+                                                    pass
+
+                                            AppHelper.callLater(0.7, _restore_frame)
+                                except Exception:
+                                    pass
+
+                            AppHelper.callAfter(_apply_mac_fs)
+                            return {"ok": True, "fullscreen": want}
+                    except Exception:
+                        pass
+
+                # Non-macOS native pywebview fallback
+                try:
+                    cur = bool(window_holder.get("entered_native_fs"))
+                    if want and not cur:
+                        window_holder["pre_fs_geom"] = {
+                            "width": int(getattr(win, "width", 1440) or 1440),
+                            "height": int(getattr(win, "height", 920) or 920),
+                            "x": getattr(win, "x", None),
+                            "y": getattr(win, "y", None),
+                        }
+                        window_holder["entered_native_fs"] = True
+                        win.toggle_fullscreen()
+                    elif not want and cur:
+                        window_holder["entered_native_fs"] = False
+                        win.toggle_fullscreen()
+                        g = window_holder.get("pre_fs_geom")
+                        if g:
+                            try:
+                                win.resize(g["width"], g["height"])
+                                if g["x"] is not None and g["y"] is not None:
+                                    win.move(g["x"], g["y"])
+                            except Exception:
+                                pass
+                    return {"ok": True, "fullscreen": want}
+                except Exception:
+                    return {"ok": False, "fullscreen": False}
+
             def save_text_file(self, filename: str, content: str) -> dict:
                 win = window_holder.get("win")
                 if win is None:
@@ -555,8 +629,57 @@ def _try_run_native_webview(
 
         def _on_shown():
             _patch_macos_window_after_shown()
+            if _is_macos():
+                try:
+                    from Foundation import NSNotificationCenter
+                    from webview.platforms import cocoa
+
+                    inst = next(iter(cocoa.BrowserView.instances.values()), None)
+                    ns_win = getattr(inst, "window", None) if inst is not None else None
+                    if ns_win is not None:
+                        def _on_mac_exit_fs(_note):
+                            try:
+                                inst.is_fullscreen = False
+                                window_holder["entered_native_fs"] = False
+                                win.evaluate_js("window.__onNativeFullscreenExit && window.__onNativeFullscreenExit();")
+                            except Exception:
+                                pass
+
+                        nc = NSNotificationCenter.defaultCenter()
+                        obs = nc.addObserverForName_object_queue_usingBlock_(
+                            "NSWindowDidExitFullScreenNotification", ns_win, None, _on_mac_exit_fs
+                        )
+                        window_holder["fs_observer"] = obs
+                except Exception:
+                    pass
 
         def _on_closing():
+            if window_holder.get("entered_native_fs"):
+                pf = window_holder.get("pre_fs_frame")
+                pg = window_holder.get("pre_fs_geom")
+                if pf is not None:
+                    try:
+                        WINDOW_STATE_FILE.write_text(
+                            json.dumps(
+                                {
+                                    "width": int(pf.size.width),
+                                    "height": int(pf.size.height),
+                                    "x": int(pf.origin.x),
+                                    "y": int(pf.origin.y),
+                                },
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
+                        return
+                    except Exception:
+                        pass
+                if pg is not None:
+                    try:
+                        WINDOW_STATE_FILE.write_text(json.dumps(pg, indent=2), encoding="utf-8")
+                        return
+                    except Exception:
+                        pass
             _save_window_geometry(win)
 
         win.events.shown += _on_shown

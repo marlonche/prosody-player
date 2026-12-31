@@ -158,6 +158,7 @@ const bookZoomInBtn = $("bookZoomInBtn");
 const bookFitWidthBtn = $("bookFitWidthBtn");
 const bookThemeBtn = $("bookThemeBtn");
 const bookFullscreenBtn = $("bookFullscreenBtn");
+const bookFsExitBtn = $("bookFsExitBtn");
 const bookReaderScroll = $("bookReaderScroll");
 const bookInfoPane = $("bookInfoPane");
 const bookInfoToggleBtn = $("bookInfoToggleBtn");

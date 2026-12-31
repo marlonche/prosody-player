@@ -912,6 +912,11 @@ if (bookFullscreenBtn) {
     setBookFullscreen(!state.bookFullscreen);
   });
 }
+if (bookFsExitBtn) {
+  bookFsExitBtn.addEventListener("click", () => {
+    setBookFullscreen(false);
+  });
+}
 if (bookInfoToggleBtn) {
   bookInfoToggleBtn.addEventListener("click", () => {
     const nextCollapsed = !state.bookInfoCollapsed;
@@ -992,6 +997,7 @@ document.addEventListener("keydown", (e) => {
       return;
     }
     if (state.bookFullscreen) {
+      e.preventDefault();
       setBookFullscreen(false);
     }
   }

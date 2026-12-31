@@ -2656,6 +2656,61 @@ body.sidebar-pinned #articleReaderStage #readerLookupPane:not(.is-collapsed) {
   z-index: 200;
   border-radius: 0;
 }
+.book-reader-stage.is-fullscreen .reader-toolbar,
+.book-reader-stage:fullscreen .reader-toolbar {
+  display: none !important;
+}
+.book-reader-stage.is-fullscreen .book-info-pane,
+.book-reader-stage:fullscreen .book-info-pane {
+  top: 8px;
+  max-height: calc(100% - 16px);
+}
+.book-reader-stage.is-fullscreen .reader-lookup-pane,
+.book-reader-stage:fullscreen .reader-lookup-pane,
+.book-reader-stage.is-fullscreen .book-search-panel,
+.book-reader-stage:fullscreen .book-search-panel,
+.book-reader-stage.is-fullscreen .book-notes-panel,
+.book-reader-stage:fullscreen .book-notes-panel {
+  top: 46px;
+  max-height: calc(100% - 54px);
+}
+body.book-fullscreen .sidebar-hover-zone,
+body.book-fullscreen .npr-sidebar {
+  display: none !important;
+}
+.book-fs-exit-btn {
+  position: fixed;
+  top: 10px;
+  right: 12px;
+  z-index: 240;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--reader-border);
+  background: var(--reader-surface);
+  color: var(--reader-ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.48;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  transition: opacity 0.16s ease, border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.book-fs-exit-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.book-fs-exit-btn:hover {
+  opacity: 1;
+  border-color: var(--reader-link);
+  color: var(--reader-link);
+}
+.book-fs-exit-btn.hidden {
+  display: none !important;
+}
 .book-reader-stage .reader-toolbar {
   padding: 3px 12px;
   gap: 6px;

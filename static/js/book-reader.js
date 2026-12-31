@@ -421,6 +421,10 @@ function syncBookFullscreenUi() {
   if (bookReaderStage) {
     bookReaderStage.classList.toggle("is-fullscreen", active);
   }
+  document.body.classList.toggle("book-fullscreen", active);
+  if (bookFsExitBtn) {
+    bookFsExitBtn.classList.toggle("hidden", !active);
+  }
   if (bookFullscreenBtn) {
     const enterIcon = bookFullscreenBtn.querySelector(".icon-fs-enter");
     const exitIcon = bookFullscreenBtn.querySelector(".icon-fs-exit");
@@ -430,41 +434,67 @@ function syncBookFullscreenUi() {
     bookFullscreenBtn.dataset.tip = tip;
     bookFullscreenBtn.setAttribute("aria-label", tip);
   }
-  requestAnimationFrame(() => {
+  const refit = () => {
     applyBookZoom();
     syncBookInfoPaneOverlap();
-  });
+  };
+  requestAnimationFrame(refit);
+  setTimeout(refit, 350);
+  setTimeout(refit, 750);
 }
 
 function setBookFullscreen(on) {
   if (!bookReaderStage) return;
   const want = Boolean(on);
+  const hasNativeFs = Boolean(
+    window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_fullscreen === "function"
+  );
   if (want) {
     state.bookFullscreen = true;
     bookReaderStage.classList.add("is-fullscreen");
-    const req = bookReaderStage.requestFullscreen || bookReaderStage.webkitRequestFullscreen;
-    if (typeof req === "function") {
-      try {
-        const p = req.call(bookReaderStage);
-        if (p && typeof p.catch === "function") p.catch(() => { });
-      } catch (_) { }
+    document.body.classList.add("book-fullscreen");
+    if (hasNativeFs) {
+      try { window.pywebview.api.set_fullscreen(true); } catch (_) { }
+    } else {
+      const req = bookReaderStage.requestFullscreen || bookReaderStage.webkitRequestFullscreen;
+      if (typeof req === "function") {
+        try {
+          const p = req.call(bookReaderStage);
+          if (p && typeof p.catch === "function") p.catch(() => { });
+        } catch (_) { }
+      }
     }
   } else {
     state.bookFullscreen = false;
     bookReaderStage.classList.remove("is-fullscreen");
-    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-    if (fsEl === bookReaderStage) {
-      const ex = document.exitFullscreen || document.webkitExitFullscreen;
-      if (typeof ex === "function") {
-        try {
-          const p = ex.call(document);
-          if (p && typeof p.catch === "function") p.catch(() => { });
-        } catch (_) { }
+    document.body.classList.remove("book-fullscreen");
+    if (hasNativeFs) {
+      try { window.pywebview.api.set_fullscreen(false); } catch (_) { }
+    } else {
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      if (fsEl === bookReaderStage) {
+        const ex = document.exitFullscreen || document.webkitExitFullscreen;
+        if (typeof ex === "function") {
+          try {
+            const p = ex.call(document);
+            if (p && typeof p.catch === "function") p.catch(() => { });
+          } catch (_) { }
+        }
       }
     }
   }
   syncBookFullscreenUi();
 }
+
+// Sync back cleanly if user exits macOS native fullscreen via OS menu bar / Ctrl+Cmd+F
+window.__onNativeFullscreenExit = () => {
+  if (state.bookFullscreen) {
+    state.bookFullscreen = false;
+    if (bookReaderStage) bookReaderStage.classList.remove("is-fullscreen");
+    document.body.classList.remove("book-fullscreen");
+    syncBookFullscreenUi();
+  }
+};
 
 function openBookModal() {
   closeAllOverlays();
