@@ -217,6 +217,7 @@ html, body {
   top: 0;
   left: 0;
   bottom: 0;
+  width: clamp(376px, calc(50vw - 348px), 460px);
   background: rgba(14, 18, 28, 0.94);
   backdrop-filter: blur(18px);
   box-shadow: 12px 0 42px rgba(0, 0, 0, 0.56);
