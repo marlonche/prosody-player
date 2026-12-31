@@ -12586,7 +12586,7 @@
         const rightMeta = isEpub ? "" : `<span class="book-toc-page">p.${entry.page || 1}</span>`;
         row.innerHTML = `<span class="book-toc-title">${escapeHtml(entry.title || "")}</span>${rightMeta}`;
         row.addEventListener("click", () => {
-          if (!state.sidebarPinned) bumpFloatingSidebarIdle();
+          if (!state.sidebarPinned) clearTimeout(sidebarHideTimer);
           if (isEpub) {
             openBookEpubChapter(entry.chapter_idx ?? 0, entry.anchor || "");
           } else {
@@ -13072,9 +13072,9 @@
   async function handleSelectCatalogItem(item) {
     if (!item) return;
 
-    // Keep floating sidebar visible while switching items; it hides on mouseleave or after idle timeout
+    // Keep floating sidebar visible while switching items; it hides on mouseleave
     if (!state.sidebarPinned) {
-      bumpFloatingSidebarIdle();
+      clearTimeout(sidebarHideTimer);
     }
 
     // Pure-text RSS articles: ALWAYS open clean editorial Reader View first!
